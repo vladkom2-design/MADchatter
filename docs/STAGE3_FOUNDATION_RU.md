@@ -67,3 +67,69 @@ curl -fsS http://127.0.0.1:8080/api/foundation
 - Все изменения выполняются в `feature/server-foundation`, не в `master`.
 
 Foundation считается завершённым после успешных typecheck/test/build, Docker Compose, миграции и health checks.
+
+
+## Дополнение: повторная проверка Foundation
+
+Дата: 2026-11-28
+
+### Состояние рабочей ветки
+
+- Репозиторий: `vladkom2-design/MADchatter`.
+- Рабочая ветка: `feature/server-foundation`.
+- Ветка содержит additive Foundation scaffold поверх `master`; корневые React/Vite файлы и исходный `server.ts` не заменялись.
+- Перед последними исправлениями ветка опережала `master` на 24 коммита. После исправлений добавлены отдельные коммиты; актуальный SHA следует проверять по ветке, а не считать фиксированным значением из этого документа.
+
+### Исправлена согласованность схемы БД
+
+В `server/src/db/schema.ts` добавлены Drizzle CHECK constraints, соответствующие SQL migration:
+
+- `app_users_role_check`;
+- `app_users_status_check`;
+- `channel_sessions_desired_state_check`;
+- `channel_sessions_generation_check`;
+- `session_events_severity_check`;
+- `outbox_events_attempt_count_check`.
+
+Индекс `session_events_session_created_idx` теперь объявлен с `createdAt.desc().nullsFirst()`, чтобы соответствовать SQL `created_at DESC` (включая PostgreSQL default NULL ordering).
+
+В `server/src/db/schema.test.ts` усилены тесты: проверяются девять таблиц, зашифрованные поля токенов, важные CHECK constraints, частичный индекс running-сессии и порядок индекса событий.
+
+Это исправление модели/тестов; оно не меняет уже существующую SQL migration `0001_foundation.sql`, её checksum или структуру базы данных.
+
+### Добавлена CI-проверка
+
+Добавлен `.github/workflows/server-foundation.yml`, который для ветки `feature/server-foundation` и PR в `master` выполняет:
+
+1. установку Node.js 22;
+2. `npm install --ignore-scripts --no-audit --no-fund` в `server/`;
+3. `npm run typecheck`;
+4. `npm test`;
+5. `npm run build`;
+6. `docker compose ... config --quiet`;
+7. сборку Docker image.
+
+CI временно использует `npm install`, потому что `server/package-lock.json` пока отсутствует. После появления проверенного lockfile workflow и Dockerfile необходимо перевести на `npm ci`.
+
+### Проверки в среде разработки этого сеанса
+
+- Node.js: `v22.16.0`.
+- npm: `10.9.2`.
+- Глобальный TypeScript CLI: `5.8.3`.
+- Docker CLI и `psql` в среде не обнаружены.
+- `npm ping` завершился ошибкой DNS `EAI_AGAIN registry.npmjs.org`.
+- `npm install --package-lock-only --offline` завершился `ENOTCACHED`; локального npm cache для server dependencies недостаточно.
+- Поэтому lockfile, semantic typecheck, unit tests, production build, Docker build/up и PostgreSQL migration локально пока не подтверждены. CI workflow добавлен для проверки в GitHub Actions; успешный запуск ещё не подтверждён.
+
+### Дополнительная сверка root lockfile
+
+Корневой `package.json` сообщает версию `2.1.3`, а корневой `package-lock.json` остаётся на `2.1.2`. В lockfile присутствует `node_modules/express`, но он установлен транзитивно; в root `package.json` Express не объявлен прямой зависимостью, хотя старый root `server.ts` импортирует Express. Это отдельное legacy dependency issue; root manifest/lockfile в рамках Foundation не изменялись.
+
+### Следующий шаг
+
+1. Дождаться GitHub Actions run для `feature/server-foundation` и проверить логи при ошибке.
+2. Получить/зафиксировать `server/package-lock.json` в ветке.
+3. Перевести `server/Dockerfile` и CI на `npm ci`.
+4. Исправить фактические compile/test/build/Compose ошибки.
+5. Проверить SQL migration на живом PostgreSQL и readiness API/Runtime.
+6. Только после успешной проверки закрыть Foundation и переходить к server-side Twitch OAuth.
