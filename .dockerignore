@@ -1,0 +1,14 @@
+.git
+.github
+**/node_modules
+**/dist
+**/build
+**/coverage
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+*.zip
+MADchatter_Foundation
+MADchatter_Server_Project.md
+audit-output
