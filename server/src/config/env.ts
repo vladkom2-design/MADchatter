@@ -1,0 +1,60 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const booleanFromEnv = z.enum(['true', 'false']).default('false').transform((value) => value === 'true');
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  SERVICE_NAME: z.string().trim().min(1).default('madchatter-api'),
+  HOST: z.string().trim().min(1).default('0.0.0.0'),
+  PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
+  RUNTIME_HEALTH_PORT: z.coerce.number().int().min(1).max(65_535).default(8081),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  TRUST_PROXY: booleanFromEnv,
+  CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:8080'),
+  DATABASE_URL: z.string().regex(/^postgres(?:ql)?:\/\//i, 'DATABASE_URL должен быть PostgreSQL URL'),
+  REDIS_URL: z.string().regex(/^rediss?:\/\//i, 'REDIS_URL должен быть redis:// или rediss:// URL'),
+  TWITCH_CLIENT_ID: z.string().trim().optional().default(''),
+  TWITCH_CLIENT_SECRET: z.string().optional().default(''),
+  TWITCH_REDIRECT_URI: z.string().url().default('http://localhost:8080/auth/twitch/callback'),
+  TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
+  SESSION_COOKIE_NAME: z.string().trim().min(1).default('madchatter_session'),
+  SESSION_COOKIE_SECURE: booleanFromEnv,
+  SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
+  OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
+});
+
+export type AppConfig = z.infer<typeof envSchema> & { CORS_ORIGIN_LIST: string[] };
+
+export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
+  const validation = envSchema.safeParse(source);
+  if (!validation.success) {
+    const details = validation.error.issues.map((issue) => `${issue.path.join('.') || 'environment'}: ${issue.message}`).join('; ');
+    throw new Error(`Ошибка конфигурации окружения: ${details}`);
+  }
+  const parsed = validation.data;
+  const corsOrigins = parsed.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean);
+  if (corsOrigins.length === 0 || corsOrigins.includes('*')) {
+    throw new Error('CORS_ORIGINS должен содержать один или несколько явных origin; wildcard запрещён.');
+  }
+  for (const origin of corsOrigins) {
+    let parsedOrigin: URL;
+    try { parsedOrigin = new URL(origin); }
+    catch { throw new Error(`Некорректный CORS origin: ${origin}`); }
+    if (!['http:', 'https:'].includes(parsedOrigin.protocol) || parsedOrigin.origin !== origin) {
+      throw new Error(`CORS origin должен быть точным http(s) origin без пути: ${origin}`);
+    }
+  }
+  if (parsed.NODE_ENV === 'production' && !parsed.SESSION_COOKIE_SECURE) {
+    throw new Error('В production SESSION_COOKIE_SECURE должен быть true.');
+  }
+  if (parsed.TOKEN_ENCRYPTION_KEY) {
+    const decoded = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
+    if (decoded.length !== 32 || decoded.toString('base64') !== parsed.TOKEN_ENCRYPTION_KEY) {
+      throw new Error('TOKEN_ENCRYPTION_KEY должен быть Base64-кодированным ключом ровно из 32 байт.');
+    }
+  }
+  return { ...parsed, CORS_ORIGIN_LIST: corsOrigins };
+}
+
+export const env = parseEnv();
