@@ -1,0 +1,63 @@
+name: Server Foundation CI
+
+on:
+  push:
+    branches:
+      - feature/server-foundation
+    paths:
+      - "server/**"
+      - "deploy/**"
+      - ".dockerignore"
+      - ".github/workflows/server-foundation.yml"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "server/**"
+      - "deploy/**"
+      - ".dockerignore"
+      - ".github/workflows/server-foundation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-foundation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate server Foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        working-directory: server
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: server
+        run: npm test
+
+      - name: Production build
+        working-directory: server
+        run: npm run build
+
+      - name: Validate Compose configuration
+        run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --quiet
+
+      - name: Build server image
+        run: docker build --file server/Dockerfile --tag madchatter-server:ci .
