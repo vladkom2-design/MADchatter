@@ -1,0 +1,112 @@
+name: madchatter
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: madchatter
+      POSTGRES_USER: madchatter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - madchatter_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U madchatter -d madchatter"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - madchatter_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  api:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    command: ["node", "dist/api/main.js"]
+    environment:
+      <<: &base_environment
+        NODE_ENV: production
+        HOST: 0.0.0.0
+        PORT: 8080
+        RUNTIME_HEALTH_PORT: 8081
+        LOG_LEVEL: ${LOG_LEVEL:-info}
+        DATABASE_URL: postgresql://madchatter:${POSTGRES_PASSWORD}@postgres:5432/madchatter
+        REDIS_URL: redis://redis:6379/0
+        SESSION_COOKIE_SECURE: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS in deploy/.env}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in deploy/.env}
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+      TWITCH_REDIRECT_URI: ${TWITCH_REDIRECT_URI:-https://your-domain.example/auth/twitch/callback}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+    networks: [backend]
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    command: ["node", "dist/db/migrate.js"]
+    profiles: ["tools"]
+    environment:
+      <<: *base_environment
+      SERVICE_NAME: madchatter-migrations
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [backend]
+
+  runtime:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    command: ["node", "dist/runtime/main.js"]
+    environment:
+      <<: *base_environment
+      SERVICE_NAME: madchatter-runtime
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in deploy/.env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+    networks: [backend]
+
+volumes:
+  madchatter_postgres:
+  madchatter_redis:
+
+networks:
+  backend:
+    driver: bridge
