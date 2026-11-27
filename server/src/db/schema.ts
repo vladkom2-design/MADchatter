@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, bytea, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, bytea, check, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const timestamps = {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -14,7 +14,11 @@ export const appUsers = pgTable('app_users', {
   role: text('role').notNull().default('owner'),
   status: text('status').notNull().default('active'),
   ...timestamps,
-}, (table) => [uniqueIndex('app_users_twitch_user_id_uq').on(table.twitchUserId)]);
+}, (table) => [
+  uniqueIndex('app_users_twitch_user_id_uq').on(table.twitchUserId),
+  check('app_users_role_check', sql`${table.role} IN ('owner', 'admin')`),
+  check('app_users_status_check', sql`${table.status} IN ('active', 'disabled')`),
+]);
 
 export const twitchAccounts = pgTable('twitch_accounts', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -94,6 +98,8 @@ export const channelSessions = pgTable('channel_sessions', {
   index('channel_sessions_desired_lease_idx').on(table.desiredState, table.leaseUntil),
   index('channel_sessions_channel_created_idx').on(table.channelId, table.createdAt),
   uniqueIndex('channel_sessions_one_running_per_channel_uq').on(table.channelId).where(sql`${table.desiredState} = 'running'`),
+  check('channel_sessions_desired_state_check', sql`${table.desiredState} IN ('running', 'stopped')`),
+  check('channel_sessions_generation_check', sql`${table.generation} >= 0`),
 ]);
 
 export const sessionEvents = pgTable('session_events', {
@@ -105,7 +111,10 @@ export const sessionEvents = pgTable('session_events', {
   safeMessage: text('safe_message').notNull(),
   metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('session_events_session_created_idx').on(table.channelSessionId, table.createdAt)]);
+}, (table) => [
+  index('session_events_session_created_idx').on(table.channelSessionId, table.createdAt.desc().nullsFirst()),
+  check('session_events_severity_check', sql`${table.severity} IN ('debug', 'info', 'warn', 'error')`),
+]);
 
 export const outboxEvents = pgTable('outbox_events', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -116,7 +125,10 @@ export const outboxEvents = pgTable('outbox_events', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   publishedAt: timestamp('published_at', { withTimezone: true }),
   attemptCount: bigint('attempt_count', { mode: 'number' }).notNull().default(0),
-}, (table) => [index('outbox_events_pending_idx').on(table.createdAt).where(sql`${table.publishedAt} IS NULL`)]);
+}, (table) => [
+  index('outbox_events_pending_idx').on(table.createdAt).where(sql`${table.publishedAt} IS NULL`),
+  check('outbox_events_attempt_count_check', sql`${table.attemptCount} >= 0`),
+]);
 
 export const runtimeInbox = pgTable('runtime_inbox', {
   eventId: text('event_id').primaryKey(),
