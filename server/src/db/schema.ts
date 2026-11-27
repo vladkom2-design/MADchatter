@@ -1,0 +1,128 @@
+import { sql } from 'drizzle-orm';
+import { bigint, bytea, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+
+const timestamps = {
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+};
+
+export const appUsers = pgTable('app_users', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  twitchUserId: text('twitch_user_id').notNull(),
+  login: text('login').notNull(),
+  displayName: text('display_name').notNull(),
+  role: text('role').notNull().default('owner'),
+  status: text('status').notNull().default('active'),
+  ...timestamps,
+}, (table) => [uniqueIndex('app_users_twitch_user_id_uq').on(table.twitchUserId)]);
+
+export const twitchAccounts = pgTable('twitch_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'restrict' }),
+  twitchUserId: text('twitch_user_id').notNull(),
+  login: text('login').notNull(),
+  displayName: text('display_name').notNull(),
+  scopes: text('scopes').array().notNull().default(sql`ARRAY[]::text[]`),
+  accessTokenCiphertext: bytea('access_token_ciphertext').notNull(),
+  refreshTokenCiphertext: bytea('refresh_token_ciphertext').notNull(),
+  tokenExpiresAt: timestamp('token_expires_at', { withTimezone: true }),
+  encryptionKeyVersion: text('encryption_key_version').notNull(),
+  connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+}, (table) => [
+  uniqueIndex('twitch_accounts_twitch_user_id_uq').on(table.twitchUserId),
+  index('twitch_accounts_owner_id_idx').on(table.ownerId),
+]);
+
+export const webSessions = pgTable('web_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  tokenHash: bytea('token_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  userAgentHash: bytea('user_agent_hash'),
+}, (table) => [
+  uniqueIndex('web_sessions_token_hash_uq').on(table.tokenHash),
+  index('web_sessions_owner_expires_idx').on(table.ownerId, table.expiresAt),
+]);
+
+export const channels = pgTable('channels', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  broadcasterId: text('broadcaster_id').notNull(),
+  login: text('login').notNull(),
+  displayName: text('display_name').notNull(),
+  profileImageUrl: text('profile_image_url'),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('channels_broadcaster_id_uq').on(table.broadcasterId),
+  uniqueIndex('channels_login_lower_uq').on(sql`lower(${table.login})`),
+]);
+
+export const channelSettings = pgTable('channel_settings', {
+  channelId: uuid('channel_id').primaryKey().references(() => channels.id, { onDelete: 'cascade' }),
+  language: text('language').notNull().default('ru'),
+  personaConfig: jsonb('persona_config').notNull().default(sql`'{}'::jsonb`),
+  participationConfig: jsonb('participation_config').notNull().default(sql`'{}'::jsonb`),
+  mediaConfig: jsonb('media_config').notNull().default(sql`'{}'::jsonb`),
+  aiConfig: jsonb('ai_config').notNull().default(sql`'{}'::jsonb`),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const channelSessions = pgTable('channel_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'restrict' }),
+  twitchAccountId: uuid('twitch_account_id').notNull().references(() => twitchAccounts.id, { onDelete: 'restrict' }),
+  desiredState: text('desired_state').notNull().default('stopped'),
+  runtimeStatus: text('runtime_status').notNull().default('stopped'),
+  chatStatus: text('chat_status').notNull().default('disconnected'),
+  mediaStatus: text('media_status').notNull().default('offline'),
+  decisionStatus: text('decision_status').notNull().default('idle'),
+  responseStatus: text('response_status').notNull().default('idle'),
+  generation: bigint('generation', { mode: 'number' }).notNull().default(0),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  lastHeartbeatAt: timestamp('last_heartbeat_at', { withTimezone: true }),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+  lastErrorCode: text('last_error_code'),
+  lastErrorAt: timestamp('last_error_at', { withTimezone: true }),
+  ...timestamps,
+}, (table) => [
+  index('channel_sessions_desired_lease_idx').on(table.desiredState, table.leaseUntil),
+  index('channel_sessions_channel_created_idx').on(table.channelId, table.createdAt),
+  uniqueIndex('channel_sessions_one_running_per_channel_uq').on(table.channelId).where(sql`${table.desiredState} = 'running'`),
+]);
+
+export const sessionEvents = pgTable('session_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  channelSessionId: uuid('channel_session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  eventType: text('event_type').notNull(),
+  severity: text('severity').notNull().default('info'),
+  code: text('code').notNull(),
+  safeMessage: text('safe_message').notNull(),
+  metadata: jsonb('metadata').notNull().default(sql`'{}'::jsonb`),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index('session_events_session_created_idx').on(table.channelSessionId, table.createdAt)]);
+
+export const outboxEvents = pgTable('outbox_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  aggregateType: text('aggregate_type').notNull(),
+  aggregateId: uuid('aggregate_id').notNull(),
+  eventType: text('event_type').notNull(),
+  payload: jsonb('payload').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  publishedAt: timestamp('published_at', { withTimezone: true }),
+  attemptCount: bigint('attempt_count', { mode: 'number' }).notNull().default(0),
+}, (table) => [index('outbox_events_pending_idx').on(table.createdAt).where(sql`${table.publishedAt} IS NULL`)]);
+
+export const runtimeInbox = pgTable('runtime_inbox', {
+  eventId: text('event_id').primaryKey(),
+  consumer: text('consumer').notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
+  resultCode: text('result_code').notNull(),
+});
+
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, runtimeInbox };
