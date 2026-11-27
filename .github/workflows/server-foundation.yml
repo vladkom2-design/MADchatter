@@ -62,3 +62,12 @@ jobs:
 
       - name: Build server image
         run: docker build --file server/Dockerfile --tag madchatter-server:ci .
+
+      - name: Upload generated server lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-package-lock-${{ github.sha }}
+          path: server/package-lock.json
+          if-no-files-found: warn
+          retention-days: 7
