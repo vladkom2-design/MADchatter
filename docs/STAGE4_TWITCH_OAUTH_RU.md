@@ -319,3 +319,85 @@ Run: https://github.com/vladkom2-design/MADchatter/actions/runs/46087470572
 - Foundation PostgreSQL migration, API and Runtime integration снова прошли.
 
 OAuth State Store теперь подтверждён и unit-тестами, и реальным Redis Lua execution.
+
+
+## 15. Реализация 4.4 — Twitch Account Repository
+
+**Статус: реализовано и проверено на PostgreSQL.**
+
+Добавлен:
+
+- server/src/auth/twitchAccountRepository.ts
+- server/src/auth/twitchAccountRepository.integration.test.ts
+
+TwitchAccountRepository:
+
+- Транзакционно upsert-ит app_users и twitch_accounts.
+- При первом входе первоначальный Twitch identity становится owner identity одноаккаунтного MVP; при уже созданной web session другой bot identity связывается через явный ownerId.
+- Шифрует access/refresh tokens через tokenCrypto.ts до записи в PostgreSQL.
+- Хранит ciphertext, scopes, token expiry и encryption key version; token fields не входят в TwitchAccountMetadata.
+- loadCredentials() — внутренний Runtime-only путь: проверяет key version и decrypt-ит оба токена с правильным user-id/purpose AAD.
+- saveRefreshedTokens() обновляет access/refresh ciphertext и expiry одной SQL update операцией.
+- markRevoked() блокирует использование локально отозванного account.
+- Не позволяет молча перепривязать Twitch account к другому ownerId: ownerId не меняется в ON CONFLICT UPDATE; mismatch приводит к account_already_linked и rollback.
+
+PostgreSQL integration test использует случайные test Twitch IDs и test credentials. Он проверяет, что в BYTEA колонках нет plaintext, Runtime credentials обратно расшифровываются, refresh сохраняет новую пару, а ownership конфликт отклоняется. Все созданные тестовые записи удаляются.
+
+## 16. Реализация 4.5 — Browser Session Repository и Cookie Policy
+
+**Статус: реализовано и проверено на PostgreSQL + unit tests.**
+
+Добавлены:
+
+- server/src/auth/browserSessionRepository.ts
+- server/src/auth/browserSessionRepository.integration.test.ts
+- server/src/auth/sessionCookie.ts
+- server/src/auth/sessionCookie.test.ts
+
+BrowserSessionRepository:
+
+- Создаёт 32 random bytes opaque secret в base64url.
+- В PostgreSQL пишет только SHA-256 hash в web_sessions.token_hash.
+- Для Runtime/API возвращает внутренние session metadata (id, ownerId, expiry), но не raw secret и не token hash.
+- Проверяет revoked_at IS NULL и expires_at > now при resolve.
+- Хеширует User-Agent перед сохранением в user_agent_hash; raw header не сохраняется.
+- Поддерживает revoke одной сессии и revoke всех активных сессий пользователя.
+- Обновляет last_seen_at не чаще touchIntervalMs, а failure обновления lastSeen не превращает валидную сессию в auth failure.
+
+Cookie policy:
+
+- В production cookie автоматически получает __Host- prefix, Secure, HttpOnly, SameSite=Lax, Path=/, без Domain.
+- В development Secure и __Host prefix не используются, остальные security flags сохраняются.
+- Logout удаляет cookie с тем же name/path/security и Max-Age=0.
+- Parser отвергает duplicate cookie names и неканонические значения; URL decoding не выполняется.
+- Cookie helper принимает только 256-bit base64url secret.
+
+PostgreSQL integration test подтверждает hash-only storage, resolve, expiry, logout/revoke и revokeAll. Шесть unit tests проверяют cookie flags, Host prefix, development policy, duplicate cookies, invalid values и clear-cookie behavior.
+
+GitHub Actions run 46088058718:
+- 44 unit tests, 44 passed, 0 failed.
+- 3 PostgreSQL integration tests, 3 passed.
+- Real Redis OAuth State Store smoke — PASS.
+- TypeScript, production build, Docker build, migrations, API/Runtime health — PASS.
+- Cleanup test volumes — PASS.
+
+## 17. Текущий статус OAuth
+
+Реализованы и проверены:
+
+- 4.1 AES-256-GCM token crypto.
+- 4.2 Twitch OAuth HTTP Client.
+- 4.3 Redis OAuth state + browser binding.
+- 4.4 PostgreSQL encrypted Twitch account repository.
+- 4.5 hash-only browser sessions + secure cookie helpers.
+
+Ещё не реализованы:
+
+- 4.6 server OAuth routes/callback, /api/me, logout endpoint.
+- 4.7 Runtime startup/hourly validation, reactive refresh, distributed lock/single-flight.
+- 4.8 end-to-end route/CSRF/no-secrets-in-response tests.
+- 4.9 frontend cutover только после Stage 5 server-side Twitch Chat.
+
+Текущий API routes пока не монтирует новые OAuth modules. Старый frontend Implicit Grant, browser localStorage token и browser TMI send/read consumers не тронуты; не отключать их до согласованного server Chat cutover.
+
+Следующий шаг: 4.6 — mount server-side OAuth routes, callback с Redis state + HttpOnly browser-binding cookie, encrypted account save, session cookie, /api/me с metadata-only response и logout.
