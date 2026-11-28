@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: server-foundation-${{ github.ref }}
@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -72,3 +74,21 @@ jobs:
           path: server/package-lock.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Commit generated lockfile once
+        if: success() && github.ref == 'refs/heads/feature/server-foundation'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          if git cat-file -e HEAD:server/package-lock.json 2>/dev/null; then
+            echo "server/package-lock.json is already tracked; skipping."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/package-lock.json
+          git commit -m "Add pinned server package lockfile"
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH_HEADER" push "https://github.com/$REPOSITORY.git" "HEAD:$BRANCH_NAME"
