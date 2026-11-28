@@ -127,12 +127,13 @@ function makeGateway(
       if (signal?.aborted) throw new Error('cancelled');
       const message = request.messages[0];
       if (!message) throw new Error('missing_message');
-      requests.push({
-        system: request.system,
+      const captured: { system?: string; content: string; temperature?: number; maxOutputTokens?: number } = {
         content: message.content,
-        temperature: request.temperature,
-        maxOutputTokens: request.maxOutputTokens,
-      });
+      };
+      if (request.system !== undefined) captured.system = request.system;
+      if (request.temperature !== undefined) captured.temperature = request.temperature;
+      if (request.maxOutputTokens !== undefined) captured.maxOutputTokens = request.maxOutputTokens;
+      requests.push(captured);
       const json = responses.shift();
       if (json === undefined) throw new Error('unexpected_provider_call');
       const result: AIProviderResult = {
