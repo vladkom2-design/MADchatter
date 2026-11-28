@@ -260,7 +260,7 @@ Run 46087366503:
 - typecheck, production build, Docker build — PASS.
 - Foundation PostgreSQL/Redis/API/Runtime integration — PASS.
 
-После unit-тестов workflow дополнительно расширен отдельным smoke test, который запускает скомпилированный OAuthStateStore с настоящим Redis/ioredis 6 и проверяет create → reject wrong binding → consume → reject replay. Commit workflow: f371056ce63c921d2a7fb06ae6535abf37597e63. На момент этой записи отдельный CI run для нового smoke step ещё не подтверждён; не считать реальный Redis Lua smoke test завершённым до результата этого run.
+После unit-тестов workflow дополнительно расширен отдельным smoke test, который запускает скомпилированный OAuthStateStore с настоящим Redis/ioredis 6 и проверяет create → reject wrong binding → consume → reject replay. Commit workflow: f371056ce63c921d2a7fb06ae6535abf37597e63. GitHub Actions run 46087470572 завершился success и подтвердил реальную Redis/ioredis smoke-проверку: create state → reject wrong browser binding → atomic consume → reject replay. В логе есть точное подтверждение: OAuth state creation, browser binding, atomic consume and replay protection passed against Redis.
 
 ## 12. Архитектурная граница — Thin Frontend / Server-First
 
@@ -306,3 +306,16 @@ Official Twitch documentation checked for this implementation:
 - https://dev.twitch.tv/docs/authentication/refresh-tokens/
 - https://dev.twitch.tv/docs/authentication/revoke-tokens/
 
+
+
+## 14. CI подтверждение реального Redis
+
+Run: https://github.com/vladkom2-design/MADchatter/actions/runs/46087470572
+
+- Outcome: success.
+- Unit tests: 38 passed, 0 failed.
+- OAuth State Store smoke test использовал реальный Docker Compose Redis и ioredis 6 (не mock).
+- Smoke проверил правильный state/browser-binding pair, отказ неверной cookie, успешное потребление и отказ replay.
+- Foundation PostgreSQL migration, API and Runtime integration снова прошли.
+
+OAuth State Store теперь подтверждён и unit-тестами, и реальным Redis Lua execution.
