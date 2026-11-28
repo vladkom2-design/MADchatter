@@ -19,7 +19,7 @@ const workerId = 'application-consumer-' + suffix;
 const eventIds: string[] = [];
 const CONSUMER_NAME = 'madchatter:channel-decision:v1';
 
-function makeGateway(configured = true): {
+function makeGateway(configured = true, candidate = 'That recovery was clean.'): {
   gateway: ChannelDecisionModelGateway;
   requests: number;
 } {
@@ -38,7 +38,7 @@ function makeGateway(configured = true): {
         next_evaluation_ms: 60_000,
         evidence_message_ids: ['message-current-' + suffix],
       } : {
-        candidates: ['That recovery was clean.'],
+        candidates: [candidate],
       };
       const result: AIProviderResult = {
         provider: 'openai',
@@ -265,6 +265,60 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   );
   assert.equal(globallyDisabledDecision.rows[0]?.status, 'suppressed');
   assert.equal(globallyDisabledDecision.rows[0]?.reason_code, 'provider_disabled');
+
+
+  const shadowEventId = await insertEvent(4);
+  const shadowGateway = makeGateway(true, 'Shadow response candidate.');
+  const shadowConsumer = new ChannelDecisionOutboxConsumer({
+    pool,
+    session: identity(),
+    workerId: workerId + '-shadow',
+    gateway: shadowGateway.gateway,
+    maxEventAgeMs: 120_000,
+    batchSize: 1,
+    leaseMs: 240_000,
+    deliveryMode: 'shadow',
+  });
+  const shadowBatch = await shadowConsumer.dispatchOnce(new AbortController().signal);
+  assert.equal(shadowBatch.claimed, 1);
+  assert.equal(shadowBatch.delivered, 1);
+  assert.equal(shadowGateway.requests, 2, 'shadow mode performs decision and generation provider calls');
+  const shadowDecision = await pool.query<{
+    status: string;
+    reason_code: string;
+    decision_payload: Record<string, unknown>;
+  }>(
+    'SELECT status, reason_code, decision_payload FROM channel_decisions WHERE outbox_event_id = $1',
+    [shadowEventId],
+  );
+  assert.equal(shadowDecision.rows[0]?.status, 'suppressed');
+  assert.equal(shadowDecision.rows[0]?.reason_code, 'shadow_mode');
+  const shadowPayload = shadowDecision.rows[0]?.decision_payload;
+  assert.equal(shadowPayload?.wouldSend, true);
+  assert.deepEqual(shadowPayload?.provider, { name: 'openai', model: 'outbox-integration-fixture' });
+  assert.deepEqual(shadowPayload?.usage, { inputTokens: 10, outputTokens: 8, totalTokens: 18 });
+  assert.equal(typeof shadowPayload?.contentHash, 'string');
+  assert.equal(String(shadowPayload?.contentHash).length, 64);
+  assert.equal(JSON.stringify(shadowPayload).includes('Shadow response candidate.'), false,
+    'candidate text is never persisted in the decision payload');
+  const shadowIntents = await pool.query<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM response_send_intents WHERE outbox_event_id = $1',
+    [shadowEventId],
+  );
+  assert.equal(Number(shadowIntents.rows[0]?.count), 0, 'shadow mode never creates a send intent');
+  const shadowSnapshot = shadowConsumer.getSnapshot();
+  assert.ok(shadowSnapshot.lastBatchCompletedAt);
+  assert.ok(shadowSnapshot.lastSuccessfulBatchAt);
+  assert.equal(shadowSnapshot.counters.claimed, 1);
+  assert.equal(shadowSnapshot.counters.delivered, 1);
+
+  await pool.query(
+    'DELETE FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = $2',
+    [CONSUMER_NAME, shadowEventId],
+  );
+  const shadowRedelivery = await shadowConsumer.dispatchOnce(new AbortController().signal);
+  assert.equal(shadowRedelivery.delivered, 1);
+  assert.equal(shadowGateway.requests, 2, 'shadow redelivery is idempotent and never calls provider twice');
 
   const staleDelivery = await pool.query<{ outbox_event_id: string }>(
     `SELECT outbox_event_id FROM outbox_consumer_deliveries
