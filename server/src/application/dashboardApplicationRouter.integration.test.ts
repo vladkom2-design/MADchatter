@@ -33,12 +33,15 @@ function cookiePair(secret: string): string {
 test('Dashboard application API is owner-scoped, persists allowlisted settings and exposes sanitized read models', async () => {
   let server: Server | undefined;
   const ownerId = randomUUID();
+  const otherOwnerId = randomUUID();
   const accountId = randomUUID();
   const channelId = randomUUID();
   const sessionId = randomUUID();
   const eventId = randomUUID();
   let browserSessionId: string | null = null;
+  let otherBrowserSessionId: string | null = null;
   let secret = '';
+  let otherSecret = '';
 
   try {
     await db.insert(appUsers).values({
@@ -46,6 +49,14 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       twitchUserId: 'owner-' + suffix,
       login: 'owner_' + suffix.slice(0, 10),
       displayName: 'Application Owner',
+      role: 'owner',
+      status: 'active',
+    });
+    await db.insert(appUsers).values({
+      id: otherOwnerId,
+      twitchUserId: 'other-owner-' + suffix,
+      login: 'other_' + suffix.slice(0, 10),
+      displayName: 'Other Application Owner',
       role: 'owner',
       status: 'active',
     });
@@ -125,6 +136,9 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     const browserSession = await sessionRepository.create(ownerId, 'application integration');
     browserSessionId = browserSession.id;
     secret = browserSession.secret;
+    const otherBrowserSession = await sessionRepository.create(otherOwnerId, 'other owner integration');
+    otherBrowserSessionId = otherBrowserSession.id;
+    otherSecret = otherBrowserSession.secret;
 
     const app = express();
     app.use(express.json({ limit: '1mb' }));
@@ -150,6 +164,22 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       headers: { Origin: origin },
     });
     assert.equal(unauthenticated.status, 401);
+
+    const otherOwnerStateResponse = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: origin, Cookie: cookiePair(otherSecret) },
+    });
+    assert.equal(otherOwnerStateResponse.status, 200);
+    const otherOwnerState = await otherOwnerStateResponse.json() as Record<string, any>;
+    assert.equal(otherOwnerState.available, false);
+    assert.deepEqual(otherOwnerState.decisions, []);
+    assert.deepEqual(otherOwnerState.sendIntents, []);
+
+    const otherOwnerUpdate = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookiePair(otherSecret), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participation: { globalStop: true } }),
+    });
+    assert.equal(otherOwnerUpdate.status, 409);
 
     const initial = await fetch(baseUrl + '/api/application/state', {
       headers: { Origin: origin, Cookie: cookie },
@@ -218,7 +248,9 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     await db.delete(outboxEvents).where(eq(outboxEvents.id, eventId)).catch(() => undefined);
     await db.delete(channels).where(eq(channels.id, channelId)).catch(() => undefined);
     if (browserSessionId) await db.delete(webSessions).where(eq(webSessions.id, browserSessionId)).catch(() => undefined);
+    if (otherBrowserSessionId) await db.delete(webSessions).where(eq(webSessions.id, otherBrowserSessionId)).catch(() => undefined);
     await db.delete(twitchAccounts).where(eq(twitchAccounts.id, accountId)).catch(() => undefined);
+    await db.delete(appUsers).where(eq(appUsers.id, otherOwnerId)).catch(() => undefined);
     await db.delete(appUsers).where(eq(appUsers.id, ownerId)).catch(() => undefined);
     await closeDatabase();
   }
