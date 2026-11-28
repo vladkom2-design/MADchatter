@@ -75,10 +75,10 @@ test('refreshes only once after HTTP 401 and retries with the rotated token', as
     requests += 1;
     const token = new Headers(init?.headers).get('authorization');
     if (requests === 1) {
-      assert.equal(token, 'expired-token');
+      assert.equal(token, 'Bearer expired-token');
       return new Response(JSON.stringify({ message: 'expired' }), { status: 401 });
     }
-    assert.equal(token, 'rotated-token');
+    assert.equal(token, 'Bearer rotated-token');
     return subscriptionResponse();
   };
   const tokens = {

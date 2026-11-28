@@ -210,7 +210,7 @@ export class EventSubMessageDeduplicator {
     private readonly ttlMs = 10 * 60 * 1_000,
     private readonly maxEntries = 10_000,
   ) {
-    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1_000 ||
+    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
         !Number.isSafeInteger(maxEntries) || maxEntries < 1) {
       throw new Error('Invalid EventSub deduplicator configuration');
     }
