@@ -13,6 +13,8 @@ import {
 import type { TwitchTokenSet } from './twitchOAuthClient.js';
 import type { TwitchUserProfile } from './twitchOAuthClient.js';
 
+export type TwitchAccountAuthStatus = 'active' | 'reauth_required';
+
 export interface TwitchAccountRepositoryConfig {
   encryptionKey: Buffer;
   keyVersion: string;
@@ -30,6 +32,8 @@ export interface TwitchAccountMetadata {
   connectedAt: Date;
   updatedAt: Date;
   revokedAt: Date | null;
+  authStatus: TwitchAccountAuthStatus;
+  reauthRequiredAt: Date | null;
 }
 
 export interface TwitchAccountSummary {
@@ -41,6 +45,8 @@ export interface TwitchAccountSummary {
   tokenExpiresAt: Date | null;
   connectedAt: Date;
   updatedAt: Date;
+  authStatus: TwitchAccountAuthStatus;
+  reauthRequiredAt: Date | null;
 }
 
 export interface TwitchAccountCredentials {
@@ -69,6 +75,7 @@ export type TwitchAccountRepositoryErrorCode =
   | 'owner_not_found'
   | 'account_already_linked'
   | 'account_not_found'
+  | 'reauth_required'
   | 'key_version_unavailable'
   | 'token_decryption_failed'
   | 'database_unavailable';
@@ -77,7 +84,7 @@ export class TwitchAccountRepositoryError extends Error {
   readonly code: TwitchAccountRepositoryErrorCode;
 
   constructor(code: TwitchAccountRepositoryErrorCode) {
-    super(`Twitch account repository operation failed: ${code}`);
+    super('Twitch account repository operation failed: ' + code);
     this.name = 'TwitchAccountRepositoryError';
     this.code = code;
   }
@@ -108,12 +115,6 @@ export class TwitchAccountRepository {
     }
   }
 
-  /**
-   * Creates or updates the owner record and the linked Twitch bot account in
-   * one database transaction. On first login the authorized Twitch identity
-   * is also the single-user MVP owner. Once an owner session exists, a
-   * different bot identity may be linked by passing its ownerId.
-   */
   async saveOAuthAccount(
     profile: TwitchUserProfile,
     tokens: TwitchTokenSet,
@@ -207,6 +208,8 @@ export class TwitchAccountRepository {
             connectedAt: now,
             updatedAt: now,
             revokedAt: null,
+            authStatus: 'active',
+            reauthRequiredAt: null,
           })
           .onConflictDoUpdate({
             target: twitchAccounts.twitchUserId,
@@ -220,6 +223,8 @@ export class TwitchAccountRepository {
               encryptionKeyVersion: this.config.keyVersion,
               updatedAt: now,
               revokedAt: null,
+              authStatus: 'active',
+              reauthRequiredAt: null,
             },
           })
           .returning({
@@ -234,6 +239,8 @@ export class TwitchAccountRepository {
             connectedAt: twitchAccounts.connectedAt,
             updatedAt: twitchAccounts.updatedAt,
             revokedAt: twitchAccounts.revokedAt,
+            authStatus: twitchAccounts.authStatus,
+            reauthRequiredAt: twitchAccounts.reauthRequiredAt,
           });
 
         if (!account) throw new TwitchAccountRepositoryError('database_unavailable');
@@ -249,8 +256,8 @@ export class TwitchAccountRepository {
   }
 
   /**
-   * Internal Runtime-only read. Never expose this return value from an HTTP
-   * controller or serialize it to a browser response.
+   * Runtime-only read. Credentials are only returned for a non-revoked
+   * account whose auth_status is active.
    */
   async loadCredentials(twitchUserId: string): Promise<TwitchAccountCredentials> {
     if (!isNonEmptyString(twitchUserId)) {
@@ -266,6 +273,7 @@ export class TwitchAccountRepository {
       refreshTokenCiphertext: Buffer;
       tokenExpiresAt: Date | null;
       encryptionKeyVersion: string;
+      authStatus: string;
     } | undefined;
 
     try {
@@ -279,6 +287,7 @@ export class TwitchAccountRepository {
           refreshTokenCiphertext: twitchAccounts.refreshTokenCiphertext,
           tokenExpiresAt: twitchAccounts.tokenExpiresAt,
           encryptionKeyVersion: twitchAccounts.encryptionKeyVersion,
+          authStatus: twitchAccounts.authStatus,
         })
         .from(twitchAccounts)
         .where(and(
@@ -293,6 +302,9 @@ export class TwitchAccountRepository {
     }
 
     if (!account) throw new TwitchAccountRepositoryError('account_not_found');
+    if (account.authStatus !== 'active') {
+      throw new TwitchAccountRepositoryError('reauth_required');
+    }
     if (account.encryptionKeyVersion !== this.config.keyVersion) {
       throw new TwitchAccountRepositoryError('key_version_unavailable');
     }
@@ -330,9 +342,24 @@ export class TwitchAccountRepository {
     }
   }
 
+  async listActiveAccountIds(): Promise<string[]> {
+    try {
+      const accounts = await this.database
+        .select({ twitchUserId: twitchAccounts.twitchUserId })
+        .from(twitchAccounts)
+        .where(and(
+          isNull(twitchAccounts.revokedAt),
+          eq(twitchAccounts.authStatus, 'active'),
+        ));
+      return accounts.map((account) => account.twitchUserId);
+    } catch {
+      throw new TwitchAccountRepositoryError('database_unavailable');
+    }
+  }
+
   /**
-   * Persists the refreshed access/refresh pair together. A distributed
-   * single-flight lock is owned by the token lifecycle service in Stage 4.7.
+   * Stores both rotated tokens in a single SQL UPDATE. The Runtime must hold
+   * the distributed account lock while calling this method.
    */
   async saveRefreshedTokens(
     twitchUserId: string,
@@ -381,6 +408,7 @@ export class TwitchAccountRepository {
         .where(and(
           eq(twitchAccounts.twitchUserId, twitchUserId),
           isNull(twitchAccounts.revokedAt),
+          eq(twitchAccounts.authStatus, 'active'),
         ))
         .returning({ id: twitchAccounts.id });
 
@@ -392,8 +420,8 @@ export class TwitchAccountRepository {
   }
 
   /**
-   * Returns safe account metadata for the Dashboard. Ciphertext, key version,
-   * access token and refresh token are intentionally omitted.
+   * Safe Dashboard metadata. Auth status is intentionally visible so a thin
+   * frontend can ask the owner to reconnect without ever receiving tokens.
    */
   async getActiveAccountForOwner(ownerId: string): Promise<TwitchAccountSummary | null> {
     if (!isNonEmptyString(ownerId)) {
@@ -411,6 +439,8 @@ export class TwitchAccountRepository {
           tokenExpiresAt: twitchAccounts.tokenExpiresAt,
           connectedAt: twitchAccounts.connectedAt,
           updatedAt: twitchAccounts.updatedAt,
+          authStatus: twitchAccounts.authStatus,
+          reauthRequiredAt: twitchAccounts.reauthRequiredAt,
         })
         .from(twitchAccounts)
         .where(and(
@@ -422,6 +452,32 @@ export class TwitchAccountRepository {
 
       return account ?? null;
     } catch {
+      throw new TwitchAccountRepositoryError('database_unavailable');
+    }
+  }
+
+  async markReauthRequired(twitchUserId: string): Promise<void> {
+    if (!isNonEmptyString(twitchUserId)) {
+      throw new TwitchAccountRepositoryError('invalid_account_data');
+    }
+
+    try {
+      const updated = await this.database
+        .update(twitchAccounts)
+        .set({
+          authStatus: 'reauth_required',
+          reauthRequiredAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(twitchAccounts.twitchUserId, twitchUserId),
+          isNull(twitchAccounts.revokedAt),
+        ))
+        .returning({ id: twitchAccounts.id });
+
+      if (updated.length === 0) throw new TwitchAccountRepositoryError('account_not_found');
+    } catch (error) {
+      if (error instanceof TwitchAccountRepositoryError) throw error;
       throw new TwitchAccountRepositoryError('database_unavailable');
     }
   }

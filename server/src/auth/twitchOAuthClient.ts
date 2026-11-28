@@ -50,6 +50,7 @@ export type TwitchOAuthErrorCode =
   | 'rate_limited'
   | 'upstream_unavailable'
   | 'oauth_rejected'
+  | 'invalid_access_token'
   | 'invalid_refresh_token'
   | 'invalid_response'
   | 'client_id_mismatch'
@@ -66,20 +67,12 @@ export class TwitchOAuthError extends Error {
     operation: string,
     status: number | null = null,
   ) {
-    super(`Twitch OAuth operation failed: ${code}`);
+    super('Twitch OAuth operation failed: ' + code);
     this.name = 'TwitchOAuthError';
     this.code = code;
     this.status = status;
     this.operation = operation;
   }
-}
-
-interface RawTokenResponse {
-  access_token: string;
-  refresh_token?: string;
-  expires_in: number;
-  scope: string[];
-  token_type: string;
 }
 
 interface RawValidationResponse {
@@ -88,15 +81,6 @@ interface RawValidationResponse {
   login?: string | null;
   scopes: string[];
   expires_in: number;
-}
-
-interface RawHelixUserResponse {
-  data: Array<{
-    id: string;
-    login: string;
-    display_name: string;
-    profile_image_url?: string;
-  }>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -183,6 +167,9 @@ function normalizeRedirectUri(value: string): string {
 function classifyHttpFailure(status: number, operation: string): TwitchOAuthError {
   if (status === 429) return new TwitchOAuthError('rate_limited', operation, status);
   if (status >= 500) return new TwitchOAuthError('upstream_unavailable', operation, status);
+  if (operation === 'validate' && status === 401) {
+    return new TwitchOAuthError('invalid_access_token', operation, status);
+  }
   if (operation === 'refresh' && (status === 400 || status === 401)) {
     return new TwitchOAuthError('invalid_refresh_token', operation, status);
   }
@@ -284,7 +271,7 @@ export class TwitchOAuthClient {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          Authorization: `OAuth ${accessToken}`,
+          Authorization: 'OAuth ' + accessToken,
         },
       },
       'validate',
@@ -323,7 +310,7 @@ export class TwitchOAuthClient {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: 'Bearer ' + accessToken,
           'Client-Id': this.clientId,
         },
       },
@@ -434,8 +421,11 @@ export class TwitchOAuthClient {
       });
     } catch (error) {
       const isTimeout =
-        isRecord(error) &&
-        (error.name === 'TimeoutError' || error.name === 'AbortError');
+        typeof error === 'object' &&
+        error !== null &&
+        ('name' in error) &&
+        ((error as { name?: unknown }).name === 'TimeoutError' ||
+          (error as { name?: unknown }).name === 'AbortError');
       throw new TwitchOAuthError(
         isTimeout ? 'request_timeout' : 'network_error',
         operation,

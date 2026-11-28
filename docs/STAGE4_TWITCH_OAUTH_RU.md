@@ -391,21 +391,19 @@ GitHub Actions run 46088058718:
 - 4.4 PostgreSQL encrypted Twitch account repository.
 - 4.5 hash-only browser sessions + secure cookie helpers.
 
-Ещё не реализованы:
+На текущем срезе подтверждены:
 
-- 4.6 server OAuth routes/callback, /api/me, logout endpoint.
-- 4.7 Runtime startup/hourly validation, reactive refresh, distributed lock/single-flight.
-- 4.8 end-to-end route/CSRF/no-secrets-in-response tests.
-- 4.9 frontend cutover только после Stage 5 server-side Twitch Chat.
+- 4.6 server OAuth routes/callback, /api/me, logout — CI success.
+- 4.7 Runtime startup/hourly validation, reactive refresh, Redis single-flight, атомарное сохранение ротации — реализовано; CI подтверждение описано в разделе 19.
+- 4.8 дополнительное расширение security/integration coverage остаётся отдельной задачей.
+- 4.9 frontend cutover запрещён до Stage 5 server-side Twitch Chat read/send.
 
-Текущий API routes пока не монтирует новые OAuth modules. Старый frontend Implicit Grant, browser localStorage token и browser TMI send/read consumers не тронуты; не отключать их до согласованного server Chat cutover.
-
-Следующий шаг: 4.6 — mount server-side OAuth routes, callback с Redis state + HttpOnly browser-binding cookie, encrypted account save, session cookie, /api/me с metadata-only response и logout.
+Legacy Implicit Grant, localStorage token и browser TMI consumers не тронуты. Их нельзя отключать до согласованного server Chat cutover.
 
 
 ## 18. Реализация 4.6 — Server-side OAuth Routes
 
-**Статус: код и интеграционный тест добавлены; итоговый CI этого среза ещё требуется подтвердить.**
+**Статус: реализовано; GitHub Actions run 46089340972 завершился success. Подробное подтверждение — раздел 19.**
 
 Добавлены:
 
@@ -446,5 +444,51 @@ Integration test использует fake Twitch HTTP transport, но наст�
 - logout, revoke и последующий 401;
 - отказ logout при чужом Origin.
 
-Frontend пока не переключён: старый Implicit Grant/localStorage/TMI.js сохраняется как legacy до одновременного переноса Twitch Chat на сервер (Stage 5). Новые endpoints готовы для будущего тонкого UI, но не должны считаться production cutover до успешного CI и последующего Stage 5.
+Frontend пока не переключён: старый Implicit Grant/localStorage/TMI.js сохраняется как legacy до одновременного переноса Twitch Chat на сервер (Stage 5). Новые endpoints прошли CI и готовы для будущего тонкого UI, но не должны считаться production cutover до последующего Stage 5.
 
+
+
+## 19. Завершение Stage 4.6 и реализация Stage 4.7 — Twitch Token Lifecycle
+
+### Stage 4.6 — OAuth Routes: завершён
+
+GitHub Actions run 46089340972 завершился **success** для commit 5804ec3bd554da4071895d58c86d8eefacd0b6fb. Проверены TypeScript typecheck, unit tests, production build, Compose config, Docker image build, OAuth route/repository integration на настоящих PostgreSQL и Redis, API/Runtime container startup и health checks.
+
+Проверки Stage 4.6 включают:
+- чужой Origin отклоняется для OAuth start/logout;
+- callback требует совпадающий browser-binding cookie и одноразовый Redis state;
+- OAuth code обменивается только сервером;
+- access/refresh tokens записываются только в зашифрованном виде;
+- Browser session выдаётся только HttpOnly cookie;
+- `/api/me` возвращает безопасные metadata без credentials;
+- logout отзывает browser session; последующий запрос получает 401;
+- HTML/JSON callback не раскрывает code, access token, refresh token или session secret.
+
+### Stage 4.7 — Runtime Token Lifecycle
+
+Реализовано:
+- Runtime создаёт token lifecycle service только при наличии Twitch Client ID/Secret и TOKEN_ENCRYPTION_KEY; ключи остаются в server environment.
+- Runtime проверяет все активные user access tokens при старте и затем раз в час через Twitch `/oauth2/validate`.
+- Просроченный `expires_in` сам по себе не запускает refresh. Для обычных Twitch API/Chat вызовов предусмотрен реактивный `refreshAfterUnauthorized(twitchUserId, rejectedAccessToken)` после HTTP 401.
+- Redis SET NX PX lock сериализует refresh одного Twitch account между Runtime replicas; compare-and-delete Lua script не позволяет одному worker удалить чужую блокировку.
+- После refresh новая access/refresh пара зашифровывается и сохраняется одним PostgreSQL UPDATE сразу после ответа Twitch.
+- Если refresh token стал недействительным или refresh больше не содержит обязательные chat scopes, аккаунт получает `auth_status=reauth_required` и `reauth_required_at`.
+- `revoked_at` по-прежнему означает явное отключение владельцем и не используется как маркер необходимости повторной авторизации.
+- Сетевые ошибки, rate limits и 5xx не переводят аккаунт в reauth_required: состояние сохраняется, следующий часовой цикл повторит проверку.
+- Runtime останавливает validation scheduler до закрытия Redis/PostgreSQL.
+
+Добавлены:
+- `server/migrations/0002_twitch_account_auth_status.sql`
+- `server/src/auth/tokenLifecycleService.ts`
+- `server/src/auth/tokenLifecycleService.test.ts`
+- `server/src/auth/tokenLifecycle.integration.test.ts`
+
+Unit coverage проверяет реактивный refresh, ротацию обеих token values, конкурентные 401 handlers, запрет proactive refresh только по expiry и переход в reauth_required при invalid refresh token. PostgreSQL/Redis integration test запускает два экземпляра lifecycle service против одного реального Redis и PostgreSQL, подтверждает ровно один Twitch refresh и сохранение новой пары, затем проверяет invalid refresh -> reauth_required.
+
+Migration runner теперь применяет две версии схемы. Первая миграция создаёт девять Foundation tables; вторая добавляет `auth_status`, `reauth_required_at` и индекс активных аккаунтов для validation. Существующие encrypted credentials не перезаписываются.
+
+Важно: Stage 4.7 предоставляет Runtime service и точку интеграции для будущих серверных Twitch API/Chat consumers. Сами Twitch Chat read/send и retry wrapper ещё не перенесены — это следующий Stage 5. Frontend остаётся тонким и не получает Twitch tokens.
+
+Официальные правила Twitch, использованные для lifecycle:
+- validate access tokens при старте и затем ежечасно: https://dev.twitch.tv/docs/authentication/validate-tokens/
+- предпочитать реактивный refresh после HTTP 401, сохранять новую refresh token и координировать refresh в одном потоке: https://dev.twitch.tv/docs/authentication/refresh-tokens/

@@ -51,39 +51,47 @@ curl -fsS http://127.0.0.1:8080/api/foundation
 - Liveness/readiness probes.
 - Docker Compose для PostgreSQL, Redis, API, migration job и Runtime.
 
-## Чего здесь пока нет
-
-Foundation не реализует Twitch OAuth, IRC, EventSub/Helix, Streamlink, FFmpeg, Whisper, Decision AI или Response AI. Эти функции добавляются последующими подэтапами после проверки Foundation.
-
-Корневые файлы MADchatter оставлены без изменений. Не удаляйте старый `server.ts`: миграция legacy backend будет отдельной задачей.
-
-
 ## Server-side Twitch OAuth
 
 The server owns Twitch OAuth, credentials, refresh tokens and browser sessions. The Dashboard must never receive Twitch access/refresh tokens and must not persist session secrets in localStorage, IndexedDB or Zustand.
 
 Configure these variables in the server environment:
 
-- TWITCH_CLIENT_ID
-- TWITCH_CLIENT_SECRET
-- TWITCH_REDIRECT_URI — exact URL registered in the Twitch Developer Console; default route is /auth/twitch/callback
-- TOKEN_ENCRYPTION_KEY — base64 encoding of exactly 32 random bytes (generate with openssl rand -base64 32)
-- TOKEN_ENCRYPTION_KEY_VERSION — version label stored beside encrypted credentials (default v1)
-- SESSION_COOKIE_SECURE=true in production
-- SESSION_TTL_DAYS
-- CORS_ORIGINS — first entry must be the exact Dashboard origin used by the OAuth popup callback
+- `TWITCH_CLIENT_ID`
+- `TWITCH_CLIENT_SECRET`
+- `TWITCH_REDIRECT_URI` — exact URL registered in the Twitch Developer Console; default route is `/auth/twitch/callback`
+- `TOKEN_ENCRYPTION_KEY` — base64 encoding of exactly 32 random bytes (generate with `openssl rand -base64 32`)
+- `TOKEN_ENCRYPTION_KEY_VERSION` — version label stored beside encrypted credentials (default `v1`)
+- `SESSION_COOKIE_SECURE=true` in production
+- `SESSION_TTL_DAYS`
+- `CORS_ORIGINS` — first entry must be the exact Dashboard origin used by the OAuth popup callback
 
-Never expose TWITCH_CLIENT_SECRET or TOKEN_ENCRYPTION_KEY through VITE_ variables or browser settings. Keep the encryption key stable for the lifetime of stored ciphertext; key rotation requires a versioned decrypt keyring and a migration.
+Never expose `TWITCH_CLIENT_SECRET` or `TOKEN_ENCRYPTION_KEY` through `VITE_` variables or browser settings. Keep the encryption key stable for the lifetime of stored ciphertext; key rotation requires a versioned decrypt keyring and a migration.
 
 Register the exact configured redirect URI in the Twitch Developer Console. The current server routes are:
 
-- GET /api/auth/twitch/start — begin Authorization Code Grant in a popup/top-level navigation
-- GET /auth/twitch/callback — validate browser-bound one-time state, exchange the code, validate the user token, persist encrypted credentials and issue an HttpOnly session cookie
-- GET /api/me — return safe owner/account metadata only
-- POST /api/auth/logout — revoke the browser session and clear its cookie
+- `GET /api/auth/twitch/start` — begin Authorization Code Grant in a popup/top-level navigation
+- `GET /auth/twitch/callback` — validate browser-bound one-time state, exchange the code, validate the user token, persist encrypted credentials and issue an HttpOnly session cookie
+- `GET /api/me` — return safe owner/account metadata only
+- `POST /api/auth/logout` — revoke the browser session and clear its cookie
 
-The production session cookie uses the __Host- prefix, Secure, HttpOnly, SameSite=Lax and Path=/; no Domain attribute is emitted. The OAuth state-binding cookie has a 10-minute TTL and the same host/security restrictions. Logout requires an exact allowlisted Dashboard Origin.
+The production session cookie uses the `__Host-` prefix, Secure, HttpOnly, SameSite=Lax and Path=/; no Domain attribute is emitted. The OAuth state-binding cookie has a 10-minute TTL and the same host/security restrictions. Logout requires an exact allowlisted Dashboard Origin.
 
-The callback sends only OAUTH_AUTH_SUCCESS or OAUTH_ERROR to the exact Dashboard origin via postMessage. It does not expose the OAuth code, tokens, browser session secret or internal session ID. All session resolution happens from the HttpOnly cookie on the server.
+The callback sends only `OAUTH_AUTH_SUCCESS` or `OAUTH_ERROR` to the exact Dashboard origin via postMessage. It does not expose the OAuth code, tokens, browser session secret or internal session ID. All session resolution happens from the HttpOnly cookie on the server.
+
+## Twitch token lifecycle — Stage 4.7
+
+The Runtime Worker owns validation and token refresh; the Dashboard never handles either token.
+
+- The Runtime validates every active user access token once at startup and then hourly using Twitch `/oauth2/validate`.
+- It does not refresh merely because `expires_in` is near or elapsed. Twitch recommends reacting to HTTP 401 instead.
+- A server-side Twitch API/Chat caller passes the rejected access token to `refreshAfterUnauthorized`. If another Runtime worker already rotated it, the newer access token is returned without another refresh.
+- Redis SET NX PX account locks serialize refreshes across Runtime replicas. Release uses a compare-and-delete Lua script so one worker cannot remove another worker's lock.
+- The replacement access token and rotated refresh token are encrypted and persisted together in one PostgreSQL UPDATE immediately after Twitch returns them.
+- An invalid refresh token or loss of required scopes sets `auth_status=reauth_required`. This is separate from `revoked_at`, which remains reserved for an account explicitly disconnected by the owner.
+- Temporary network, rate-limit or Twitch 5xx failures do not mark the account as requiring reauthorization; the next hourly pass retries.
+- Runtime shutdown stops the validation scheduler before closing Redis and PostgreSQL.
+
+Apply both SQL migrations through the existing migration runner. The second migration adds `twitch_accounts.auth_status` and `reauth_required_at`; it does not recreate or rewrite encrypted token values.
 
 The existing browser Implicit Grant and browser-side tmi.js connection remain legacy until the subsequent server-side Twitch Chat migration. Do not remove the legacy token consumer or switch the Dashboard to the new callback alone; move chat read/send to the server in the same cutover so the browser no longer needs Twitch tokens.

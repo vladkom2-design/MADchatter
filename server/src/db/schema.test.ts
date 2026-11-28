@@ -6,12 +6,13 @@ import { dirname, join } from 'node:path';
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const migrationPath = join(currentDirectory, '../../migrations/0001_foundation.sql');
+const lifecycleMigrationPath = join(currentDirectory, '../../migrations/0002_twitch_account_auth_status.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
   const sql = await readFile(migrationPath, 'utf8');
   for (const table of ['app_users', 'twitch_accounts', 'web_sessions', 'channels', 'channel_settings', 'channel_sessions', 'session_events', 'outbox_events', 'runtime_inbox']) {
-    assert.ok(sql.includes(`CREATE TABLE ${table} (`), `Missing table: ${table}`);
+    assert.ok(sql.includes('CREATE TABLE ' + table + ' ('), 'Missing table: ' + table);
   }
   assert.ok(sql.includes('access_token_ciphertext BYTEA NOT NULL'));
   assert.ok(sql.includes('refresh_token_ciphertext BYTEA NOT NULL'));
@@ -19,7 +20,20 @@ test('Foundation migration creates the expected core tables and protected token 
   assert.ok(sql.includes("WHERE desired_state = 'running'"));
 });
 
-test('SQL migration and Drizzle schema contain the same important CHECK constraints', async () => {
+test('SQL migrations and Drizzle schema contain the same Twitch auth lifecycle state', async () => {
+  const sql = await readFile(lifecycleMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes("auth_status TEXT NOT NULL DEFAULT 'active'"));
+  assert.ok(sql.includes('reauth_required_at TIMESTAMPTZ'));
+  assert.ok(sql.includes("CHECK (auth_status IN ('active', 'reauth_required'))"));
+  assert.ok(sql.includes('twitch_accounts_auth_validation_idx'));
+  assert.ok(drizzleSchema.includes("authStatus: text('auth_status')"));
+  assert.ok(drizzleSchema.includes("reauthRequiredAt: timestamp('reauth_required_at'"));
+  assert.ok(drizzleSchema.includes("check('twitch_accounts_auth_status_check'"));
+});
+
+test('SQL migration and Drizzle schema contain the same important Foundation CHECK constraints', async () => {
   const sql = await readFile(migrationPath, 'utf8');
   const drizzleSchema = await readFile(schemaPath, 'utf8');
 
@@ -32,7 +46,7 @@ test('SQL migration and Drizzle schema contain the same important CHECK constrai
     'attempt_count BIGINT NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)',
   ];
   for (const constraint of sqlConstraints) {
-    assert.ok(sql.includes(constraint), `SQL migration is missing: ${constraint}`);
+    assert.ok(sql.includes(constraint), 'SQL migration is missing: ' + constraint);
   }
 
   const drizzleConstraints = [
@@ -42,9 +56,10 @@ test('SQL migration and Drizzle schema contain the same important CHECK constrai
     'channel_sessions_generation_check',
     'session_events_severity_check',
     'outbox_events_attempt_count_check',
+    'twitch_accounts_auth_status_check',
   ];
   for (const constraint of drizzleConstraints) {
-    assert.ok(drizzleSchema.includes(`check('${constraint}'`), `Drizzle schema is missing: ${constraint}`);
+    assert.ok(drizzleSchema.includes("check('" + constraint + "'"), 'Drizzle schema is missing: ' + constraint);
   }
 });
 

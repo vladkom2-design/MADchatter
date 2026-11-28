@@ -283,3 +283,14 @@ test('upstream errors and network errors are sanitized', async () => {
     return true;
   });
 });
+
+test('validate classifies HTTP 401 as an invalid access token for reactive refresh', async () => {
+  const client = new TwitchOAuthClient(config, createFetch(
+    new Response(JSON.stringify({ message: 'invalid token' }), { status: 401 }),
+  ));
+
+  await assert.rejects(client.validateAccessToken('expired-access-token'), (error: unknown) =>
+    error instanceof TwitchOAuthError &&
+      error.code === 'invalid_access_token' &&
+      error.status === 401);
+});

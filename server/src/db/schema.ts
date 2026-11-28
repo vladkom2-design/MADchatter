@@ -36,9 +36,15 @@ export const twitchAccounts = pgTable('twitch_accounts', {
   connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  authStatus: text('auth_status').$type<'active' | 'reauth_required'>().notNull().default('active'),
+  reauthRequiredAt: timestamp('reauth_required_at', { withTimezone: true }),
 }, (table) => [
   uniqueIndex('twitch_accounts_twitch_user_id_uq').on(table.twitchUserId),
   index('twitch_accounts_owner_id_idx').on(table.ownerId),
+  index('twitch_accounts_auth_validation_idx')
+    .on(table.authStatus, table.updatedAt)
+    .where(sql`${table.revokedAt} IS NULL AND ${table.authStatus} = 'active'`),
+  check('twitch_accounts_auth_status_check', sql`${table.authStatus} IN ('active', 'reauth_required')`),
 ]);
 
 export const webSessions = pgTable('web_sessions', {
