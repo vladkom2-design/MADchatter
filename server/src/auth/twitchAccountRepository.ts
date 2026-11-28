@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import {
@@ -30,6 +30,17 @@ export interface TwitchAccountMetadata {
   connectedAt: Date;
   updatedAt: Date;
   revokedAt: Date | null;
+}
+
+export interface TwitchAccountSummary {
+  id: string;
+  twitchUserId: string;
+  login: string;
+  displayName: string;
+  scopes: string[];
+  tokenExpiresAt: Date | null;
+  connectedAt: Date;
+  updatedAt: Date;
 }
 
 export interface TwitchAccountCredentials {
@@ -376,6 +387,41 @@ export class TwitchAccountRepository {
       if (updated.length === 0) throw new TwitchAccountRepositoryError('account_not_found');
     } catch (error) {
       if (error instanceof TwitchAccountRepositoryError) throw error;
+      throw new TwitchAccountRepositoryError('database_unavailable');
+    }
+  }
+
+  /**
+   * Returns safe account metadata for the Dashboard. Ciphertext, key version,
+   * access token and refresh token are intentionally omitted.
+   */
+  async getActiveAccountForOwner(ownerId: string): Promise<TwitchAccountSummary | null> {
+    if (!isNonEmptyString(ownerId)) {
+      throw new TwitchAccountRepositoryError('invalid_account_data');
+    }
+
+    try {
+      const [account] = await this.database
+        .select({
+          id: twitchAccounts.id,
+          twitchUserId: twitchAccounts.twitchUserId,
+          login: twitchAccounts.login,
+          displayName: twitchAccounts.displayName,
+          scopes: twitchAccounts.scopes,
+          tokenExpiresAt: twitchAccounts.tokenExpiresAt,
+          connectedAt: twitchAccounts.connectedAt,
+          updatedAt: twitchAccounts.updatedAt,
+        })
+        .from(twitchAccounts)
+        .where(and(
+          eq(twitchAccounts.ownerId, ownerId),
+          isNull(twitchAccounts.revokedAt),
+        ))
+        .orderBy(desc(twitchAccounts.updatedAt))
+        .limit(1);
+
+      return account ?? null;
+    } catch {
       throw new TwitchAccountRepositoryError('database_unavailable');
     }
   }
