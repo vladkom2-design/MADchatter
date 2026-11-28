@@ -140,4 +140,9 @@ Production configuration requires HTTPS for Dashboard CORS origins and `TWITCH_R
 The EventSub switch must remain false on the live deployment until Stage 5.3/5.4 is accepted. With no consumer group yet, incoming events only reach the bounded Redis Stream; a Redis outage or stream trimming can still lose an unconsumed notification. Do not run multiple Runtime replicas for the same bot user before the sender rate limiter and session ownership become shared/distributed.
 
 
-Compose wiring audit: the Twitch Client ID, Client Secret and Redirect URI are now passed to both API and Runtime containers (not to the migration container). The server-foundation CI workflow checks this explicitly with docker compose config --format json. Runtime needs these server-side credentials to construct the OAuth token lifecycle and EventSub/Helix clients. Production examples use HTTPS for dashboard origin and Twitch callback.
+Compose wiring audit: Twitch Client ID and Client Secret are passed to API and Runtime only. Twitch Redirect URI is passed to API and Runtime and also to the migration service because the shared production environment parser validates it. The migration service also receives the non-secret CORS origin required by that parser, but receives no Twitch app secret. CI checks the rendered Compose configuration using docker compose --profile tools config --format json. Production examples use HTTPS for Dashboard origin and Twitch callback.
+
+
+## Pre-Stage 5.3 audit acceptance
+
+The completed cross-stage audit was accepted by GitHub Actions run 46095541848 (success; commit c8105ff8b8fa9a5a25ea6a6f21a2d514790063de). CI passed 104 unit tests and six PostgreSQL/Redis integration tests, plus typecheck/build, Docker/Compose, migration application and idempotent rerun, and API/Runtime readiness. See docs/STAGE5_TWITCH_CHAT_RU.md for the detailed audit fixes and explicit Stage 5.3 backlog.

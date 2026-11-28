@@ -204,3 +204,17 @@ CI workflow теперь повторно запускает production migratio
 ### Дополнение: проверка Compose Runtime OAuth wiring
 
 Pre-Stage 5.3 audit обнаружил, что TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET и TWITCH_REDIRECT_URI присутствовали в environment API, но отсутствовали в Runtime. Добавлена явная передача этих значений в Runtime service (без передачи Twitch secrets в migration service) и CI assertion по rendered Compose JSON. Это закрывает deployment wiring gap Stage 4.7 / Stage 5.1.
+
+
+## Pre-Stage 5.3 full audit acceptance — 2026-11-28
+
+The audit of the completed Foundation/OAuth/Chat transport stages was accepted by GitHub Actions run 46095541848 for commit c8105ff8b8fa9a5a25ea6a6f21a2d514790063de (success).
+
+Foundation/deployment corrections:
+- the migration service now receives the same non-secret production CORS origin and HTTPS OAuth redirect URI required by the shared production environment parser;
+- the migration service does not receive Twitch Client ID or Client Secret;
+- API and Runtime both receive Twitch Client ID, Client Secret and Redirect URI;
+- CI renders Compose with the tools profile and asserts these service-specific environment contracts;
+- after the two SQL migrations are applied to a fresh PostgreSQL instance, CI runs the production migration runner a second time and verifies the migration ledger remains at exactly two records.
+
+Final audit verification: 104 unit tests passed, six PostgreSQL/Redis integration tests passed, Compose and Docker builds passed, and API/Runtime readiness checks passed. The run is linked from the Stage 5 audit acceptance section.

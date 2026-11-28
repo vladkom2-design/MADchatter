@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stage 5.1 completed and CI-verified; Stage 5.2 implementation in CI verification; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stages 5.1 and 5.2 completed and CI-verified; pre-Stage 5.3 audit accepted; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -229,3 +229,44 @@ Remaining known boundaries are intentionally assigned to later stages:
 - Disconnecting a bot must stop/fence its active Runtime session and pending sends in Stage 5.3. The new API endpoint revokes credentials, but no session control channel exists yet.
 - Stage 5.4 still needs authenticated, sanitized server-to-Dashboard event delivery. Stage 5.5 remains the only point to remove browser TMI/IRC and browser token consumers.
 - No live Twitch messages were sent during these checks; provider HTTP/WebSocket is mocked. Live Twitch validation remains a deployment smoke-test item after end-to-end session control is implemented.
+
+
+## Pre-Stage 5.3 audit — final acceptance
+
+**Accepted:** GitHub Actions run [46095541848](https://github.com/vladkom2-design/MADchatter/actions/runs/46095541848), commit c8105ff8b8fa9a5a25ea6a6f21a2d514790063de, completed with **success** on 2026-11-28.
+
+CI verified:
+- TypeScript typecheck and production build;
+- 104 unit tests passed, 0 failed;
+- Docker Compose config and rendered runtime OAuth environment checks;
+- Docker server image build;
+- real PostgreSQL and Redis start/readiness;
+- real Redis OAuth-state smoke test;
+- both SQL migrations applied and production migration runner re-run idempotently (two migration records remain);
+- 6 PostgreSQL/Redis integration tests passed, including OAuth account disconnect/revoke outcomes and Redis Stream atomic dedupe;
+- API and Runtime containers started and passed readiness;
+- temporary test environment cleaned up.
+
+No live Twitch chat messages were sent; provider HTTP/WebSocket interactions remain mocked. This is intentionally a pre-5.3 audit, not a live Twitch deployment smoke test.
+
+### Remaining work intentionally assigned to Stage 5.3
+
+1. **Durable EventSub consumer:** Redis Stream consumer group, XREADGROUP, pending recovery/XAUTOCLAIM, bounded concurrency and XACK only after the application pipeline durably accepts the event.
+2. **Crash/retry semantics:** safe replay and idempotency across worker restart, poison-message handling and bounded backoff. Do not lose messages when Redis/DB becomes temporarily unavailable.
+3. **Runtime session ownership:** bind the single bot account + broadcaster to a session owner/generation; fence stale workers and prevent duplicate sessions.
+4. **Lifecycle control:** start/stop/restart, explicit account disconnect, revocation and channel identity changes must stop the EventSub connection, close/cancel pending send work and prevent stale sends.
+5. **Outbound queue integration:** connect internal application commands to the Helix sender; preserve FIFO/order, drop results, cancellation and send status. Move rate coordination to Redis before allowing more than one Runtime replica for a bot identity.
+6. **Observability/readiness:** expose the actual session/consumer status without tokens; distinguish disabled, waiting for OAuth, connected, reconnecting, stalled and reauth-required.
+7. **Integration tests:** use real Redis/PostgreSQL for consumer group creation, pending recovery, duplicate delivery, restart, generation fencing, disconnect and queue shutdown.
+
+### Later stages, not blockers for 5.3
+
+- **Stage 5.4:** authenticated server-to-Dashboard SSE/WebSocket with sanitized chat/status events and server-side send command. The browser remains a thin panel.
+- **Stage 5.5:** coordinated frontend cutover; only then remove browser TMI/IRC, Implicit Grant and browser token persistence.
+- **Media/AI stages:** Streamlink/FFmpeg, audio/STT/video frames, AI orchestration, context/memory and response guard remain server-side future workloads. They must not be moved into browser execution.
+
+### Operational safety boundary
+
+Keep TWITCH_EVENTSUB_ENABLED=false in the live deployment until Stage 5.3 consumer/recovery and Stage 5.4 authenticated event delivery are accepted. Stage 5.1 currently writes into a bounded Redis Stream only; the application pipeline does not yet acknowledge events, and Twitch will not replay messages missed when a new session is created. Do not enable a live stream listener without its consumer.
+
+Do not run multiple Runtime replicas for the same bot user before session fencing and shared Redis rate limiting are implemented. The Stage 5.2 sender queue is process-local and volatile.

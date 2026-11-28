@@ -535,7 +535,7 @@ Stage 5.1 — Runtime EventSub WebSocket receiver — is implemented and CI-veri
 - Оба POST требуют точный Dashboard `Origin` и действующую HttpOnly browser session.
 - `/api/auth/logout` отзывает только browser session. Он намеренно не отключает Twitch bot account и не останавливает серверный runtime.
 - `/api/auth/twitch/disconnect` отзывает Twitch access token через OAuth revoke endpoint, затем помечает bot account как revoked.
-- Если Twitch сообщает, что access token уже недействителен (400/401), локальный disconnect всё равно завершается; временные network/429/5xx ошибки не стирают локальные credentials, чтобы операцию можно было повторить.
+- Если Twitch возвращает HTTP 400 при корректном Client ID, access token считается уже недействительным и локальный disconnect завершается. HTTP 404 (неверный Client ID), 429, 5xx и сетевые ошибки не стирают локальные credentials.
 - После локального revoke зашифрованные access/refresh поля текущей DB row очищаются (пустой BYTEA); runtime больше не может получить эти credentials. Повторный OAuth callback создаёт новую пару ciphertext и снимает revoked state.
 - Аккаунт в `reauth_required` также можно явно отключить: специальная repository опция разрешает Runtime/API расшифровать его только для revoke-процедуры, но обычные callers по-прежнему не получают его credentials.
 
@@ -558,3 +558,18 @@ Production config теперь требует HTTPS для всех `CORS_ORIGIN
 #### Twitch revoke response handling
 
 The disconnect endpoint treats only HTTP 400 from Twitch revoke as an already-invalid access token, and only because Twitch documents that response as "valid client ID, invalid token". HTTP 404 means the configured Client ID is invalid; local ciphertext is preserved and the endpoint returns a retryable failure so a configuration error cannot erase the account's credentials. The integration test covers transient 503, invalid-client 404 and already-invalid-token 400.
+
+
+## Pre-Stage 5.3 audit acceptance
+
+The full pre-Stage 5.3 audit was accepted by GitHub Actions run 46095541848 for commit c8105ff8b8fa9a5a25ea6a6f21a2d514790063de (success).
+
+Verified corrections:
+- EventSub accepts the Twitch reconnect URL root path and /ws path on the exact official host/standard WSS port; graceful handoff failures preserve a working old session.
+- OAuth reauthorization-required state is preserved through EventSub subscribe and Helix send; permanent authorization failures stop reconnect loops.
+- Explicit Twitch disconnect has a separate route from dashboard logout, clears live encrypted token fields only after successful/known-invalid token revoke, and preserves local credentials on temporary errors or invalid Client ID.
+- Runtime receives Twitch OAuth config in Docker Compose; migration gets only required non-secret CORS and HTTPS redirect settings.
+- Production requires HTTPS origins/callback.
+- CI tests migration runner idempotency as well as fresh migrations.
+
+Run #84 passed 104 unit tests, 6 PostgreSQL/Redis integration tests, typecheck/build, Compose/Docker validation, migration application + idempotent rerun, and API/Runtime readiness. The complete Stage 5.3 remaining-work list is in [Stage 5 Twitch Chat plan](STAGE5_TWITCH_CHAT_RU.md).
