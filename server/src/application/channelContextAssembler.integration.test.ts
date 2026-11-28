@@ -17,6 +17,7 @@ let ownerId: string | null = null;
 let accountId: string | null = null;
 let channelId: string | null = null;
 let sessionId: string | null = null;
+let nextSessionId: string | null = null;
 const eventIds: string[] = [];
 
 function makeChatMessage(messageId: string, userId: string, login: string, name: string, text: string, timestamp: string, isMe = false) {
@@ -49,6 +50,7 @@ async function insertChatEvent(
   login: string,
   name: string,
   isMe = false,
+  target: { sessionId: string; generation: number } = { sessionId: sessionId!, generation: 1 },
 ): Promise<string> {
   const id = randomUUID();
   await pool.query(
@@ -56,10 +58,10 @@ async function insertChatEvent(
      VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb, $4)`,
     [
       id,
-      sessionId,
+      target.sessionId,
       JSON.stringify({
-        sessionId,
-        generation: 1,
+        sessionId: target.sessionId,
+        generation: target.generation,
         eventSubMessageId: 'eventsub-' + messageId,
         chatMessageId: messageId,
         message: makeChatMessage(messageId, userId, login, name, text, createdAt.toISOString(), isMe),
@@ -75,7 +77,7 @@ after(async () => {
   if (eventIds.length) {
     await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [eventIds]).catch(() => undefined);
   }
-  if (sessionId) await pool.query('DELETE FROM channel_sessions WHERE id = $1', [sessionId]).catch(() => undefined);
+  if (sessionId || nextSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = ANY($1::uuid[])', [[sessionId, nextSessionId].filter(Boolean)]).catch(() => undefined);
   if (channelId) await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   if (accountId) await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
   if (ownerId) await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
@@ -179,6 +181,27 @@ test('Channel context is assembled from persisted settings and earlier messages 
   };
   await metadataRepository.saveSnapshot(runtimeIdentity, liveSnapshot);
   await assert.rejects(
+    metadataRepository.saveSnapshot(runtimeIdentity, {
+      ...liveSnapshot,
+      streamTitle: 'Older snapshot must not replace the current one',
+      observedAt: new Date(Date.now() - 60_000).toISOString(),
+    }),
+    (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'session_lease_lost',
+  );
+  const persistedSnapshot = await pool.query<{ stream_title: string }>(
+    'SELECT stream_title FROM channel_stream_snapshots WHERE channel_id = $1',
+    [channelId],
+  );
+  assert.equal(persistedSnapshot.rows[0]?.stream_title, 'A live integration stream');
+
+  await assert.rejects(
+    metadataRepository.saveSnapshot(runtimeIdentity, {
+      ...liveSnapshot,
+      streamTags: Array.from({ length: 21 }, (_, index) => 'tag-' + index),
+    }),
+    (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'invalid_snapshot',
+  );
+  await assert.rejects(
     metadataRepository.saveSnapshot({ ...runtimeIdentity, generation: 2 }, liveSnapshot),
     (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'session_lease_lost',
   );
@@ -273,5 +296,56 @@ test('Channel context is assembled from persisted settings and earlier messages 
   assert.equal(offlineContext.streamMetadata.title, null);
   assert.equal(offlineContext.streamMetadata.channelTitle, 'Offline channel title');
   assert.equal(offlineContext.streamMetadata.channelCategory, 'Last known category');
+  assert.equal(offlineContext.streamMetadata.viewerCount, null);
+  assert.deepEqual(offlineContext.streamMetadata.tags, []);
+
+  // A new Runtime generation must not inherit the previous generation's snapshot.
+  await pool.query(
+    `UPDATE channel_sessions
+        SET desired_state = 'stopped', runtime_status = 'stopped', chat_status = 'disconnected',
+            stopped_at = NOW(), updated_at = NOW()
+      WHERE id = $1`,
+    [sessionId],
+  );
+  const nextSession = await pool.query<{ id: string }>(
+    `INSERT INTO channel_sessions (
+       channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
+       generation, lease_owner, lease_until, started_at
+     ) VALUES ($1, $2, 'running', 'running', 'connected', 2, $3,
+               NOW() + INTERVAL '5 minutes', NOW())
+     RETURNING id`,
+    [channelId, accountId, leaseOwner + '-next'],
+  );
+  nextSessionId = nextSession.rows[0]!.id;
+  const nextEventId = await insertChatEvent(
+    'next-generation-' + suffix, 'Message in the new Runtime generation', new Date(),
+    botTwitchId, 'context_bot_' + suffix.slice(0, 10), 'Context Test Bot', true,
+    { sessionId: nextSessionId, generation: 2 },
+  );
+  const nextEventResult = await pool.query<{
+    id: string;
+    aggregate_type: string;
+    aggregate_id: string;
+    event_type: string;
+    payload: unknown;
+    created_at: Date;
+  }>(
+    `SELECT id, aggregate_type, aggregate_id, event_type, payload, created_at
+       FROM outbox_events WHERE id = $1`,
+    [nextEventId],
+  );
+  const nextSource = nextEventResult.rows[0]!;
+  const nextContext = await new ChannelContextAssembler(pool).assemble({
+    id: nextSource.id,
+    aggregateType: nextSource.aggregate_type,
+    aggregateId: nextSource.aggregate_id,
+    eventType: nextSource.event_type,
+    payload: nextSource.payload,
+    createdAt: nextSource.created_at.toISOString(),
+    attemptCount: 1,
+  });
+  assert.equal(nextContext.session.generation, 2);
+  assert.equal(nextContext.streamMetadata.availability, 'not_collected');
+  assert.equal(nextContext.streamMetadata.title, null);
   assert.equal(context.settings.configured, true);
 });

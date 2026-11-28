@@ -44,7 +44,7 @@ function parseIsoDate(value: unknown): string | null {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 function parseData(value: unknown): Record<string, unknown>[] {
-  if (!isRecord(value) || !Array.isArray(value.data) || !value.data.every(isRecord)) {
+  if (!isRecord(value) || !Array.isArray(value.data) || value.data.length > 1 || !value.data.every(isRecord)) {
     throw new TwitchStreamMetadataError('invalid_response');
   }
   return value.data as Record<string, unknown>[];
@@ -117,9 +117,12 @@ export class TwitchHelixStreamMetadataClient {
       this.readJson(responses[0]!, signal), this.readJson(responses[1]!, signal),
     ]);
     const broadcasterId = input.broadcasterUserId.trim();
-    const streams = parseData(streamsBody).filter(row => row.user_id === broadcasterId);
-    const channels = parseData(channelsBody).filter(row => row.broadcaster_id === broadcasterId);
-    if (streams.length > 1 || channels.length !== 1) throw new TwitchStreamMetadataError('invalid_response');
+    const streams = parseData(streamsBody);
+    const channels = parseData(channelsBody);
+    if (streams.some(row => row.user_id !== broadcasterId) ||
+        channels.length !== 1 || channels[0]?.broadcaster_id !== broadcasterId) {
+      throw new TwitchStreamMetadataError('invalid_response');
+    }
 
     const channel = channels[0]!;
     const stream = streams[0] ?? null;

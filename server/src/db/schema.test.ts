@@ -104,12 +104,13 @@ test('Channel stream metadata migration persists bounded current snapshots with 
   const sql = await readFile(streamMetadataMigrationPath, 'utf8');
   const drizzleSchema = await readFile(schemaPath, 'utf8');
   assert.ok(sql.includes('CREATE TABLE channel_stream_snapshots'));
-  assert.ok(sql.includes('PRIMARY KEY (channel_id)'));
+  assert.ok(sql.includes('channel_id UUID PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE'));
   assert.ok(sql.includes('session_id UUID NOT NULL REFERENCES channel_sessions(id) ON DELETE CASCADE'));
   assert.ok(sql.includes("CHECK (stream_status IN ('live', 'offline'))"));
   assert.ok(sql.includes('CHECK (session_generation >= 1)'));
   assert.ok(sql.includes('CHECK (viewer_count IS NULL OR viewer_count >= 0)'));
   assert.ok(sql.includes('channel_stream_snapshots_observed_idx'));
+  assert.ok(drizzleSchema.includes('table.observedAt.desc()'));
   assert.ok(drizzleSchema.includes("pgTable('channel_stream_snapshots'"));
   assert.ok(drizzleSchema.includes("check('channel_stream_snapshots_stream_shape_check'"));
 });

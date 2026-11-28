@@ -116,3 +116,55 @@ test('Helix metadata client rejects invalid arguments and invalid live stream sh
   await assert.rejects(client.getSnapshot({botUserId,broadcasterUserId}),
     (error:unknown)=>error instanceof TwitchStreamMetadataError&&error.code==='invalid_response');
 });
+
+
+test('Helix metadata client rejects mismatched stream identity and maps timeout and abort safely', async () => {
+  const lifecycle = tokenLifecycle();
+  const mismatchedStream = new TwitchHelixStreamMetadataClient(
+    { clientId: 'client' },
+    lifecycle.service,
+    async (input) => {
+      const url = input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      return url.pathname === '/helix/streams'
+        ? response({ data: [liveStream({ user_id: 'wrong-channel' })] })
+        : response({ data: [channelRow()] });
+    },
+  );
+  await assert.rejects(
+    mismatchedStream.getSnapshot({ botUserId, broadcasterUserId }),
+    (error: unknown) => error instanceof TwitchStreamMetadataError && error.code === 'invalid_response',
+  );
+
+  const waitingFetcher: TwitchFetch = async (_input, init) => new Promise<Response>((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal || signal.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
+    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  });
+
+  const timeoutClient = new TwitchHelixStreamMetadataClient(
+    { clientId: 'client', requestTimeoutMs: 1_000 },
+    lifecycle.service,
+    waitingFetcher,
+  );
+  await assert.rejects(
+    timeoutClient.getSnapshot({ botUserId, broadcasterUserId }),
+    (error: unknown) => error instanceof TwitchStreamMetadataError && error.code === 'request_timeout',
+  );
+
+  const abortController = new AbortController();
+  const abortClient = new TwitchHelixStreamMetadataClient(
+    { clientId: 'client', requestTimeoutMs: 5_000 },
+    lifecycle.service,
+    waitingFetcher,
+  );
+  const pending = abortClient.getSnapshot({ botUserId, broadcasterUserId }, abortController.signal);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  abortController.abort();
+  await assert.rejects(
+    pending,
+    (error: unknown) => error instanceof TwitchStreamMetadataError && error.code === 'request_aborted',
+  );
+});

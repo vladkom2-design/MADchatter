@@ -256,7 +256,7 @@ export const channelStreamSnapshots = pgTable('channel_stream_snapshots', {
   observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
   ...timestamps,
 }, (table) => [
-  index('channel_stream_snapshots_observed_idx').on(table.observedAt),
+  index('channel_stream_snapshots_observed_idx').on(table.observedAt.desc()),
   check('channel_stream_snapshots_generation_check', sql`${table.sessionGeneration} >= 1`),
   check('channel_stream_snapshots_status_check', sql`${table.streamStatus} IN ('live', 'offline')`),
   check('channel_stream_snapshots_viewers_check', sql`${table.viewerCount} IS NULL OR ${table.viewerCount} >= 0`),

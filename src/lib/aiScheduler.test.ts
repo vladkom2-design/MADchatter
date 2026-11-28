@@ -179,21 +179,33 @@ async function testCloudConcurrency() {
 }
 
 async function testOllamaSerialization() {
-  // Two Ollama requests at the same priority should serialize (not concurrent).
-  const t0 = Date.now();
+  // Assert the scheduler never runs two Ollama requests simultaneously.
+  // This checks the invariant directly instead of relying on timer precision.
+  let activeRequests = 0;
+  let maxActiveRequests = 0;
+  const makeTrackedTask = (value: string) => async (_signal: AbortSignal): Promise<string> => {
+    activeRequests += 1;
+    maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return value;
+    } finally {
+      activeRequests -= 1;
+    }
+  };
+
   const [r1, r2] = await Promise.all([
     aiScheduler.execute(
-      makeResolvingTask("first", 50),
+      makeTrackedTask("first"),
       { operation: "ollama-1", provider: "ollama", priority: "autonomous", timeoutMs: 5000 },
     ),
     aiScheduler.execute(
-      makeResolvingTask("second", 50),
+      makeTrackedTask("second"),
       { operation: "ollama-2", provider: "ollama", priority: "autonomous", timeoutMs: 5000 },
     ),
   ]);
-  const elapsed = Date.now() - t0;
   assert(r1 === "first" && r2 === "second", "both should complete");
-  assert(elapsed >= 100, `ollama requests should serialize (elapsed=${elapsed}ms, expected >=100)`);
+  assert(maxActiveRequests === 1, `ollama requests should serialize (max concurrent=${maxActiveRequests})`);
 }
 
 async function testDedup() {
