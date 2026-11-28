@@ -5,9 +5,53 @@ import helmet from 'helmet';
 import { env } from '../config/env.js';
 import { getReadiness } from '../health/probes.js';
 import { logger } from '../observability/logger.js';
+import { db } from '../db/client.js';
+import { redis } from '../redis/client.js';
+import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
+import { decodeTokenEncryptionKey } from '../auth/tokenCrypto.js';
+import { OAuthStateStore } from '../auth/oauthStateStore.js';
+import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
+import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
+import { createTwitchAuthRouter } from '../auth/router.js';
 
 export function createApiApp() {
   const app = express();
+  const dashboardOrigin = env.CORS_ORIGIN_LIST[0];
+  if (!dashboardOrigin) throw new Error('DASHBOARD_ORIGIN is missing from CORS_ORIGINS');
+
+  const oauthClient = env.TWITCH_CLIENT_ID && env.TWITCH_CLIENT_SECRET
+    ? new TwitchOAuthClient({
+        clientId: env.TWITCH_CLIENT_ID,
+        clientSecret: env.TWITCH_CLIENT_SECRET,
+        redirectUri: env.TWITCH_REDIRECT_URI,
+      })
+    : null;
+
+  const encryptionKey = env.TOKEN_ENCRYPTION_KEY
+    ? decodeTokenEncryptionKey(env.TOKEN_ENCRYPTION_KEY)
+    : null;
+  const accountRepository = encryptionKey
+    ? new TwitchAccountRepository(db, {
+        encryptionKey,
+        keyVersion: env.TOKEN_ENCRYPTION_KEY_VERSION,
+      })
+    : null;
+
+  const authRouter = createTwitchAuthRouter({
+    oauthClient,
+    accountRepository,
+    sessionRepository: new BrowserSessionRepository(db, { ttlDays: env.SESSION_TTL_DAYS }),
+    stateStore: new OAuthStateStore(redis),
+    database: db,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    oauthStateCookie: { secure: env.SESSION_COOKIE_SECURE },
+    allowedOrigins: env.CORS_ORIGIN_LIST,
+    dashboardOrigin,
+  });
   app.disable('x-powered-by');
   if (env.TRUST_PROXY) app.set('trust proxy', 1);
   app.use(helmet());
@@ -25,6 +69,7 @@ export function createApiApp() {
     const health = await getReadiness();
     res.status(health.ready ? 200 : 503).json({ status: health.ready ? 'ready' : 'not_ready', service: 'api', checks: health.checks });
   });
+  app.use(authRouter);
   app.get('/api/foundation', (_req, res) => res.status(200).json({
     name: 'MADchatter Server', phase: 'foundation', status: 'scaffold',
     message: 'Серверная основа работает. Twitch OAuth и обработчики канала будут подключены на следующих этапах.',
