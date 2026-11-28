@@ -10,7 +10,6 @@ import { redis } from '../redis/client.js';
 import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
 import { decodeTokenEncryptionKey } from '../auth/tokenCrypto.js';
 import { OAuthStateStore } from '../auth/oauthStateStore.js';
-import type { OAuthStateRedisClient } from '../auth/oauthStateStore.js';
 import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
 import { createTwitchAuthRouter } from '../auth/router.js';
@@ -38,7 +37,7 @@ export function createApiApp() {
       })
     : null;
 
-  const oauthStateRedisClient: OAuthStateRedisClient = {
+  const oauthStateRedisClient: ConstructorParameters<typeof OAuthStateStore>[0] = {
     set: async (key, value, expiryMode, ttlSeconds, condition) => {
       const result = await redis.set(key, value, expiryMode, ttlSeconds, condition);
       return result === 'OK' ? 'OK' : null;
