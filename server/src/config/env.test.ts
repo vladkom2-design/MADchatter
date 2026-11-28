@@ -38,3 +38,19 @@ test('ошибки env validation не раскрывают переданное
   assert.throws(() => parseEnv({ DATABASE_URL: secret, REDIS_URL: 'redis://localhost:6379/0' }),
     (error: unknown) => error instanceof Error && !error.message.includes(secret));
 });
+
+
+test('parseEnv requires a token encryption key in production', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    NODE_ENV: 'production',
+    SESSION_COOKIE_SECURE: 'true',
+    TOKEN_ENCRYPTION_KEY: '',
+  }), /TOKEN_ENCRYPTION_KEY обязателен/);
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    NODE_ENV: 'production',
+    SESSION_COOKIE_SECURE: 'true',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
+  }));
+});
