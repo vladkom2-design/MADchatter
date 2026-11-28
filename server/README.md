@@ -98,3 +98,8 @@ The existing browser Implicit Grant and browser-side tmi.js connection remain le
 
 
 Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including real PostgreSQL/Redis integration and Runtime container health checks.
+
+
+## Next stage
+
+Stage 5 design is documented in [docs/STAGE5_TWITCH_CHAT_RU.md](../docs/STAGE5_TWITCH_CHAT_RU.md). The planned path is EventSub WebSocket for reading and Helix Send Chat Message for sending. It requires the user:read:chat and user:write:chat scopes; existing browser chat remains active until the complete server-side cutover is accepted.
