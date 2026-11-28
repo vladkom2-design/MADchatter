@@ -15,7 +15,7 @@
     "start:runtime": "node dist/runtime/main.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:migrate:prod": "node dist/db/migrate.js",
-    "test": "tsx --test src/auth/tokenCrypto.test.ts src/auth/twitchOAuthClient.test.ts src/auth/oauthStateStore.test.ts src/auth/sessionCookie.test.ts src/config/env.test.ts src/db/schema.test.ts"
+    "test": "tsx --test src/auth/tokenCrypto.test.ts src/auth/twitchOAuthClient.test.ts src/auth/oauthStateStore.test.ts src/auth/sessionCookie.test.ts src/auth/oauthStateCookie.test.ts src/config/env.test.ts src/db/schema.test.ts"
   },
   "dependencies": {
     "bullmq": "6.7.10",
