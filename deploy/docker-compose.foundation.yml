@@ -46,9 +46,9 @@ services:
         DATABASE_URL: postgresql://madchatter:${POSTGRES_PASSWORD}@postgres:5432/madchatter
         REDIS_URL: redis://redis:6379/0
         SESSION_COOKIE_SECURE: "true"
+        TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in deploy/.env}
+        TOKEN_ENCRYPTION_KEY_VERSION: ${TOKEN_ENCRYPTION_KEY_VERSION:-v1}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS in deploy/.env}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in deploy/.env}
-      TOKEN_ENCRYPTION_KEY_VERSION: ${TOKEN_ENCRYPTION_KEY_VERSION:-v1}
       TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
       TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
       TWITCH_REDIRECT_URI: ${TWITCH_REDIRECT_URI:-https://your-domain.example/auth/twitch/callback}
@@ -90,8 +90,6 @@ services:
     environment:
       <<: *base_environment
       SERVICE_NAME: madchatter-runtime
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in deploy/.env}
-      TOKEN_ENCRYPTION_KEY_VERSION: ${TOKEN_ENCRYPTION_KEY_VERSION:-v1}
     depends_on:
       postgres:
         condition: service_healthy
