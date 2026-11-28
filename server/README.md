@@ -159,3 +159,8 @@ Redis source records are not trimmed automatically because trimming can delete p
 On Runtime stop, the Helix send queue is closed first, the EventSub socket stops accepting new frames and drains queued callbacks for up to 15 seconds, then the consumer is stopped and the lease is released. Runtime Docker stop grace is 45 seconds. If both PostgreSQL and Redis are unavailable until the drain deadline, in-memory retry work is cancelled and cannot be guaranteed durable; at least one durable store must recover to preserve the event.
 
 The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 will add authenticated Dashboard delivery and the thin chat send endpoint. Do not move Twitch transport, capture or AI work into the browser.
+
+
+## Stage 5.3 acceptance
+
+GitHub Actions run [46098562336](https://github.com/vladkom2-design/MADchatter/actions/runs/46098562336) passed: 110 unit tests, 7 PostgreSQL/Redis integration tests, typecheck/build, Compose/Docker validation, migration application + idempotent rerun, and API/Runtime readiness. The Runtime lease, Redis consumer group, pending recovery and PostgreSQL inbox/outbox durable handoff are CI-verified. No real Twitch message was sent; provider calls remain mocked. See `docs/STAGE5_TWITCH_CHAT_RU.md` for the detailed Stage 5.3 design and the remaining Stage 5.4/5.5 work.

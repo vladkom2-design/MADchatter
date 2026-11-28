@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stages 5.1 and 5.2 completed and CI-verified; Stage 5.3 Runtime Chat Session implemented and awaiting CI acceptance; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stages 5.1, 5.2 and 5.3 completed and CI-verified; Stage 5.3 accepted by GitHub Actions run 46098562336; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -35,7 +35,7 @@ The OAuth authorization scope list and validation requirements must be changed t
 2. Runtime connects to Twitch EventSub WebSocket, handles session_welcome, keepalive, session_reconnect, revocation and connection close.
 3. After welcome, Runtime creates the channel.chat.message subscription through Helix using the current user access token and EventSub session ID.
 4. EventSub messages are validated, normalized into a server-owned chat event model and deduplicated by Twitch message ID.
-5. The canonical event is dispatched to the existing server-side chat pipeline. It must not be sent through browser state as an execution source.
+5. The canonical event is durably accepted into PostgreSQL runtime_inbox + outbox_events under the current session generation. This is the server-owned handoff boundary for the later application/AI consumer; the browser is never an execution source.
 6. Send requests enter a server-side queue with bounded concurrency, message validation, per-account/channel rate limiting, retry classification and cancellation.
 7. Helix send uses broadcaster ID, bot sender ID, message text and optional reply_parent_message_id. The send result's message ID and drop reason are mapped into a stable internal result.
 8. On HTTP 401, the Helix client calls TwitchTokenLifecycleService.refreshAfterUnauthorized() with the exact rejected access token and retries the request at most once with the returned rotated token.
@@ -72,10 +72,13 @@ Do not assume every IRC NOTICE has a one-to-one EventSub equivalent. Use Helix s
 - drop reason mapping, bounded send queue, rate limiting and cancellation.
 
 ### 5.3 — Runtime chat session
-- bind one bot identity to one configured broadcaster;
-- start/stop/restart and health state;
-- reconnect and duplicate delivery safety;
-- real Redis/PostgreSQL integration tests.
+- bind one bot identity to one configured broadcaster with a PostgreSQL lease and generation fence;
+- own EventSub, Redis consumer group, PostgreSQL inbox/outbox and the Helix send queue;
+- recover pending Redis messages with XAUTOCLAIM and ACK+XDEL only after durable PostgreSQL acceptance;
+- idempotent replay across worker crash, duplicate delivery and the post-commit/pre-ACK crash window;
+- generation-aware replay of messages received before an old session's stop boundary, while fencing later stale events;
+- graceful stop/drain and lease release; sanitized session/consumer health;
+- real Redis/PostgreSQL integration tests and Runtime container readiness.
 
 ### 5.4 — API event delivery and thin Dashboard adapter
 - authenticated SSE or WebSocket from API to Dashboard;
@@ -94,12 +97,12 @@ Only after 5.1–5.4 pass integration:
 
 - No Twitch WebSocket/IRC connection is opened by the browser.
 - No access token or refresh token is returned to or persisted by the frontend.
-- Runtime can receive a chat message and deliver it to the existing message pipeline once.
+- Runtime can durably accept a chat message into PostgreSQL inbox/outbox exactly once per EventSub message ID; the outbox is the stable handoff to a future application/AI consumer.
 - Runtime can send a normal message and a reply, and correctly surface Helix rejection/drop reasons.
 - 401 refresh rotates and persists both tokens; concurrent 401 requests do not cause duplicate refresh.
 - EventSub reconnect does not lose the active subscription or duplicate already-processed messages.
-- Runtime shutdown closes EventSub and queue workers cleanly.
-- CI tests cover WebSocket lifecycle, parsing, duplicate delivery, retry/cancellation, real Redis locks, PostgreSQL state and API event delivery.
+- Runtime shutdown closes/cancels pending sends, drains already received EventSub notifications, stops the consumer and releases its session lease.
+- CI tests cover WebSocket lifecycle, parsing, duplicate delivery, retry/cancellation, real Redis/PostgreSQL consumer recovery, crash replay, session lease/generation fencing, production build and Runtime readiness.
 - The old browser path remains available until the full server path is accepted; no intermediate broken UI cutover.
 
  
@@ -276,3 +279,25 @@ The PostgreSQL outbox is a durable acceptance boundary, not the AI/decision engi
 Keep TWITCH_EVENTSUB_ENABLED=false in the live deployment until Stage 5.4 authenticated event delivery and the end-to-end server rollout are accepted. Stage 5.3 now has a Runtime consumer, but the Dashboard has not yet been connected to receive messages/statuses.
 
 Do not run multiple Runtime replicas for the same bot identity before shared Redis send rate limiting is implemented. Redis pending records are intentionally not trimmed; monitor Redis disk usage and consumer recovery status during prolonged PostgreSQL outages.
+
+
+## Stage 5.3 acceptance — 2026-11-28
+
+**Accepted:** GitHub Actions run [46098562336](https://github.com/vladkom2-design/MADchatter/actions/runs/46098562336), commit `6f72cf2d9bc1db914a8e06276a9f248eabc6a364`, completed with **success**.
+
+Verified by CI:
+- TypeScript typecheck, production build, Docker image build and Compose validation;
+- 110 unit tests passed, 0 failed;
+- 7 PostgreSQL/Redis integration tests passed, 0 failed;
+- real Redis OAuth-state smoke test;
+- fresh migrations and idempotent second migration run;
+- OAuth/session/token lifecycle integration;
+- Runtime Chat Session test: account/channel lease fencing, pre-commit failure recovery, PostgreSQL commit followed by Redis ACK failure, XAUTOCLAIM replay, inbox idempotency, single outbox record, old-generation replay by receive timestamp and stale-generation rejection;
+- API and Runtime containers started and passed readiness;
+- temporary DB/Redis environment cleaned up.
+
+No live Twitch chat messages were sent; Twitch HTTP/WebSocket interactions remain mocked. This is a server-side Stage 5.3 CI acceptance, not a live Twitch production smoke test.
+
+### Stage 5.3 scope boundary
+
+The PostgreSQL outbox is the durable handoff to the future application/AI pipeline. Stage 5.3 does not yet execute AI/decision logic and does not yet deliver events to the Dashboard. Those remain later server-side work. Stage 5.4 adds authenticated event delivery and a thin send command; Stage 5.5 performs the coordinated frontend cutover.
