@@ -1,6 +1,6 @@
 # Slice 6.8 — Operational Readiness, Shadow Mode and Usage Observability
 
-Статус: **проектирование; реализация ещё не начата.** Предыдущий принятый slice — 6.7 (`ChannelDecisionOutboxConsumer`). Документ фиксирует границы следующей реализации.
+Статус: **реализация и автоматические acceptance tests прошли на code checkpoint `48501ef`; итоговый documentation CI выполняется.** Предыдущий принятый slice — 6.7 (`ChannelDecisionOutboxConsumer`).
 
 ## 1. Зачем нужен 6.8
 
@@ -65,3 +65,18 @@ Runtime health должен показывать idle/in-flight, last completed 
 ## 8. Безопасный rollout
 
 Acceptance Slice 6.8 означает техническую готовность к shadow verification, но не включает provider calls в production автоматически. Оператор отдельно настраивает Runtime provider, проверяет cost/limits и включает global switch, сохраняя `AI_APPLICATION_MODE=shadow`. Переход на `active` — отдельное решение после анализа shadow decisions.
+
+## 9. Implementation checkpoint
+
+Реализовано:
+- Runtime-only `AI_APPLICATION_MODE=shadow|active`, default `shadow`; `AI_APPLICATION_ENABLED=false` остаётся безусловным global kill switch;
+- Shadow выполняет decision, generation и final policy, но не создаёт `response_send_intents` и не вызывает Helix queue;
+- durable decision telemetry содержит только allowlisted action/confidence, provider/model, nullable token usage, policy outcome, `wouldSend` и content hash; свободные model rationale/responseIntent и candidate text не сохраняются;
+- shadow decisions учитываются в pacing/duplicate protection, но выводятся отдельно от policy suppressions;
+- при переходе из active в non-active pending intents канала отменяются; повторное включение active не оживляет отменённые intents;
+- Runtime health содержит batch timestamps, counters и safe error codes;
+- Dashboard read model показывает owner-scoped 24-hour usage/delivery aggregates, корректно игнорирует malformed usage и возвращает `null`, если валидных usage samples нет.
+
+Кодовый checkpoint [48501ef](https://github.com/vladkom2-design/MADchatter/commit/48501ef15515b695b015507a3563b1b6c4e2cdd2) прошёл [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): 77 Dashboard suites, 182 server unit tests, 13 PostgreSQL/Redis integration tests, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. В CI использовался mocked provider; live AI/Twitch requests не выполнялись.
+
+Остаётся финальный CI на документационном follow-up и отдельная operator decision для live shadow provider calls. Приёмка 6.8 не включает production activation автоматически.

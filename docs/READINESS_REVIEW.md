@@ -1,5 +1,7 @@
 # MADchatter: readiness and configuration integrity
 
+> **Historical snapshot.** This review describes the repository and frontend readiness on 2026-09-13. It is not the current status of the server-side Twitch/Application Runtime. For accepted stages, current limitations and CI evidence, see [SERVER_ROADMAP_RU.md](SERVER_ROADMAP_RU.md).
+
 Reviewed and improved on September 13, 2026 (America/New_York).
 
 ## Scope and starting state

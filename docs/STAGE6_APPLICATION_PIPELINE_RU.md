@@ -152,7 +152,7 @@ Usage приводится к \`inputTokens\`, \`outputTokens\`, \`totalTokens\`
 - typecheck, unit suites, production build, Docker/Compose and CI;
 - CI assertion, что \`AI_API_KEY\` не инжектируется в текущие API/Runtime/migration containers.
 
-Gateway пока является инфраструктурой, а не активным consumer. Он не подключён к production outbox и не инициирует AI-generation на живых сообщениях.
+Историческое состояние на момент Slice 6.2: gateway был инфраструктурным компонентом, ещё не подключённым к production outbox. Slice 6.7 впоследствии подключил его через Runtime ChannelDecisionOutboxConsumer.
 
 
 ## 9. Slice 6.2 acceptance
@@ -238,7 +238,7 @@ Verified:
 
 **CI:** [GitHub Actions run 46180717613](https://github.com/vladkom2-design/MADchatter/actions/runs/46180717613), code commit `01d423448888465781f937ee10335be75bcfc394`, completed with **success**.
 
-This acceptance closes the context-assembly slice, not the live application pipeline. No application consumer/worker was started, no AI provider or Twitch API call was made, and no response was generated or sent. Persona/participation still need the Dashboard-to-server persistence bridge from Slice 6.6; Twitch live title/category/viewer metadata remains explicitly unavailable until a separate metadata collector/read model exists.
+This acceptance closes the context-assembly slice at that point in the roadmap. At the time of Slice 6.3 no application consumer/worker was started, no AI provider or Twitch API call was made, and no response was generated or sent; those capabilities were added by Slices 6.4–6.7. Persona/participation still need the Dashboard-to-server persistence bridge from Slice 6.6; Twitch live title/category/viewer metadata remains explicitly unavailable until a separate metadata collector/read model exists.
 
 
 ## 12. Slice 6.4 — Decision and Generation Pipeline
@@ -283,9 +283,9 @@ System prompt decision и generation различаются. Decision prompt з�
 
 ### Что намеренно не входит в 6.4
 
-- Pipeline не создаёт и не запускает application worker и не подключён к production outbox.
+- На момент Slice 6.4 pipeline ещё не создавал и не запускал application worker и не был подключён к production outbox. Consumer был подключён позднее в Slice 6.7.
 - Не делает автоматический fallback/retry и не выбирает провайдера на основе channel settings.
-- Не записывает decision log/durable send intent; at-least-once dispatcher при будущей интеграции может повторно вызвать model после crash. Durable dedupe/cost-safe handoff необходимо закончить до production consumption.
+- На момент Slice 6.4 decision log/durable send intent ещё не записывались; durable evaluation claim, idempotent decision storage и send intents добавлены в последующих slices 6.5–6.7.
 - Не выполняет response policy, message pacing, anti-annoyance enforcement beyond explicit deterministic gates, moderation, Twitch Helix send или browser-side generation.
 - Черновики являются кандидатами, а не разрешёнными к отправке сообщениями.
 
@@ -554,4 +554,19 @@ Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment exam
 
 В CI использовался mocked AI provider и временные PostgreSQL/Redis. Реальные AI API requests и Twitch chat messages не отправлялись. **Приёмка Slice 6.7 не означает production rollout:** `AI_APPLICATION_ENABLED=false` остаётся безопасным default; запуск автоматизации требует отдельной конфигурации Runtime provider и явного channel opt-in.
 
-Текущий следующий шаг после Stage 6 — Slice 6.8: shadow-mode execution и эксплуатационная наблюдаемость. Его границы и acceptance criteria вынесены в [STAGE6_8_OPERATIONAL_READINESS_RU.md](STAGE6_8_OPERATIONAL_READINESS_RU.md).
+Slice 6.8 — текущий завершающий этап Stage 6: shadow-mode execution, usage observability и безопасные mode transitions. Его scope и acceptance criteria — в [STAGE6_8_OPERATIONAL_READINESS_RU.md](STAGE6_8_OPERATIONAL_READINESS_RU.md). Кодовый checkpoint уже прошёл CI; документационные изменения проходят отдельную проверку.
+
+## 17. Slice 6.8 — реализация и CI checkpoint
+
+**Статус: код и acceptance tests прошли CI; итоговая синхронизация документации ещё проверяется.**
+
+- Runtime использует operator-only `AI_APPLICATION_MODE=shadow|active`; default `shadow`, глобальный `AI_APPLICATION_ENABLED=false` остаётся главным выключателем.
+- В shadow выполняются decision/generation/policy, но не создаются send intents и не вызывается Helix. Candidate text, model rationale и свободный responseIntent не сохраняются в decision telemetry.
+- Provider/model, nullable token usage, decision outcome и hash для duplicate protection хранятся в allowlist payload; shadow activity участвует в pacing и duplicate protection.
+- Pending intents отменяются при переходе в non-active, а повторное включение active не оживляет cancelled intents.
+- Dashboard отдаёт owner-scoped aggregates за 24 часа; malformed usage игнорируется, неизвестные totals возвращаются как `null`, shadow decisions считаются отдельно от policy suppressions.
+- Runtime consumer health включает last batch timestamps, counters и safe error code.
+
+GitHub Actions [run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278) завершился **success** на `48501ef15515b695b015507a3563b1b6c4e2cdd2`: Dashboard 77/77, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations и API/Runtime readiness. Никаких live AI provider calls или Twitch sends не выполнялось.
+
+Production activation не включается этой приёмкой: global switch остаётся false по умолчанию, а provider configuration и per-channel opt-in требуют отдельного operator action.

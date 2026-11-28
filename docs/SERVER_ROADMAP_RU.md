@@ -14,7 +14,7 @@
 | 4 | Server-owned Twitch OAuth, encrypted tokens, browser session, token refresh | **4.1–4.7 приняты** |
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.7 приняты**; consumer подключён к Runtime session |
-| 6.8 | Operational readiness, shadow mode and usage observability | **Следующий этап — проектирование зафиксировано, реализация впереди** |
+| 6.8 | Operational readiness, shadow mode and usage observability | **Код и acceptance tests реализованы; итоговый documentation CI выполняется** |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -36,12 +36,12 @@
 
 ## Ограничения перед расширением нагрузки
 
-1. **Нет shadow mode.** Global AI off не вызывает provider вообще. Нужен отдельный режим для проверки real event decisions без внешней отправки.
-2. **Нет durable token-usage telemetry.** Pipeline уже нормализует token usage, но durable decision record/read model не предоставляет оператору безопасную агрегированную статистику. Денежную стоимость нельзя придумывать без версионированного pricing catalog.
+1. **Автоматическая отправка в shadow запрещена.** Runtime оценивает события без send intent; переход в `active` остаётся отдельной operator-only операцией. Global kill switch по умолчанию выключен.
+2. **Нет pricing-based cost estimate.** Token usage агрегируется безопасно, но денежная стоимость не рассчитывается без версионированного pricing catalog.
 3. **Нет shared send-rate coordination для нескольких Runtime replicas.** Один Runtime на одну bot identity остаётся обязательным ограничением.
 4. **Мультимодальный stream context ещё не перенесён на сервер.** Stage 6.3 явно возвращает `streamMetadata.availability = not_collected`; Streamlink/FFmpeg, audio/STT и video-frame ingestion остаются за пределами Stage 6.
 
-## Следующий этап — Slice 6.8
+## Текущая работа — Slice 6.8
 
 **Operational Readiness, Shadow Mode and Usage Observability.**
 
@@ -65,8 +65,8 @@
 - typecheck, unit/regression suites, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness CI;
 - реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
 
-После 6.8 следующий крупный этап — **Stage 7: Server-side Stream Awareness and Media Context**. Первый кандидатный slice — сбор и хранение Twitch channel/stream metadata, затем bounded audio/STT и video-frame ingestion. До отдельного проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
+После приёмки 6.8 следующий крупный этап — **Stage 7: Server-side Stream Awareness and Media Context**. Первый кандидатный slice — сбор и хранение Twitch channel/stream metadata, затем bounded audio/STT и video-frame ingestion. До отдельного проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
 
 ## Проверенный baseline
 
-Stage 6.7 code commit `0326a389d952bda30c444ec4539c3d583bafbcd6` прошёл [CI run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630). Documentation follow-up на HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e` прошёл [CI run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451). Аудиторские правки документации будут отдельно проверены CI после commit.
+Stage 6.8 code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` прошёл [GitHub Actions run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): Dashboard 77/77 suites, Server unit tests 182/182, PostgreSQL/Redis integration tests 13/13, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Реальные AI API calls и Twitch sends в CI не выполнялись. Этот commit подтверждает код и acceptance tests; текущий documentation follow-up будет отдельно проверен CI.
