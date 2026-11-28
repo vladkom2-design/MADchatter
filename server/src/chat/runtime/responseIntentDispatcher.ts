@@ -126,6 +126,9 @@ export class PostgresResponseIntentDispatcher {
             SET status = 'cancelled', last_error_code = 'policy_or_session_changed',
                 updated_at = NOW()
           WHERE intent.status = 'pending'
+            AND intent.channel_session_id IN (
+              SELECT channel_session.id FROM channel_sessions AS channel_session WHERE channel_session.channel_id = $2
+            )
             AND NOT EXISTS (
               SELECT 1
                 FROM channel_sessions AS session
@@ -151,7 +154,7 @@ export class PostgresResponseIntentDispatcher {
                    OR intent.directly_addressed = TRUE
                  )
             )`,
-        [this.applicationEnabled],
+        [this.applicationEnabled, session.channelId],
       );
 
       const selected = await client.query<ClaimedIntent>(

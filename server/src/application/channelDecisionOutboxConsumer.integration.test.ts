@@ -7,6 +7,7 @@ import {
   ChannelDecisionOutboxConsumer,
 } from './channelDecisionOutboxConsumer.js';
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
 import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
 import type { AIProviderResult } from './providerGateway.js';
 
@@ -215,6 +216,31 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   const redelivery = await consumer.dispatchOnce(new AbortController().signal);
   assert.equal(redelivery.delivered, 1);
   assert.equal(fake.requests, 2, 'durable response decision prevents a second provider call after outbox redelivery');
+
+
+  const pendingIntentBeforeModeChange = await pool.query<{ status: string }>(
+    'SELECT status FROM response_send_intents WHERE outbox_event_id = $1',
+    [currentEventId],
+  );
+  assert.equal(pendingIntentBeforeModeChange.rows[0]?.status, 'pending');
+  let shadowQueueCalls = 0;
+  const noSendQueue = {
+    async enqueue() {
+      shadowQueueCalls += 1;
+      return { status: 'sent', messageId: 'must-not-send' };
+    },
+  } as unknown as import('../chat/twitchChatSendQueue.js').TwitchChatSendQueue;
+  const shadowDispatcher = new PostgresResponseIntentDispatcher(
+    pool, workerId + '-shadow-dispatch', 600_000, false,
+  );
+  await shadowDispatcher.dispatchOne(identity(), noSendQueue);
+  const pendingIntentAfterModeChange = await pool.query<{ status: string; last_error_code: string | null }>(
+    'SELECT status, last_error_code FROM response_send_intents WHERE outbox_event_id = $1',
+    [currentEventId],
+  );
+  assert.equal(pendingIntentAfterModeChange.rows[0]?.status, 'cancelled');
+  assert.equal(pendingIntentAfterModeChange.rows[0]?.last_error_code, 'policy_or_session_changed');
+  assert.equal(shadowQueueCalls, 0, 'shadow/off dispatcher cancels pending intents without calling Helix queue');
 
   const otherAggregate = await pool.query<{ status: string }>(
     `SELECT status FROM outbox_consumer_deliveries
