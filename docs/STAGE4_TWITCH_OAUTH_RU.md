@@ -509,3 +509,8 @@ All workflow steps passed:
 - environment cleanup.
 
 Stage 4.7 is accepted. Next: Stage 5 — server-side Twitch Chat read/send, using the Runtime-owned token lifecycle service. Do not remove browser TMI/token consumers until the server Chat cutover is complete.
+
+
+## Next stage
+
+Stage 5 Twitch Chat architecture and migration slices: [STAGE5_TWITCH_CHAT_RU.md](STAGE5_TWITCH_CHAT_RU.md).
