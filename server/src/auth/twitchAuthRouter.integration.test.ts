@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import express from 'express';
+import { Redis } from 'ioredis';
+
+import { closeDatabase, db } from '../db/client.js';
+import { appUsers, twitchAccounts, webSessions } from '../db/schema.js';
+import { eq } from 'drizzle-orm';
+import {
+  TWITCH_HELIX_USERS_ENDPOINT,
+  TWITCH_TOKEN_ENDPOINT,
+  TWITCH_VALIDATE_ENDPOINT,
+  TwitchOAuthClient,
+  type TwitchFetch,
+} from './twitchOAuthClient.js';
+import { OAuthStateStore } from './oauthStateStore.js';
+import { TwitchAccountRepository } from './twitchAccountRepository.js';
+import { BrowserSessionRepository } from './browserSessionRepository.js';
+import { createTwitchAuthRouter } from './router.js';
+
+const twitchUserId = 'test-router-' + randomUUID();
+const twitchLogin = 'madchatter_router_' + randomUUID().replace(/-/g, '').slice(0, 10);
+const accessToken = 'route-access-secret-' + randomUUID();
+const refreshToken = 'route-refresh-secret-' + randomUUID();
+const dashboardOrigin = 'http://dashboard.local.test';
+const cookieConfig = { name: 'madchatter_session', secure: true, ttlDays: 1 };
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function extractCookiePair(value: string): string {
+  return value.split(';', 1)[0] ?? '';
+}
+
+test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly browser session', async () => {
+  const redisUrl = process.env.REDIS_URL;
+  assert.ok(redisUrl, 'REDIS_URL must be provided by the integration environment');
+
+  const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
+  let server: ReturnType<express.Express['listen']> | undefined;
+  let ownerId: string | null = null;
+
+  const fakeTwitchFetch: TwitchFetch = async (input, _init) => {
+    const url = String(input);
+    if (url === TWITCH_TOKEN_ENDPOINT) {
+      return jsonResponse({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        expires_in: 14_400,
+        scope: ['chat:read', 'chat:edit'],
+        token_type: 'bearer',
+      });
+    }
+    if (url === TWITCH_VALIDATE_ENDPOINT) {
+      return jsonResponse({
+        client_id: 'route-test-client-id',
+        user_id: twitchUserId,
+        login: twitchLogin,
+        scopes: ['chat:read', 'chat:edit'],
+        expires_in: 14_000,
+      });
+    }
+    if (url === TWITCH_HELIX_USERS_ENDPOINT) {
+      return jsonResponse({
+        data: [{
+          id: twitchUserId,
+          login: twitchLogin,
+          display_name: 'MADchatter Route Test',
+          profile_image_url: 'https://cdn.example.test/router-test.png',
+        }],
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  const oauthClient = new TwitchOAuthClient({
+    clientId: 'route-test-client-id',
+    clientSecret: 'route-test-client-secret',
+    redirectUri: 'http://127.0.0.1:8080/auth/twitch/callback',
+  }, fakeTwitchFetch);
+  const accountRepository = new TwitchAccountRepository(db, {
+    encryptionKey: Buffer.alloc(32, 0x62),
+    keyVersion: 'route-test-v1',
+  });
+  const sessionRepository = new BrowserSessionRepository(db, { ttlDays: 1 });
+  const stateStore = new OAuthStateStore(redis);
+
+  try {
+    await redis.ping();
+    const app = express();
+    app.use(createTwitchAuthRouter({
+      oauthClient,
+      accountRepository,
+      sessionRepository,
+      stateStore,
+      database: db,
+      sessionCookie: cookieConfig,
+      oauthStateCookie: { secure: true },
+      allowedOrigins: [dashboardOrigin],
+      dashboardOrigin,
+    }));
+
+    server = app.listen(0);
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const baseUrl = 'http://127.0.0.1:' + address.port;
+
+    const startResponse = await fetch(baseUrl + '/api/auth/twitch/start', {
+      redirect: 'manual',
+      headers: { Origin: dashboardOrigin },
+    });
+    assert.equal(startResponse.status, 302);
+
+    const authorizationUrl = new URL(startResponse.headers.get('location') ?? '');
+    assert.equal(authorizationUrl.origin, 'https://id.twitch.tv');
+    assert.equal(authorizationUrl.searchParams.get('response_type'), 'code');
+    assert.equal(authorizationUrl.searchParams.has('client_secret'), false);
+    const state = authorizationUrl.searchParams.get('state');
+    assert.ok(state);
+
+    const startCookies = startResponse.headers.getSetCookie();
+    const stateCookieHeader = startCookies.find(value =>
+      value.startsWith('__Host-madchatter_oauth_binding='));
+    assert.ok(stateCookieHeader);
+    const stateCookiePair = extractCookiePair(stateCookieHeader);
+
+    const callbackUrl = baseUrl + '/auth/twitch/callback?' +
+      new URLSearchParams({ code: 'route-test-authorization-code', state }).toString();
+    const callbackResponse = await fetch(callbackUrl, {
+      headers: { Cookie: stateCookiePair },
+    });
+    assert.equal(callbackResponse.status, 200);
+    const callbackHtml = await callbackResponse.text();
+    assert.match(callbackHtml, /OAUTH_AUTH_SUCCESS/);
+    assert.match(callbackHtml, new RegExp(dashboardOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(callbackHtml.includes(accessToken), false);
+    assert.equal(callbackHtml.includes(refreshToken), false);
+    assert.equal(callbackHtml.includes('route-test-authorization-code'), false);
+
+    const callbackCookies = callbackResponse.headers.getSetCookie();
+    const sessionCookieHeader = callbackCookies.find(value =>
+      value.startsWith('__Host-madchatter_session='));
+    assert.ok(sessionCookieHeader);
+    assert.match(sessionCookieHeader, /; HttpOnly/);
+    assert.match(sessionCookieHeader, /; Secure/);
+    assert.match(sessionCookieHeader, /; SameSite=Lax/);
+    assert.match(sessionCookieHeader, /; Path=\//);
+    const sessionCookiePair = extractCookiePair(sessionCookieHeader);
+
+    const meResponse = await fetch(baseUrl + '/api/me', {
+      headers: { Cookie: sessionCookiePair },
+    });
+    assert.equal(meResponse.status, 200);
+    const meBody = await meResponse.text();
+    const me = JSON.parse(meBody) as {
+      user: { id: string; login: string };
+      botAccount: { twitchUserId: string; login: string; scopes: string[] };
+      session: { expiresAt: string };
+    };
+
+    ownerId = me.user.id;
+    assert.equal(me.user.login, twitchLogin);
+    assert.equal(me.botAccount.twitchUserId, twitchUserId);
+    assert.equal(me.botAccount.login, twitchLogin);
+    assert.deepEqual(me.botAccount.scopes, ['chat:read', 'chat:edit']);
+    assert.ok(me.session.expiresAt);
+    assert.equal(meBody.includes(accessToken), false);
+    assert.equal(meBody.includes(refreshToken), false);
+    assert.equal(meBody.includes('accessToken'), false);
+    assert.equal(meBody.includes('refreshToken'), false);
+
+    const logoutResponse = await fetch(baseUrl + '/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: dashboardOrigin,
+        Cookie: sessionCookiePair,
+      },
+    });
+    assert.equal(logoutResponse.status, 200);
+    const logoutCookies = logoutResponse.headers.getSetCookie();
+    assert.ok(logoutCookies.some(value =>
+      value.startsWith('__Host-madchatter_session=') && value.includes('Max-Age=0')));
+
+    const afterLogout = await fetch(baseUrl + '/api/me', {
+      headers: { Cookie: sessionCookiePair },
+    });
+    assert.equal(afterLogout.status, 401);
+
+    const wrongOriginLogout = await fetch(baseUrl + '/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://attacker.example',
+        Cookie: sessionCookiePair,
+      },
+    });
+    assert.equal(wrongOriginLogout.status, 403);
+  } finally {
+    if (server) {
+      await new Promise<void>((resolve, reject) => {
+        server!.close((error) => error ? reject(error) : resolve());
+      });
+    }
+
+    if (ownerId) {
+      await db.delete(webSessions).where(eq(webSessions.ownerId, ownerId)).catch(() => undefined);
+      await db.delete(twitchAccounts).where(eq(twitchAccounts.twitchUserId, twitchUserId)).catch(() => undefined);
+      await db.delete(appUsers).where(eq(appUsers.id, ownerId)).catch(() => undefined);
+    }
+
+    await redis.quit();
+    await closeDatabase();
+  }
+});
