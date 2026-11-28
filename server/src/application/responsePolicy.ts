@@ -203,7 +203,6 @@ function safeModelIdentifier(value: string | null | undefined): string | null {
 }
 
 function decisionPayload(
-  context: ChannelContext,
   result: ChannelDecisionPipelineResult,
   evaluation: ResponsePolicyEvaluation,
 ): string {
@@ -500,7 +499,7 @@ export class ResponseDecisionRepository {
                   lease_owner = NULL, lease_until = NULL, updated_at = NOW()
             WHERE id = $1 AND lease_owner = $2`,
           [decision.id, workerId, result.decision.action, result.decision.confidence, reasonCode,
-            decisionPayload(context, result, {
+            decisionPayload(result, {
               status: 'suppressed', reasonCode, action: result.decision.action,
               confidence: result.decision.confidence,
             })],
@@ -559,7 +558,7 @@ export class ResponseDecisionRepository {
                   lease_owner = NULL, lease_until = NULL, updated_at = NOW()
             WHERE id = $1 AND lease_owner = $2`,
           [decision.id, workerId, approved.action, approved.confidence,
-            decisionPayload(context, result, {
+            decisionPayload(result, {
               status: 'suppressed', reasonCode: 'rate_limit',
               action: approved.action, confidence: approved.confidence,
             })],
@@ -589,7 +588,7 @@ export class ResponseDecisionRepository {
                   lease_owner = NULL, lease_until = NULL, updated_at = NOW()
             WHERE id = $1 AND lease_owner = $2`,
           [decision.id, workerId, approved.action, approved.confidence,
-            decisionPayload(context, result, {
+            decisionPayload(result, {
               status: 'suppressed', reasonCode: 'duplicate_content',
               action: approved.action, confidence: approved.confidence,
             })],
@@ -608,7 +607,7 @@ export class ResponseDecisionRepository {
                   lease_owner = NULL, lease_until = NULL, updated_at = NOW()
             WHERE id = $1 AND lease_owner = $2`,
           [decision.id, workerId, approved.action, approved.confidence,
-            decisionPayload(context, result, evaluation)],
+            decisionPayload(result, evaluation)],
         );
         await client.query('COMMIT');
         return { status: 'suppressed', reasonCode: 'shadow_mode', decisionId: decision.id };
@@ -633,7 +632,7 @@ export class ResponseDecisionRepository {
                 lease_owner = NULL, lease_until = NULL, updated_at = NOW()
           WHERE id = $1 AND lease_owner = $2`,
         [decision.id, workerId, approved.action, approved.confidence,
-          decisionPayload(context, result, evaluation)],
+          decisionPayload(result, evaluation)],
       );
       await client.query('COMMIT');
       return { status: 'intent_created', decisionId: decision.id, intentId: intent.id, message: approved.message };

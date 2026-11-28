@@ -39,6 +39,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
   const sessionId = randomUUID();
   const eventId = randomUUID();
   const malformedEventId = randomUUID();
+  const shadowEventId = randomUUID();
   let malformedDecisionId: string | null = null;
   let browserSessionId: string | null = null;
   let otherBrowserSessionId: string | null = null;
@@ -180,6 +181,8 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(otherOwnerStateResponse.status, 200);
     const otherOwnerState = await otherOwnerStateResponse.json() as Record<string, any>;
     assert.equal(otherOwnerState.available, false);
+    assert.equal(otherOwnerState.usageSummary.evaluations, 0);
+    assert.equal(otherOwnerState.usageSummary.inputTokens, null);
     assert.deepEqual(otherOwnerState.decisions, []);
     assert.deepEqual(otherOwnerState.sendIntents, []);
 
@@ -217,6 +220,29 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(serialized.includes('decisionPayload'), false);
     assert.equal(serialized.includes('private shadow draft'), false);
 
+    await db.insert(outboxEvents).values({
+      id: shadowEventId,
+      aggregateType: 'channel_session',
+      aggregateId: sessionId,
+      eventType: 'twitch.chat.message.received',
+      payload: { sessionId, generation: 7, message: { messageId: 'shadow-usage-message' } },
+    });
+    await db.insert(channelDecisions).values({
+      outboxEventId: shadowEventId,
+      channelSessionId: sessionId,
+      sessionGeneration: 7,
+      status: 'suppressed',
+      action: 'short_reaction',
+      confidence: '0.900',
+      reasonCode: 'shadow_mode',
+      decisionPayload: {
+        provider: { name: 'openai', model: 'gpt-test' },
+        usage: null,
+        wouldSend: true,
+        contentHash: 'b'.repeat(64),
+      },
+    });
+
     // One invalid usage record must not poison valid token aggregates.
     await db.insert(outboxEvents).values({
       id: malformedEventId,
@@ -247,7 +273,8 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     });
     assert.equal(mixedUsageResponse.status, 200);
     const mixedUsageState = await mixedUsageResponse.json() as Record<string, any>;
-    assert.equal(mixedUsageState.usageSummary.evaluations, 2);
+    assert.equal(mixedUsageState.usageSummary.evaluations, 3);
+    assert.equal(mixedUsageState.usageSummary.shadowWouldSend, 1);
     assert.equal(mixedUsageState.usageSummary.suppressed, 1,
       'indeterminate and shadow records are not counted as policy suppressions');
     assert.equal(mixedUsageState.usageSummary.inputTokens, 123,
@@ -344,6 +371,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     await db.delete(channelDecisions).where(eq(channelDecisions.channelSessionId, sessionId)).catch(() => undefined);
     await db.delete(channelSettings).where(eq(channelSettings.channelId, channelId)).catch(() => undefined);
     await db.delete(channelSessions).where(eq(channelSessions.id, sessionId)).catch(() => undefined);
+    await db.delete(outboxEvents).where(eq(outboxEvents.id, shadowEventId)).catch(() => undefined);
     await db.delete(outboxEvents).where(eq(outboxEvents.id, malformedEventId)).catch(() => undefined);
     await db.delete(outboxEvents).where(eq(outboxEvents.id, eventId)).catch(() => undefined);
     await db.delete(channels).where(eq(channels.id, channelId)).catch(() => undefined);
