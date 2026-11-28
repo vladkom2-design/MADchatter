@@ -76,6 +76,7 @@ services:
     environment:
       <<: *base_environment
       SERVICE_NAME: madchatter-migrations
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS in deploy/.env}
     depends_on:
       postgres:
         condition: service_healthy
