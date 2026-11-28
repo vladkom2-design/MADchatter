@@ -56,6 +56,7 @@ export type TwitchAccountRepositoryErrorCode =
   | 'invalid_configuration'
   | 'invalid_account_data'
   | 'owner_not_found'
+  | 'account_already_linked'
   | 'account_not_found'
   | 'key_version_unavailable'
   | 'token_decryption_failed'
@@ -199,7 +200,6 @@ export class TwitchAccountRepository {
           .onConflictDoUpdate({
             target: twitchAccounts.twitchUserId,
             set: {
-              ownerId,
               login: normalizedLogin,
               displayName: profile.displayName,
               scopes: [...new Set(tokens.scopes)],
@@ -226,6 +226,9 @@ export class TwitchAccountRepository {
           });
 
         if (!account) throw new TwitchAccountRepositoryError('database_unavailable');
+        if (account.ownerId !== ownerId) {
+          throw new TwitchAccountRepositoryError('account_already_linked');
+        }
         return account;
       });
     } catch (error) {
