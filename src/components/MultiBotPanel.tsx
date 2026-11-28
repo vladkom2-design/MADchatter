@@ -487,9 +487,6 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
           {platform === "joystick" && (
             <p className="text-[10px] text-gray-500">Joystick multi-bot is not supported in v1.</p>
           )}
-          {platform === "twitch" && (
-            <p className="text-[10px] text-gray-500">Twitch bot accounts are managed by the server, not by this roster.</p>
-          )}
         </>
       )}
           </div>
