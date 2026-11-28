@@ -13,6 +13,7 @@ An AI chat co-pilot for Twitch, Kick, and Joystick streams.</p>
   <a href="#what-you-can-do">Explore the features</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="docs/SETUP.md">Setup guide</a> ·
+  <a href="docs/STAGE6_APPLICATION_PIPELINE_RU.md">Server pipeline roadmap</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 

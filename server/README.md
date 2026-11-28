@@ -201,3 +201,28 @@ No live Twitch message was sent. Leave EventSub disabled until Stage 5.5 complet
 The Dashboard's Twitch OAuth and chat client uses the server-owned API. A same-origin reverse proxy must route `/api/auth/*`, `/api/me`, `/auth/twitch/callback` and `/api/chat/*` to the API service. Keep the existing legacy backend route for other `/api/*` endpoints. The API origin must match the Dashboard's configured public origin so the HttpOnly browser session cookie and exact-Origin protections work. The Dashboard must never receive Twitch access or refresh tokens.
 
 The Twitch UI cutover does not enable EventSub on its own. Leave `TWITCH_EVENTSUB_ENABLED=false` until the deployed Dashboard passes the manual one-channel smoke test.
+
+
+## Application outbox dispatcher — Stage 6.1
+
+\`PostgresOutboxDispatcher\` in \`src/application/outboxDispatcher.ts\` provides a consumer-scoped, at-least-once delivery primitive over \`outbox_events\`. It claims source rows with \`FOR UPDATE SKIP LOCKED\`, records a per-consumer lease in \`outbox_consumer_deliveries\`, acknowledges only while the same worker still owns an unexpired lease, and retries failed handlers with bounded exponential backoff before dead-lettering at the configured attempt limit.
+
+Example:
+
+\`\`\`ts
+const dispatcher = new PostgresOutboxDispatcher(pool, {
+  consumerName: 'application-pipeline-v1',
+  workerId: processWorkerId,
+  eventTypes: ['twitch.chat.message.received'],
+  batchSize: 10,
+  leaseMs: 30_000,
+  maxAttempts: 8,
+});
+
+const result = await dispatcher.dispatchBatch(async (event, context) => {
+  // Use event.id as the idempotency key for every durable side effect.
+  await application.handleChatMessage(event, context);
+}, abortSignal);
+\`\`\`
+
+Delivery is intentionally at-least-once. If a worker crashes after a durable side effect but before acknowledgement, the handler can run again; the handler must deduplicate by \`event.id\`. A separate application worker and provider/AI handler are not started by this slice. Apply migration 0004 with the standard migration runner before using the dispatcher. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the stage plan and deployment boundary.

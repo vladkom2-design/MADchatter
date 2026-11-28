@@ -389,3 +389,17 @@ Verified by CI:
 4. Start the Runtime for the owner channel; verify SSE status and incoming chat replay, then send one deliberate test message from Dashboard and verify it arrives through Helix. Check logout/disconnect and reconnect.
 
 **Do not set `TWITCH_EVENTSUB_ENABLED=true` before this manual smoke test passes and deployment is explicitly approved.** No production/live smoke test was performed by CI or by this implementation run.
+
+
+## Stage 5.5 operational/live acceptance — 2026-11-28
+
+**Accepted by operator report:** the deployed Dashboard and server Runtime are now working together on the live Twitch channel. The initial \`invalid_identity\` reports were caused by testing against a Runtime image that had not yet been rebuilt from the corrected source; rebuilding the Runtime image resolved the issue. The operator confirmed that the end-to-end chat path works.
+
+This is a manual deployment acceptance, separate from CI. CI continues to mock Twitch HTTP/WebSocket provider interactions and must never send live Twitch chat messages. The deployed environment has independently verified the server-owned Twitch session and live chat operation.
+
+Stage 5.5 is therefore closed for the current single-owner/single-channel MVP. The following limits remain:
+- Twitch MVP still uses one server-managed bot identity per owner.
+- Do not run multiple Runtime replicas for the same bot identity; shared Redis send-rate coordination is not implemented yet.
+- Kick and Joystick continue using their existing frontend transports.
+- The server-side application/AI pipeline has not yet been connected to incoming Twitch messages; that is the next stage.
+- Live send/receive acceptance does not mean autonomous AI sending should be enabled by default.
