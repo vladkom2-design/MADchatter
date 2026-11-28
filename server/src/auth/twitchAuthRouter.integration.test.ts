@@ -5,7 +5,6 @@ import { createServer, type Server } from 'node:http';
 import test from 'node:test';
 import express from 'express';
 import { Redis } from 'ioredis';
-import type { OAuthStateRedisClient } from './oauthStateStore.js';
 
 import { closeDatabase, db } from '../db/client.js';
 import { appUsers, twitchAccounts, webSessions } from '../db/schema.js';
@@ -87,7 +86,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     keyVersion: 'route-test-v1',
   });
   const sessionRepository = new BrowserSessionRepository(db, { ttlDays: 1 });
-  const stateRedisClient: OAuthStateRedisClient = {
+  const stateRedisClient: ConstructorParameters<typeof OAuthStateStore>[0] = {
     set: async (key, value, expiryMode, ttlSeconds, condition) => {
       const result = await redis.set(key, value, expiryMode, ttlSeconds, condition);
       return result === 'OK' ? 'OK' : null;
