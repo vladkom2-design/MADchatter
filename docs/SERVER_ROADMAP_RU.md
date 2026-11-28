@@ -1,0 +1,72 @@
+# MADchatter Server — актуальный roadmap
+
+Дата сверки: 2026-11-29  
+Репозиторий: `vladkom2-design/MADchatter`  
+Рабочая ветка: `feature/server-foundation`
+
+Этот документ — актуальная точка входа в серверную архитектуру. Старые разделы «Next stage» в документах Stage 3–5 являются историческими записями на дату соответствующей приёмки.
+
+## Текущее состояние
+
+| Этап | Область | Статус |
+| --- | --- | --- |
+| 3 | Server Foundation, PostgreSQL, Redis, migration runner, API/Runtime bootstrap | **Принят** |
+| 4 | Server-owned Twitch OAuth, encrypted tokens, browser session, token refresh | **4.1–4.7 приняты** |
+| 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
+| 6 | Server-side application pipeline | **6.1–6.7 приняты**; consumer подключён к Runtime session |
+| 6.8 | Operational readiness, shadow mode and usage observability | **Следующий этап — проектирование зафиксировано, реализация впереди** |
+
+Подробные технические записи:
+- [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
+- [Stage 4 — Twitch OAuth](STAGE4_TWITCH_OAUTH_RU.md)
+- [Stage 5 — Twitch Chat](STAGE5_TWITCH_CHAT_RU.md)
+- [Stage 6 — Application Pipeline](STAGE6_APPLICATION_PIPELINE_RU.md)
+- [Stage 6.8 — Operational Readiness](STAGE6_8_OPERATIONAL_READINESS_RU.md)
+- [Server package README](../server/README.md)
+
+## Принятый архитектурный baseline
+
+- API и Runtime — отдельные роли; Twitch OAuth client secret, access/refresh tokens и EventSub/Helix transport принадлежат серверу.
+- Twitch MVP — один owner channel и одна уже авторизованная bot identity. Несколько Runtime replicas для одной bot identity запрещены до shared Redis send-rate coordination.
+- PostgreSQL `outbox_events` — durable handoff от Twitch transport к application consumer. Доставка at-least-once; downstream side effects защищены собственной идемпотентностью.
+- Stage 6.7 запускает `ChannelDecisionOutboxConsumer` для активной Runtime session; отдельный application process для MVP не нужен.
+- AI provider credentials получает только Runtime. Dashboard/API и migration container не получают `AI_API_KEY`.
+- `AI_APPLICATION_ENABLED=false` — глобальный default-off kill switch; требуется также явный per-channel `channel_settings.ai_config.enabled=true`.
+- CI использует mocked AI provider и временные PostgreSQL/Redis. CI не вызывает реальные AI APIs и не отправляет сообщения в Twitch.
+
+## Ограничения перед расширением нагрузки
+
+1. **Нет shadow mode.** Global AI off не вызывает provider вообще. Нужен отдельный режим для проверки real event decisions без внешней отправки.
+2. **Нет durable token-usage telemetry.** Pipeline уже нормализует token usage, но durable decision record/read model не предоставляет оператору безопасную агрегированную статистику. Денежную стоимость нельзя придумывать без версионированного pricing catalog.
+3. **Нет shared send-rate coordination для нескольких Runtime replicas.** Один Runtime на одну bot identity остаётся обязательным ограничением.
+4. **Мультимодальный stream context ещё не перенесён на сервер.** Stage 6.3 явно возвращает `streamMetadata.availability = not_collected`; Streamlink/FFmpeg, audio/STT и video-frame ingestion остаются за пределами Stage 6.
+
+## Следующий этап — Slice 6.8
+
+**Operational Readiness, Shadow Mode and Usage Observability.**
+
+Цель — сделать server application pipeline проверяемым в реальном канале до включения автономной отправки.
+
+Границы:
+- Runtime-only режим `shadow` / `active` при сохранении `AI_APPLICATION_ENABLED` как безусловного global kill switch;
+- в `shadow` выполняются decision/generation и final response policy, сохраняются безопасный результат и признак `wouldSend`, но никогда не создаются `response_send_intents`;
+- безопасное durable сохранение нормализованного provider/model и nullable input/output/total token usage без prompt, provider body или generated message text в operator read model;
+- owner-scoped Dashboard aggregates token usage, decision/suppression counts и send outcomes за ограниченное окно;
+- Runtime health дополнен возрастом последней завершённой/успешной обработки и безопасными consumer counters/error codes;
+- переход active → shadow/off не оставляет pending intents, способных неожиданно уйти после нового active rollout;
+- сохраняются default-off и service-specific credential boundary.
+
+Критерии приёмки:
+- unit + PostgreSQL integration tests для off/shadow/active modes;
+- shadow никогда не создаёт send intent и не раскрывает draft/prompt/provider secrets;
+- redelivery не повторяет provider; mode transition не оживляет старые intents;
+- Dashboard owner scoping, Origin/session protections и отсутствие message-body leakage;
+- nullable-safe token aggregation; никаких выдуманных денежных оценок;
+- typecheck, unit/regression suites, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness CI;
+- реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
+
+После 6.8 следующий крупный этап — **Stage 7: Server-side Stream Awareness and Media Context**. Первый кандидатный slice — сбор и хранение Twitch channel/stream metadata, затем bounded audio/STT и video-frame ingestion. До отдельного проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
+
+## Проверенный baseline
+
+Stage 6.7 code commit `0326a389d952bda30c444ec4539c3d583bafbcd6` прошёл [CI run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630). Documentation follow-up на HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e` прошёл [CI run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451). Аудиторские правки документации будут отдельно проверены CI после commit.
