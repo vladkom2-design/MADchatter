@@ -6,7 +6,7 @@ import test from 'node:test';
 import express from 'express';
 import { eq } from 'drizzle-orm';
 
-import { closeDatabase, db, pool } from '../../db/client.js';
+import { closeDatabase, db, pool } from '../db/client.js';
 import {
   appUsers,
   channels,
@@ -14,9 +14,9 @@ import {
   outboxEvents,
   twitchAccounts,
   webSessions,
-} from '../../db/schema.js';
-import { BrowserSessionRepository } from '../../auth/browserSessionRepository.js';
-import { createDashboardChatRouter } from '../dashboardChatRouter.js';
+} from '../db/schema.js';
+import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
+import { createDashboardChatRouter } from './dashboardChatRouter.js';
 
 const suffix = 'dashboard-' + randomUUID();
 const twitchUserId = 'bot-' + suffix;
