@@ -1,11 +1,12 @@
 FROM node:22-bookworm-slim AS build
 WORKDIR /app/server
 COPY server/package.json ./package.json
-RUN npm install
+COPY server/package-lock.json ./package-lock.json
+RUN npm ci --no-audit --no-fund
 COPY server/tsconfig.json ./tsconfig.json
 COPY server/src ./src
 COPY server/migrations ./migrations
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
