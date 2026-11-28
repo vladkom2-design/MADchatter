@@ -3,12 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 
 import { closeDatabase, pool } from '../db/client.js';
+import { PostgresChannelStreamMetadataRepository, ChannelStreamMetadataRepositoryError } from '../chat/runtime/channelStreamMetadataRepository.js';
+import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import { ChannelContextAssembler } from './channelContextAssembler.js';
 
 const suffix = randomUUID().replaceAll('-', '');
 const ownerTwitchId = 'context-owner-' + suffix;
 const botTwitchId = 'context-bot-' + suffix;
 const broadcasterId = 'context-channel-' + suffix;
+const leaseOwner = 'context-runtime-' + suffix;
 
 let ownerId: string | null = null;
 let accountId: string | null = null;
@@ -111,10 +114,10 @@ test('Channel context is assembled from persisted settings and earlier messages 
   const session = await pool.query<{ id: string }>(
     `INSERT INTO channel_sessions (
        channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
-       generation, started_at
-     ) VALUES ($1, $2, 'stopped', 'stopped', 'disconnected', 1, NOW())
+       generation, lease_owner, lease_until, started_at
+     ) VALUES ($1, $2, 'running', 'running', 'connected', 1, $3, NOW() + INTERVAL '5 minutes', NOW())
      RETURNING id`,
-    [channelId, accountId],
+    [channelId, accountId, leaseOwner],
   );
   sessionId = session.rows[0]!.id;
 
@@ -141,6 +144,43 @@ test('Channel context is assembled from persisted settings and earlier messages 
         globalStop: false,
       }),
     ],
+  );
+
+  const runtimeIdentity: RuntimeSessionIdentity = {
+    id: sessionId!,
+    channelId: channelId!,
+    twitchAccountId: accountId!,
+    broadcasterUserId: broadcasterId,
+    generation: 1,
+    leaseOwner,
+    leaseUntil: new Date(Date.now() + 5 * 60_000),
+    desiredState: 'running',
+  };
+  const metadataRepository = new PostgresChannelStreamMetadataRepository(pool);
+  const liveSnapshot = {
+    broadcasterId,
+    streamStatus: 'live' as const,
+    streamId: 'stream-' + suffix,
+    streamType: 'live',
+    streamTitle: 'A live integration stream',
+    streamCategoryId: '509658',
+    streamCategoryName: 'Just Chatting',
+    streamLanguage: 'ru',
+    streamStartedAt: new Date(Date.now() - 60_000).toISOString(),
+    viewerCount: 321,
+    streamTags: ['integration', 'live'],
+    channelTitle: 'Channel fallback title',
+    channelCategoryId: '509658',
+    channelCategoryName: 'Just Chatting',
+    broadcasterLanguage: 'ru',
+    channelTags: ['channel-tag'],
+    contentClassificationLabels: ['Mature'],
+    observedAt: new Date().toISOString(),
+  };
+  await metadataRepository.saveSnapshot(runtimeIdentity, liveSnapshot);
+  await assert.rejects(
+    metadataRepository.saveSnapshot({ ...runtimeIdentity, generation: 2 }, liveSnapshot),
+    (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'session_lease_lost',
   );
 
   const olderTime = new Date(Date.now() - 60_000);
@@ -190,6 +230,48 @@ test('Channel context is assembled from persisted settings and earlier messages 
   assert.equal(context.recentChat[0]?.text, 'Earlier chat message');
   assert.equal(context.recentChat[1]?.text, 'Message that triggered assembly');
   assert.equal(context.recentChat[1]?.role, 'bot');
-  assert.equal(context.streamMetadata.availability, 'not_collected');
+  assert.equal(context.streamMetadata.availability, 'live');
+  assert.equal(context.streamMetadata.title, 'A live integration stream');
+  assert.equal(context.streamMetadata.category, 'Just Chatting');
+  assert.equal(context.streamMetadata.viewerCount, 321);
+  assert.deepEqual(context.streamMetadata.tags, ['integration', 'live']);
+  assert.equal(context.streamMetadata.channelTitle, 'Channel fallback title');
+
+  await pool.query(
+    `UPDATE channel_stream_snapshots SET observed_at = NOW() - INTERVAL '10 minutes' WHERE channel_id = $1`,
+    [channelId],
+  );
+  const staleContext = await new ChannelContextAssembler(pool).assemble({
+    id: source.id, aggregateType: source.aggregate_type, aggregateId: source.aggregate_id,
+    eventType: source.event_type, payload: source.payload, createdAt: source.created_at.toISOString(), attemptCount: 1,
+  });
+  assert.equal(staleContext.streamMetadata.availability, 'unknown');
+  assert.equal(staleContext.streamMetadata.title, null);
+
+  await metadataRepository.saveSnapshot(runtimeIdentity, {
+    ...liveSnapshot,
+    streamStatus: 'offline',
+    streamId: null,
+    streamType: null,
+    streamTitle: null,
+    streamCategoryId: null,
+    streamCategoryName: null,
+    streamLanguage: null,
+    streamStartedAt: null,
+    viewerCount: null,
+    streamTags: [],
+    channelTitle: 'Offline channel title',
+    channelCategoryId: '509658',
+    channelCategoryName: 'Last known category',
+    observedAt: new Date().toISOString(),
+  });
+  const offlineContext = await new ChannelContextAssembler(pool).assemble({
+    id: source.id, aggregateType: source.aggregate_type, aggregateId: source.aggregate_id,
+    eventType: source.event_type, payload: source.payload, createdAt: source.created_at.toISOString(), attemptCount: 1,
+  });
+  assert.equal(offlineContext.streamMetadata.availability, 'offline');
+  assert.equal(offlineContext.streamMetadata.title, null);
+  assert.equal(offlineContext.streamMetadata.channelTitle, 'Offline channel title');
+  assert.equal(offlineContext.streamMetadata.channelCategory, 'Last known category');
   assert.equal(context.settings.configured, true);
 });

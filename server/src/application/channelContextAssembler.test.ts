@@ -193,6 +193,65 @@ test('assembler drops historical messages from a different broadcaster', async (
   assert.deepEqual(context.recentChat.map((item) => item.messageId), ['chat-current']);
 });
 
+test('assembler exposes fresh live metadata, offline channel fallback and fails closed on stale snapshots', async () => {
+  const assembleRow = async (row: typeof contextRow & Record<string, unknown>, maxStreamMetadataAgeMs = 180_000) => {
+    const pool = {
+      query: async (sql: string) => sql.includes('FROM channel_sessions AS session')
+        ? { rows: [row] } : { rows: [] },
+    } as unknown as Pool;
+    return new ChannelContextAssembler(pool, { maxStreamMetadataAgeMs }).assemble(makeEvent());
+  };
+  const live = await assembleRow({
+    ...contextRow, streamStatus: 'live', streamObservedAt: new Date(),
+    streamId: 'stream-123', streamTitle: 'Live title', streamCategoryId: '509658',
+    streamCategoryName: 'Just Chatting', streamLanguage: 'ru',
+    streamStartedAt: new Date(Date.now() - 300_000), viewerCount: 123,
+    streamTags: Array.from({ length: 25 }, (_, index) => 'tag-' + index),
+    channelTitle: 'Channel title', channelCategoryId: '509658',
+    channelCategoryName: 'Just Chatting', broadcasterLanguage: 'ru',
+    channelTags: ['channel-tag'], contentClassificationLabels: ['Mature'],
+  });
+  assert.equal(live.schemaVersion, 2);
+  assert.equal(live.streamMetadata.availability, 'live');
+  assert.equal(live.streamMetadata.streamId, 'stream-123');
+  assert.equal(live.streamMetadata.title, 'Live title');
+  assert.equal(live.streamMetadata.category, 'Just Chatting');
+  assert.equal(live.streamMetadata.viewerCount, 123);
+  assert.equal(live.streamMetadata.tags.length, 20);
+  assert.equal(live.streamMetadata.channelTitle, 'Channel title');
+  assert.deepEqual(live.streamMetadata.contentClassificationLabels, ['Mature']);
+  assert.ok((live.streamMetadata.ageMs ?? Number.MAX_SAFE_INTEGER) <= 5_000);
+
+  const offline = await assembleRow({
+    ...contextRow, streamStatus: 'offline', streamObservedAt: new Date(),
+    streamId: null, streamType: null, streamTitle: null, streamCategoryId: null,
+    streamCategoryName: null, streamLanguage: null, streamStartedAt: null,
+    viewerCount: null, streamTags: [], channelTitle: 'Last channel title',
+    channelCategoryId: '509658', channelCategoryName: 'Last known category',
+    broadcasterLanguage: 'ru', channelTags: ['fallback-tag'], contentClassificationLabels: [],
+  });
+  assert.equal(offline.streamMetadata.availability, 'offline');
+  assert.equal(offline.streamMetadata.title, null);
+  assert.equal(offline.streamMetadata.category, null);
+  assert.equal(offline.streamMetadata.channelTitle, 'Last channel title');
+  assert.equal(offline.streamMetadata.channelCategory, 'Last known category');
+  assert.deepEqual(offline.streamMetadata.channelTags, ['fallback-tag']);
+
+  const stale = await assembleRow({
+    ...contextRow, streamStatus: 'live',
+    streamObservedAt: new Date(Date.now() - 181_000),
+    streamId: 'stale-stream', streamType: 'live', streamTitle: 'Stale title',
+    streamCategoryName: 'Stale category', viewerCount: 999, streamTags: ['stale'],
+    channelTitle: 'Stale channel title',
+  });
+  assert.equal(stale.streamMetadata.availability, 'unknown');
+  assert.equal(stale.streamMetadata.streamId, null);
+  assert.equal(stale.streamMetadata.title, null);
+  assert.equal(stale.streamMetadata.viewerCount, null);
+  assert.equal(stale.streamMetadata.channelTitle, null);
+  assert.ok((stale.streamMetadata.ageMs ?? 0) >= 181_000);
+});
+
 test('assembler fails closed when the session, broadcaster or active owner cannot be resolved', async () => {
   const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
   await assert.rejects(
@@ -204,6 +263,10 @@ test('assembler fails closed when the session, broadcaster or active owner canno
 test('assembler enforces history bounds and clamps persona text and values', async () => {
   assert.throws(
     () => new ChannelContextAssembler({} as Pool, { maxRecentMessages: 51 }),
+    /Invalid channel context assembler configuration/,
+  );
+  assert.throws(
+    () => new ChannelContextAssembler({} as Pool, { maxStreamMetadataAgeMs: 20_000 }),
     /Invalid channel context assembler configuration/,
   );
 
