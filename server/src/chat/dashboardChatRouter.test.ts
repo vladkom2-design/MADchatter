@@ -3,7 +3,9 @@ import test from 'node:test';
 import type { Pool } from 'pg';
 
 import type { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
-import { createDashboardChatRouter } from './dashboardChatRouter.js';
+process.env.DATABASE_URL ??= 'postgresql://test:test@localhost:5432/madchatter';
+process.env.REDIS_URL ??= 'redis://localhost:6379/0';
+const { createDashboardChatRouter } = await import('./dashboardChatRouter.js');
 
 function options(runtimeInternalUrl: string) {
   return {
