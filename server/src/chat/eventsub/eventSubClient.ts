@@ -132,7 +132,8 @@ function validReconnectUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === 'wss:' &&
-      (url.hostname === 'eventsub.wss.twitch.tv' || url.hostname.endsWith('.twitch.tv'));
+      url.hostname === 'eventsub.wss.twitch.tv' &&
+      url.pathname === '/ws';
   } catch {
     return false;
   }
@@ -452,6 +453,7 @@ export class TwitchEventSubClient {
       this.logger.error({}, 'Twitch EventSub supplied an invalid reconnect URL');
       this.disposeConnection(connection, 4000, 'Invalid reconnect URL');
       this.activeConnection = null;
+      this.setState('reconnecting');
       this.scheduleFreshReconnect();
       return;
     }
@@ -525,6 +527,10 @@ export class TwitchEventSubClient {
     }
     this.started = false;
     this.stopping = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const active = this.activeConnection;
     const pending = this.pendingConnection;
     this.activeConnection = null;

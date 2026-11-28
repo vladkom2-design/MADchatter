@@ -253,3 +253,24 @@ test('malformed frames and messages for another subscription are ignored', async
   assert.equal(h.messages.length, 0);
   await h.client.stop();
 });
+
+
+test('rejects reconnect URLs outside the official EventSub WebSocket host and resumes through the fixed endpoint', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.message({
+    metadata: { message_id: 'reconnect-untrusted', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://evil.twitch.tv/ws?token=untrusted' } },
+  });
+
+  await waitFor(() => h.sockets.length === 2);
+  assert.equal(h.sockets[1]?.url, TWITCH_EVENTSUB_WEBSOCKET_URL);
+  h.sockets[1]!.message(welcome('session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && h.subscriptions.length === 2);
+
+  assert.deepEqual(h.subscriptions, ['session-1', 'session-2']);
+  await h.client.stop();
+});
