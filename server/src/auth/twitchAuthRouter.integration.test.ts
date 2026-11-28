@@ -230,7 +230,8 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
       await db.delete(appUsers).where(eq(appUsers.id, owner.id)).catch(() => undefined);
     }
 
-    await redis.quit();
+    if (redis.status === 'ready') await redis.quit();
+    else redis.disconnect();
     await closeDatabase();
   }
 });
