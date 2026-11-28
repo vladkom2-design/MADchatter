@@ -31,7 +31,10 @@ class FakeSocket implements TwitchEventSubSocket {
   }
 
   close(code?: number, reason?: string): void {
-    this.sentClose.push({ code, reason });
+    this.sentClose.push({
+      ...(code === undefined ? {} : { code }),
+      ...(reason === undefined ? {} : { reason }),
+    });
   }
 }
 
