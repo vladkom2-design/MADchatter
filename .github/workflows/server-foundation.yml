@@ -1,5 +1,5 @@
 name: Server Foundation CI
-run-name: Foundation, Twitch OAuth and Redis state integration (${{ github.ref_name }})
+run-name: Foundation, Twitch OAuth, Redis and account DB integration (${{ github.ref_name }})
 
 on:
   push:
@@ -125,6 +125,9 @@ jobs:
 
       - name: Apply PostgreSQL migrations
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
+
+      - name: Verify encrypted Twitch account repository against PostgreSQL
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js
 
       - name: Start API and Runtime containers
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime
