@@ -206,6 +206,25 @@ test('Channel context is assembled from persisted settings and earlier messages 
     (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'session_lease_lost',
   );
 
+  // A stale worker with the correct generation but wrong lease owner must not
+  // be able to overwrite the current snapshot, even with a newer observation.
+  await assert.rejects(
+    metadataRepository.saveSnapshot(
+      { ...runtimeIdentity, leaseOwner: leaseOwner + '-stale-worker' },
+      {
+        ...liveSnapshot,
+        streamTitle: 'Wrong lease owner must not replace the current snapshot',
+        observedAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ),
+    (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'session_lease_lost',
+  );
+  const snapshotAfterWrongLease = await pool.query<{ stream_title: string }>(
+    'SELECT stream_title FROM channel_stream_snapshots WHERE channel_id = $1',
+    [channelId],
+  );
+  assert.equal(snapshotAfterWrongLease.rows[0]?.stream_title, 'A live integration stream');
+
   const olderTime = new Date(Date.now() - 60_000);
   const currentTime = new Date();
   await insertChatEvent(
