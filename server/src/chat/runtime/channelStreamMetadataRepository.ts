@@ -18,6 +18,11 @@ export class PostgresChannelStreamMetadataRepository {
     if (!session?.id || !session.channelId || !session.leaseOwner ||
         !Number.isSafeInteger(session.generation) || session.generation < 1 ||
         !snapshot || snapshot.broadcasterId !== session.broadcasterUserId ||
+      (snapshot.streamTags?.length ?? 0) > 20 || (snapshot.channelTags?.length ?? 0) > 20 ||
+      (snapshot.contentClassificationLabels?.length ?? 0) > 20 ||
+      [snapshot.streamId, snapshot.streamTitle, snapshot.streamCategoryId, snapshot.streamCategoryName,
+        snapshot.streamLanguage, snapshot.channelTitle, snapshot.channelCategoryId, snapshot.channelCategoryName,
+        snapshot.broadcasterLanguage].some(value => typeof value === 'string' && value.length > 500) ||
         !Number.isFinite(Date.parse(snapshot.observedAt)) ||
         (snapshot.streamStatus !== 'live' && snapshot.streamStatus !== 'offline') ||
         (snapshot.streamStatus === 'live' && (!snapshot.streamId || snapshot.streamType !== 'live' ||
@@ -57,7 +62,9 @@ export class PostgresChannelStreamMetadataRepository {
            channel_category_name = EXCLUDED.channel_category_name, broadcaster_language = EXCLUDED.broadcaster_language,
            channel_tags = EXCLUDED.channel_tags, content_classification_labels = EXCLUDED.content_classification_labels,
            observed_at = EXCLUDED.observed_at, updated_at = NOW()
-         WHERE channel_stream_snapshots.session_generation <= EXCLUDED.session_generation
+         WHERE channel_stream_snapshots.session_generation < EXCLUDED.session_generation
+            OR (channel_stream_snapshots.session_generation = EXCLUDED.session_generation
+                AND channel_stream_snapshots.observed_at <= EXCLUDED.observed_at)
          RETURNING channel_id`,
         [session.id, session.generation, session.leaseOwner, snapshot.streamStatus, snapshot.streamId,
           snapshot.streamType, snapshot.streamTitle, snapshot.streamCategoryId, snapshot.streamCategoryName,

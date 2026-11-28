@@ -270,7 +270,7 @@ function normalizeStreamMetadata(
   row: ChannelSettingsRow,
   maxAgeMs: number,
 ): ChannelContext['streamMetadata'] {
-  const observedAt = toIso(row.streamObservedAt);
+  const observedAt = toIso(row.streamObservedAt ?? null);
   if (!observedAt || (row.streamStatus !== 'live' && row.streamStatus !== 'offline')) {
     return {
       availability: 'not_collected', observedAt: null, ageMs: null, streamId: null,
@@ -305,7 +305,7 @@ function normalizeStreamMetadata(
     title: live ? boundedText(row.streamTitle, 500) : null,
     category: live ? boundedText(row.streamCategoryName, 200) : null,
     gameId: live ? boundedText(row.streamCategoryId, 100) : null,
-    startedAt: live ? toIso(row.streamStartedAt) : null,
+    startedAt: live ? toIso(row.streamStartedAt ?? null) : null,
     viewerCount: live && viewerCount !== null && Number.isSafeInteger(viewerCount) && viewerCount >= 0 ? viewerCount : null,
     language: live ? boundedText(row.streamLanguage, 20) : null,
     tags: live ? safeList(row.streamTags, 50) : [],
