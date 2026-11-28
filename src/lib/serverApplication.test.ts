@@ -10,7 +10,7 @@ import {
 const state = {
   available: true,
   session: null,
-  settings: { persona: {}, participation: {}, updatedAt: null },
+  settings: { persona: {}, participation: {}, aiEnabled: false, updatedAt: null },
   automation: { enabled: false, state: "disabled", reason: "application_worker_not_connected" },
   decisions: [],
   sendIntents: [],
