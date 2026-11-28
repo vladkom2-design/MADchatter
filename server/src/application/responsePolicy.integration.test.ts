@@ -47,7 +47,7 @@ function contextFor(eventId: string, index: number, patch: {
     replyTo: null,
   };
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     event: {
       id: eventId,
       type: 'twitch.chat.message.received',
@@ -76,8 +76,13 @@ function contextFor(eventId: string, index: number, patch: {
       } : null,
     },
     recentChat: [message],
-    streamMetadata: { availability: 'not_collected', title: null, category: null,
-      gameId: null, startedAt: null, viewerCount: null },
+    streamMetadata: {
+      availability: 'not_collected', observedAt: null, ageMs: null, streamId: null,
+      title: null, category: null, gameId: null, startedAt: null, viewerCount: null,
+      language: null, tags: [], channelTitle: null, channelCategory: null,
+      channelCategoryId: null, broadcasterLanguage: null, channelTags: [],
+      contentClassificationLabels: [],
+    },
     limits: { maxRecentMessages: 25, maxMessageCharacters: 1200, maxTotalChatCharacters: 12000 },
     settings: { configured: true, updatedAt: new Date().toISOString() },
   };

@@ -55,7 +55,7 @@ export class ChannelStreamMetadataPoller {
           ? String((error as { code: string }).code).slice(0, 80) : 'metadata_poll_failed';
         const code = /^[a-z0-9_]{1,80}$/i.test(rawCode) ? rawCode : 'metadata_poll_failed';
         this.lastErrorCode = code;
-        this.options.onError?.(code);
+        try { this.options.onError?.(code); } catch { /* telemetry must not break the poll loop */ }
       }
     })();
     this.inFlight = task;

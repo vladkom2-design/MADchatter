@@ -26,7 +26,7 @@ function context(patch: Partial<{
     replyTo: patch.replyLogin ? { login: patch.replyLogin, text: 'Previous message' } : null,
   } as const;
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     event: { id: '00000000-0000-4000-8000-000000000001', type: 'twitch.chat.message.received',
       createdAt: '2026-11-28T19:00:00.000Z', currentMessage: message },
     channel: { id: 'channel-1', broadcasterId: 'broadcaster-1', login: 'streamer',
@@ -43,8 +43,13 @@ function context(patch: Partial<{
     ai: { enabled: true },
     participation: { profile: 'standard', manualMode: patch.manualMode ?? 'auto',
       awarenessEnabled: true, globalStop: patch.globalStop ?? false, streamCompanionLimits: null },
-    recentChat: [message], streamMetadata: { availability: 'not_collected', title: null,
-      category: null, gameId: null, startedAt: null, viewerCount: null },
+    recentChat: [message], streamMetadata: {
+      availability: 'not_collected', observedAt: null, ageMs: null, streamId: null,
+      title: null, category: null, gameId: null, startedAt: null, viewerCount: null,
+      language: null, tags: [], channelTitle: null, channelCategory: null,
+      channelCategoryId: null, broadcasterLanguage: null, channelTags: [],
+      contentClassificationLabels: [],
+    },
     limits: { maxRecentMessages: 25, maxMessageCharacters: 1200, maxTotalChatCharacters: 12000 },
     settings: { configured: true, updatedAt: null },
   };

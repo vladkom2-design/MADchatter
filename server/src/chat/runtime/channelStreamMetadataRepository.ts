@@ -45,7 +45,7 @@ export class PostgresChannelStreamMetadataRepository {
            JOIN channels AS channel ON channel.id = session.channel_id
           WHERE session.id = $1 AND session.generation = $2 AND session.lease_owner = $3
             AND session.desired_state = 'running' AND session.lease_until > NOW()
-            AND channel.broadcaster_id = $21
+            AND channel.id = $22 AND channel.broadcaster_id = $21
          ON CONFLICT (channel_id) DO UPDATE SET
            session_id = EXCLUDED.session_id, session_generation = EXCLUDED.session_generation,
            broadcaster_id = EXCLUDED.broadcaster_id, stream_status = EXCLUDED.stream_status,
@@ -63,7 +63,7 @@ export class PostgresChannelStreamMetadataRepository {
           snapshot.streamType, snapshot.streamTitle, snapshot.streamCategoryId, snapshot.streamCategoryName,
           snapshot.streamLanguage, snapshot.streamStartedAt, snapshot.viewerCount, snapshot.streamTags,
           snapshot.channelTitle, snapshot.channelCategoryId, snapshot.channelCategoryName, snapshot.broadcasterLanguage,
-          snapshot.channelTags, snapshot.contentClassificationLabels, snapshot.observedAt, snapshot.broadcasterId],
+          snapshot.channelTags, snapshot.contentClassificationLabels, snapshot.observedAt, snapshot.broadcasterId, session.channelId],
       );
     } catch { throw new ChannelStreamMetadataRepositoryError('database_unavailable'); }
     if (result.rowCount !== 1) throw new ChannelStreamMetadataRepositoryError('session_lease_lost');
