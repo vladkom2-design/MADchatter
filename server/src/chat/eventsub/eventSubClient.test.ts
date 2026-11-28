@@ -432,7 +432,11 @@ test('Runtime stop aborts an in-flight durable EventSub callback without marking
       });
       throw new Error('callback cancelled by Runtime stop');
     },
-  }, h.factory);
+  }, (url) => {
+    const socket = new FakeSocket(url);
+    h.sockets.push(socket);
+    return socket;
+  });
 
   const started = client.start();
   h.sockets[0]!.message(welcome('session-stop-abort'));
