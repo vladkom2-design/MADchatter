@@ -40,6 +40,7 @@ function context(patch: Partial<{
       primaryProfile: '', emoteDensity: 'moderate', toxicityFilter: 'standard',
       lengthPreference: 'short', generationMode: 'chat',
     },
+    ai: { enabled: true },
     participation: { profile: 'standard', manualMode: patch.manualMode ?? 'auto',
       awarenessEnabled: true, globalStop: patch.globalStop ?? false, streamCompanionLimits: null },
     recentChat: [message], streamMetadata: { availability: 'not_collected', title: null,

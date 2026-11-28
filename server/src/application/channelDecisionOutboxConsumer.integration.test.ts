@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, test } from 'node:test';
+
+import { closeDatabase, pool } from '../db/client.js';
+import {
+  ChannelDecisionOutboxConsumer,
+} from './channelDecisionOutboxConsumer.js';
+import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
+import type { AIProviderResult } from './providerGateway.js';
+
+const suffix = randomUUID().replaceAll('-', '');
+const ownerId = randomUUID();
+const accountId = randomUUID();
+const channelId = randomUUID();
+const sessionId = randomUUID();
+const workerId = 'application-consumer-' + suffix;
+const eventIds: string[] = [];
+const CONSUMER_NAME = 'madchatter:channel-decision:v1';
+
+function makeGateway(configured = true): {
+  gateway: ChannelDecisionModelGateway;
+  requests: number;
+} {
+  let requests = 0;
+  const gateway: ChannelDecisionModelGateway = {
+    isConfigured: configured,
+    async generate(_request, signal) {
+      if (signal?.aborted) throw new Error('cancelled');
+      const isDecision = requests === 0;
+      requests += 1;
+      const json = isDecision ? {
+        action: 'short_reaction',
+        confidence: 0.94,
+        reason: 'A natural opening is present.',
+        response_intent: 'React briefly to the moment.',
+        next_evaluation_ms: 60_000,
+        evidence_message_ids: ['message-current-' + suffix],
+      } : {
+        candidates: ['That recovery was clean.'],
+      };
+      const result: AIProviderResult = {
+        provider: 'openai',
+        model: 'outbox-integration-fixture',
+        text: JSON.stringify(json),
+        json,
+        usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
+        finishReason: 'stop',
+      };
+      return result;
+    },
+  };
+  return {
+    gateway,
+    get requests() { return requests; },
+  };
+}
+
+function message(index: number) {
+  return {
+    eventSubMessageId: 'eventsub-' + index + '-' + suffix,
+    messageId: index === 1 ? 'message-current-' + suffix : 'message-' + index + '-' + suffix,
+    broadcasterUserId: 'broadcaster-' + suffix,
+    broadcasterUserLogin: 'streamer',
+    broadcasterUserName: 'Streamer',
+    chatterUserId: 'viewer-' + index + '-' + suffix,
+    chatterUserLogin: 'viewer' + index,
+    chatterUserName: 'Viewer ' + index,
+    text: index === 1 ? 'That was close!' : 'Another fresh moment ' + index,
+    fragments: [],
+    color: null,
+    badges: [],
+    messageType: 'text',
+    timestamp: new Date().toISOString(),
+    receivedAt: new Date().toISOString(),
+    reply: null,
+    isMe: false,
+  };
+}
+
+async function insertEvent(index: number, options: {
+  aggregateId?: string;
+  ageMs?: number;
+} = {}): Promise<string> {
+  const id = randomUUID();
+  const createdAt = new Date(Date.now() - (options.ageMs ?? 0));
+  await pool.query(
+    `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, created_at)
+     VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb, $4)`,
+    [
+      id,
+      options.aggregateId ?? sessionId,
+      JSON.stringify({
+        sessionId: options.aggregateId ?? sessionId,
+        generation: 1,
+        message: message(index),
+      }),
+      createdAt,
+    ],
+  );
+  eventIds.push(id);
+  return id;
+}
+
+function identity(): RuntimeSessionIdentity {
+  return {
+    id: sessionId,
+    channelId,
+    twitchAccountId: accountId,
+    broadcasterUserId: 'broadcaster-' + suffix,
+    generation: 1,
+    leaseOwner: 'runtime-consumer-' + suffix,
+    leaseUntil: new Date(Date.now() + 60_000),
+    desiredState: 'running',
+  };
+}
+
+after(async () => {
+  if (eventIds.length) {
+    await pool.query(
+      'DELETE FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = ANY($2::uuid[])',
+      [CONSUMER_NAME, eventIds],
+    ).catch(() => undefined);
+    await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [eventIds]).catch(() => undefined);
+  }
+  await pool.query('DELETE FROM response_send_intents WHERE channel_session_id = $1', [sessionId]).catch(() => undefined);
+  await pool.query('DELETE FROM channel_decisions WHERE channel_session_id = $1', [sessionId]).catch(() => undefined);
+  await pool.query('DELETE FROM channel_settings WHERE channel_id = $1', [channelId]).catch(() => undefined);
+  await pool.query('DELETE FROM channel_sessions WHERE id = $1', [sessionId]).catch(() => undefined);
+  await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
+  await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
+  await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
+  await closeDatabase();
+});
+
+test('PostgreSQL application consumer evaluates only fresh events for its Runtime session and never repeats provider work on redelivery', async () => {
+  await pool.query(
+    `INSERT INTO app_users (id, twitch_user_id, login, display_name, role, status)
+     VALUES ($1, $2, $3, 'Application Consumer Owner', 'owner', 'active')`,
+    [ownerId, 'owner-' + suffix, 'consumer_owner_' + suffix.slice(0, 8)],
+  );
+  await pool.query(
+    `INSERT INTO twitch_accounts (
+       id, owner_id, twitch_user_id, login, display_name, scopes,
+       access_token_ciphertext, refresh_token_ciphertext, encryption_key_version, auth_status
+     ) VALUES ($1, $2, $3, 'madchatter', 'MADchatter', ARRAY['user:write:chat'],
+               $4, $5, 'integration-v1', 'active')`,
+    [accountId, ownerId, 'bot-' + suffix, Buffer.from('encrypted-access'), Buffer.from('encrypted-refresh')],
+  );
+  await pool.query(
+    `INSERT INTO channels (id, broadcaster_id, login, display_name)
+     VALUES ($1, $2, 'streamer', 'Application Consumer Channel')`,
+    [channelId, 'broadcaster-' + suffix],
+  );
+  await pool.query(
+    `INSERT INTO channel_sessions (
+       id, channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
+       generation, lease_owner, lease_until, started_at
+     ) VALUES ($1, $2, $3, 'running', 'running', 'connected',
+               1, $4, NOW() + INTERVAL '60 seconds', NOW())`,
+    [sessionId, channelId, accountId, identity().leaseOwner],
+  );
+  await pool.query(
+    `INSERT INTO channel_settings (
+       channel_id, language, persona_config, participation_config, ai_config
+     ) VALUES ($1, 'en', '{}'::jsonb,
+               '{"manualMode":"auto","globalStop":false}'::jsonb,
+               '{"enabled":true}'::jsonb)`,
+    [channelId],
+  );
+
+  const staleEventId = await insertEvent(0, { ageMs: 180_000 });
+  const otherAggregateEventId = await insertEvent(99, { aggregateId: randomUUID() });
+  const currentEventId = await insertEvent(1);
+  const fake = makeGateway();
+  const consumer = new ChannelDecisionOutboxConsumer({
+    pool,
+    session: identity(),
+    workerId,
+    gateway: fake.gateway,
+    maxEventAgeMs: 120_000,
+    batchSize: 1,
+    leaseMs: 240_000,
+  });
+
+  const staleBatch = await consumer.dispatchOnce(new AbortController().signal);
+  assert.equal(staleBatch.claimed, 0, 'stale events are filtered in the PostgreSQL claim query');
+  assert.equal(fake.requests, 0, 'expired chat context is never sent to a provider');
+
+  const evaluatedBatch = await consumer.dispatchOnce(new AbortController().signal);
+  assert.equal(evaluatedBatch.claimed, 1);
+  assert.equal(evaluatedBatch.delivered, 1);
+  assert.equal(fake.requests, 2, 'one decision call and one generation call are made');
+
+  const decision = await pool.query<{ status: string; reason_code: string }>(
+    `SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1`,
+    [currentEventId],
+  );
+  assert.equal(decision.rows[0]?.status, 'intent_created');
+  assert.equal(decision.rows[0]?.reason_code, 'approved');
+
+  const delivery = await pool.query<{ status: string; attempt_count: number }>(
+    `SELECT status, attempt_count FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [CONSUMER_NAME, currentEventId],
+  );
+  assert.equal(delivery.rows[0]?.status, 'delivered');
+  assert.equal(Number(delivery.rows[0]?.attempt_count), 1);
+
+  await pool.query(
+    'DELETE FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = $2',
+    [CONSUMER_NAME, currentEventId],
+  );
+  const redelivery = await consumer.dispatchOnce(new AbortController().signal);
+  assert.equal(redelivery.delivered, 1);
+  assert.equal(fake.requests, 2, 'durable response decision prevents a second provider call after outbox redelivery');
+
+  const otherAggregate = await pool.query<{ status: string }>(
+    `SELECT status FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [CONSUMER_NAME, otherAggregateEventId],
+  );
+  assert.equal(otherAggregate.rows.length, 0, 'events for another channel aggregate are not claimed');
+
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const disabledEventId = await insertEvent(2);
+  const disabledBatch = await consumer.dispatchOnce(new AbortController().signal);
+  assert.equal(disabledBatch.delivered, 1);
+  assert.equal(fake.requests, 2, 'per-channel AI opt-in prevents provider calls');
+
+  const disabledDecision = await pool.query<{ status: string; reason_code: string }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [disabledEventId],
+  );
+  assert.equal(disabledDecision.rows[0]?.status, 'suppressed');
+  assert.equal(disabledDecision.rows[0]?.reason_code, 'channel_ai_disabled');
+
+  const staleDelivery = await pool.query<{ outbox_event_id: string }>(
+    `SELECT outbox_event_id FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [CONSUMER_NAME, staleEventId],
+  );
+  assert.equal(staleDelivery.rows.length, 0, 'stale chat remains in the durable outbox history without entering the AI delivery queue');
+});

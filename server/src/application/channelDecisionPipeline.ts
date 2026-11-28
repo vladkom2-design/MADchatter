@@ -13,7 +13,8 @@ export type ChannelDecisionAction =
 export type ChannelDecisionSkipReason =
   | 'provider_disabled' | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
-  | 'self_message' | 'manual_quiet' | 'manual_direct_only';
+  | 'self_message' | 'manual_quiet' | 'manual_direct_only'
+  | 'channel_ai_disabled';
 
 export interface ChannelDecision {
   action: ChannelDecisionAction;
@@ -313,6 +314,7 @@ export class ChannelDecisionGenerationPipeline {
       return policyResult(context, 'manual_quiet', 'Manual quiet mode suppresses optional participation.');
     }
 
+    if (!context.ai.enabled) return nonModelResult(context, 'channel_ai_disabled', 'AI participation is disabled for this channel.');
     if (!this.gateway.isConfigured) return nonModelResult(context, 'provider_disabled', 'Server-side AI provider is disabled.');
     if (signal?.aborted) return nonModelResult(context, 'cancelled', 'The decision request was cancelled before it started.');
 

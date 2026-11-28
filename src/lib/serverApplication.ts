@@ -35,6 +35,7 @@ export interface ServerApplicationState {
   settings: {
     persona: Record<string, unknown>;
     participation: Record<string, unknown>;
+    aiEnabled: boolean;
     updatedAt: string | null;
   };
   automation: { enabled: boolean; state: string; reason: string };
@@ -57,6 +58,7 @@ export interface ServerApplicationSettingsPatch {
     lengthPreference?: string;
     generationMode?: string;
   };
+  ai?: { enabled: boolean };
   participation?: {
     profile?: "standard" | "stream_companion";
     manualMode?: "auto" | "quiet" | "direct_only";
@@ -116,7 +118,7 @@ async function request(
     throw new ServerApplicationRequestError(code, message, response.status);
   }
   if (!isRecord(payload) || typeof payload.available !== "boolean" ||
-      !isRecord(payload.settings) || !isRecord(payload.automation) ||
+      !isRecord(payload.settings) || typeof payload.settings.aiEnabled !== 'boolean' || !isRecord(payload.automation) ||
       !Array.isArray(payload.decisions) || !Array.isArray(payload.sendIntents)) {
     throw new ServerApplicationRequestError("invalid_response", "Сервер вернул некорректное состояние приложения.", response.status);
   }

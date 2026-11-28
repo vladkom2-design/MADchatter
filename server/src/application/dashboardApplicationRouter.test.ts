@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { parseDashboardApplicationPatch } from './dashboardApplicationRouter.js';
 
-test('Dashboard application patch accepts only typed persona and participation fields', () => {
+test('Dashboard application patch accepts typed persona, participation and a boolean channel AI opt-in', () => {
   assert.deepEqual(parseDashboardApplicationPatch({
     persona: {
       identityMode: 'custom',
@@ -17,6 +17,7 @@ test('Dashboard application patch accepts only typed persona and participation f
       awarenessEnabled: false,
       profile: 'stream_companion',
     },
+    ai: { enabled: true },
   }), {
     persona: {
       botIdentityMode: 'custom',
@@ -30,11 +31,13 @@ test('Dashboard application patch accepts only typed persona and participation f
       awarenessEnabled: false,
       profile: 'stream_companion',
     },
+    ai: { enabled: true },
   });
 });
 
-test('Dashboard application patch rejects provider credentials, AI enablement and unknown keys', () => {
-  assert.equal(parseDashboardApplicationPatch({ aiConfig: { enabled: true } }), null);
+test('Dashboard application patch rejects provider credentials and unknown keys', () => {
+  assert.equal(parseDashboardApplicationPatch({ ai: { enabled: 'true' } }), null);
+  assert.equal(parseDashboardApplicationPatch({ ai: { enabled: true, apiKey: 'secret' } }), null);
   assert.equal(parseDashboardApplicationPatch({ provider: 'openai', apiKey: 'secret' }), null);
   assert.equal(parseDashboardApplicationPatch({ persona: { apiKey: 'secret' } }), null);
   assert.equal(parseDashboardApplicationPatch({ participation: { botsGlobalStop: true } }), null);

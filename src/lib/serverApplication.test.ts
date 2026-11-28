@@ -77,3 +77,18 @@ test("server application client rejects empty settings without a network request
   );
   assert.equal(called, false);
 });
+
+
+test("server application client sends only the channel-level AI opt-in flag", async () => {
+  let payload: unknown;
+  await updateServerApplicationSettings({ ai: { enabled: true } }, {
+    fetchImplementation: async (_input, request) => {
+      payload = JSON.parse(String(request?.body));
+      return jsonResponse({
+        ...state,
+        settings: { persona: {}, participation: {}, aiEnabled: true, updatedAt: null },
+      });
+    },
+  });
+  assert.deepEqual(payload, { ai: { enabled: true } });
+});

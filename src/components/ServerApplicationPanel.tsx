@@ -55,6 +55,9 @@ function reasonLabel(value: string | null): string {
     duplicate_content: "Повтор уже отправленного текста",
     duplicate_recent_message: "Слишком похожее недавнее сообщение",
     invalid_candidate: "Ответ не прошёл проверку",
+    channel_ai_disabled: "AI выключен для этого канала",
+    provider_disabled: "Глобальный AI kill switch выключен",
+    evaluation_rate_limit: "Лимит AI-оценок на канал исчерпан",
     candidate_too_long: "Ответ превышает лимит длины",
     bot_authorization_unavailable: "Недоступна авторизация бота",
     chat_not_connected: "Чат не подключён",
@@ -130,6 +133,22 @@ export function ServerApplicationPanel() {
       toast.success("Настройки Dashboard сохранены на сервере");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Не удалось сохранить настройки.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateAiEnabled = async (enabled: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateServerApplicationSettings({ ai: { enabled } });
+      setState(updated);
+      toast.success(enabled ? "AI opt-in канала сохранён" : "AI-обработка канала выключена");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось изменить AI opt-in.";
       setError(message);
       toast.error(message);
     } finally {
@@ -288,16 +307,45 @@ export function ServerApplicationPanel() {
                     <div className="text-[9px] text-gray-600">Последнее серверное сохранение: {dateLabel(state.settings.updatedAt)}</div>
                   </section>
 
-                  <section className="space-y-2 rounded-xl border border-amber-400/15 bg-amber-400/[0.035] p-3">
+                  <section className="space-y-3 rounded-xl border border-amber-400/15 bg-amber-400/[0.035] p-3">
                     <div className="flex items-center gap-2 text-amber-200">
                       <ShieldAlert className="h-4 w-4" />
                       <h3 className="text-xs font-bold">AI-обработка входящего чата</h3>
-                      <span className="ml-auto rounded-full border border-amber-300/20 px-2 py-0.5 text-[9px]">выключена</span>
+                      <span className={cn("ml-auto rounded-full border px-2 py-0.5 text-[9px]",
+                        state.automation.enabled
+                          ? "border-emerald-300/20 text-emerald-200"
+                          : "border-amber-300/20 text-amber-200")}>
+                        {state.automation.enabled ? "готова" : "заблокирована"}
+                      </span>
                     </div>
+                    <button type="button" disabled={saving || !state.available}
+                      onClick={() => void updateAiEnabled(!state.settings.aiEnabled)}
+                      aria-pressed={state.settings.aiEnabled}
+                      className={cn("flex min-h-11 w-full items-center justify-between rounded-lg border px-3 text-left text-[11px] font-bold disabled:opacity-40",
+                        state.settings.aiEnabled
+                          ? "border-cyan-400/30 bg-cyan-400/10 text-cyan-100"
+                          : "border-white/10 text-gray-300 hover:bg-white/5")}>
+                      <span>Разрешить AI для этого канала</span>
+                      <span>{state.settings.aiEnabled ? "ВКЛЮЧЕНО" : "выключено"}</span>
+                    </button>
                     <p className="text-[10px] leading-relaxed text-amber-100/70">
-                      {state.automation.reason === "application_worker_not_connected"
-                        ? "Application outbox consumer ещё не подключён. Сервер сохраняет решения и статусы, но не запускает AI-ответы автоматически."
-                        : "Автоматическая обработка пока не активирована для этой серверной сессии."}
+                      {state.automation.reason === "global_kill_switch"
+                        ? "Глобальный AI_APPLICATION_ENABLED выключен в конфигурации Runtime. Локальный opt-in сохранён, но вызовов модели и ответов не будет."
+                        : state.automation.reason === "channel_ai_disabled"
+                          ? "Сначала явно разреши AI-обработку для этого канала. По умолчанию она выключена."
+                          : state.automation.reason === "global_stop"
+                            ? "Глобальный STOP блокирует AI-ответы. Сними STOP в управлении участием, чтобы продолжить."
+                            : state.automation.reason === "runtime_not_running"
+                              ? "Runtime ещё запускается или находится в состоянии ошибки."
+                              : state.automation.reason === "chat_not_connected"
+                                ? "Ожидается подключение Twitch-чата."
+                              : state.automation.reason === "session_not_active"
+                                ? "Серверная сессия не активна."
+                                : state.automation.reason === "bot_authorization_unavailable"
+                                  ? "Учётная запись бота требует повторной авторизации."
+                                  : state.automation.enabled
+                                    ? "Application consumer активен. Решения проходят policy gate, отправка идёт через durable intent и Helix queue."
+                                    : "Автоматическая обработка пока заблокирована."}
                     </p>
                   </section>
 

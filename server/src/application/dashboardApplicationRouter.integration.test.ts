@@ -147,6 +147,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       sessionRepository,
       sessionCookie: { name: cookieName, secure: true, ttlDays: 1 },
       dashboardOrigin: origin,
+      applicationEnabled: true,
     }));
     server = createServer(app).listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -189,6 +190,8 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(initialState.session.available, true);
     assert.equal(initialState.session.generation, 7);
     assert.equal(initialState.automation.enabled, false);
+    assert.equal(initialState.automation.reason, 'channel_ai_disabled');
+    assert.equal(initialState.settings.aiEnabled, false);
     assert.equal(initialState.decisions[0].reasonCode, 'deliberate_silence');
     assert.equal(initialState.sendIntents[0].status, 'sent');
     const serialized = JSON.stringify(initialState);
@@ -201,7 +204,8 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         persona: { identityMode: 'custom', identityStory: 'Server-side persona', humorLevel: 68 },
-        participation: { manualMode: 'direct_only', globalStop: true, awarenessEnabled: false },
+        participation: { manualMode: 'direct_only', globalStop: false, awarenessEnabled: false },
+        ai: { enabled: true },
       }),
     });
     assert.equal(saved.status, 200);
@@ -210,9 +214,20 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(savedState.settings.persona.botIdentityStory, 'Server-side persona');
     assert.equal(savedState.settings.persona.humorLevel, 68);
     assert.equal(savedState.settings.participation.manualMode, 'direct_only');
-    assert.equal(savedState.settings.participation.globalStop, true);
+    assert.equal(savedState.settings.participation.globalStop, false);
     assert.equal(savedState.settings.participation.awarenessEnabled, false);
-    assert.equal(savedState.automation.enabled, false);
+    assert.equal(savedState.settings.aiEnabled, true);
+    assert.equal(savedState.automation.enabled, true);
+
+    const stopped = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participation: { globalStop: true } }),
+    });
+    assert.equal(stopped.status, 200);
+    const stoppedState = await stopped.json() as Record<string, any>;
+    assert.equal(stoppedState.automation.enabled, false);
+    assert.equal(stoppedState.automation.reason, 'global_stop');
 
     const invalid = await fetch(baseUrl + '/api/application/settings', {
       method: 'PUT',

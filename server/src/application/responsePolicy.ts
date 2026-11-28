@@ -11,7 +11,8 @@ export type ResponsePolicyReason =
   | 'self_message' | 'manual_mode' | 'pipeline_skipped' | 'deliberate_silence'
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
-  | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost';
+  | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost'
+  | 'channel_ai_disabled' | 'provider_disabled' | 'evaluation_rate_limit';
 
 export type ResponsePolicyEvaluation =
   | { status: 'suppressed'; reasonCode: ResponsePolicyReason; action: string; confidence: number }
@@ -28,6 +29,8 @@ export interface ResponsePolicyConfig {
   messagesPerTenMinutes?: number;
   messagesPerHour?: number;
   evaluationLeaseMs?: number;
+  evaluationsPerTenMinutes?: number;
+  evaluationsPerHour?: number;
 }
 
 export interface BeginResponseEvaluationInput {
@@ -42,7 +45,8 @@ export type BeginResponseEvaluationResult =
   | { status: 'claimed'; decisionId: string }
   | { status: 'in_progress' }
   | { status: 'duplicate' }
-  | { status: 'indeterminate' };
+  | { status: 'indeterminate' }
+  | { status: 'suppressed'; reasonCode: ResponsePolicyReason };
 
 export interface CompleteResponseEvaluationInput {
   context: ChannelContext;
@@ -76,12 +80,14 @@ interface SessionPolicyRow {
   id: string;
   generation: number | string;
   desired_state: string;
+  runtime_status: string;
   chat_status: string;
   lease_active: boolean;
   auth_status: string;
   revoked_at: Date | string | null;
   owner_status: string;
   participation_config: unknown;
+  ai_config: unknown;
 }
 
 interface RateRow {
@@ -143,6 +149,8 @@ export function evaluateResponsePolicy(
 
   const addressed = directAddress(context);
   if (context.participation.manualMode !== 'auto' && !addressed) return suppressed('manual_mode', result);
+  if (result.status === 'skipped' && result.skipReason === 'channel_ai_disabled') return suppressed('channel_ai_disabled', result);
+  if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
   if (result.status !== 'completed' || result.source !== 'model') return suppressed('pipeline_skipped', result);
   if (result.decision.action === 'deliberate_silence') return suppressed('deliberate_silence', result);
   if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? 0.65)) {
@@ -194,6 +202,7 @@ function decisionPayload(
     responseIntent: result.decision.responseIntent,
     evidenceMessageIds: result.decision.evidenceMessageIds.slice(0, 5),
     skipReason: result.skipReason,
+    providerCalled: result.source === 'model' && result.provider !== null,
     policyReason: evaluation.reasonCode,
     directlyAddressed: evaluation.status === 'approved' && evaluation.directlyAddressed,
     currentMessageId: context.event.currentMessage.messageId,
@@ -212,6 +221,8 @@ export class ResponseDecisionRepository {
   private readonly companionMinimumIntervalMs: number;
   private readonly messagesPerTenMinutes: number;
   private readonly messagesPerHour: number;
+  private readonly evaluationsPerTenMinutes: number;
+  private readonly evaluationsPerHour: number;
 
   constructor(private readonly pool: Pool, config: ResponsePolicyConfig) {
     this.workerId = safeWorkerId(config.workerId);
@@ -221,6 +232,8 @@ export class ResponseDecisionRepository {
     this.companionMinimumIntervalMs = config.companionMinimumIntervalMs ?? 90_000;
     this.messagesPerTenMinutes = config.messagesPerTenMinutes ?? 8;
     this.messagesPerHour = config.messagesPerHour ?? 30;
+    this.evaluationsPerTenMinutes = config.evaluationsPerTenMinutes ?? 20;
+    this.evaluationsPerHour = config.evaluationsPerHour ?? 60;
 
     if (!Number.isSafeInteger(this.evaluationLeaseMs) || this.evaluationLeaseMs < 30_000 ||
         this.evaluationLeaseMs > 900_000 ||
@@ -229,7 +242,9 @@ export class ResponseDecisionRepository {
         !Number.isSafeInteger(this.companionMinimumIntervalMs) ||
         this.companionMinimumIntervalMs < this.minimumIntervalMs ||
         !Number.isSafeInteger(this.messagesPerTenMinutes) || this.messagesPerTenMinutes < 1 ||
-        !Number.isSafeInteger(this.messagesPerHour) || this.messagesPerHour < this.messagesPerTenMinutes) {
+        !Number.isSafeInteger(this.messagesPerHour) || this.messagesPerHour < this.messagesPerTenMinutes ||
+        !Number.isSafeInteger(this.evaluationsPerTenMinutes) || this.evaluationsPerTenMinutes < 1 ||
+        !Number.isSafeInteger(this.evaluationsPerHour) || this.evaluationsPerHour < this.evaluationsPerTenMinutes) {
       throw new Error('Invalid response policy configuration');
     }
   }
@@ -268,6 +283,80 @@ export class ResponseDecisionRepository {
       );
       const created = inserted.rows[0];
       if (created) {
+        const sessionState = await client.query<SessionPolicyRow>(
+          `SELECT session.id, session.generation, session.desired_state, session.runtime_status, session.chat_status,
+                  (session.lease_until > NOW()) AS lease_active,
+                  account.auth_status, account.revoked_at, owner.status AS owner_status,
+                  COALESCE(settings.participation_config, '{}'::jsonb) AS participation_config,
+                  COALESCE(settings.ai_config, '{}'::jsonb) AS ai_config
+             FROM channel_sessions AS session
+             JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
+             JOIN app_users AS owner ON owner.id = account.owner_id
+             LEFT JOIN channel_settings AS settings ON settings.channel_id = session.channel_id
+            WHERE session.id = $1`,
+          [input.sessionId],
+        );
+        const state = sessionState.rows[0];
+        let earlyReason: ResponsePolicyReason | null = null;
+        if (!state || Number(state.generation) !== input.generation ||
+            state.desired_state !== 'running' || state.runtime_status !== 'running' || !state.lease_active) {
+          earlyReason = 'session_not_active';
+        } else if (state.auth_status !== 'active' || state.revoked_at !== null ||
+                   state.owner_status !== 'active') {
+          earlyReason = 'bot_authorization_unavailable';
+        } else if (state.chat_status !== 'connected') {
+          earlyReason = 'chat_not_connected';
+        } else {
+          const participation = asRecord(state.participation_config);
+          if (participation.globalStop === true || participation.botsGlobalStop === true) {
+            earlyReason = 'global_stop';
+          } else if (asRecord(state.ai_config).enabled !== true) {
+            earlyReason = 'channel_ai_disabled';
+          }
+        }
+        if (earlyReason) {
+          await client.query(
+            `UPDATE channel_decisions
+                SET status = 'suppressed', reason_code = $3,
+                    decision_payload = $4::jsonb,
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND status = 'evaluating' AND lease_owner = $2`,
+            [created.id, workerId, earlyReason, JSON.stringify({
+              providerCalled: false, policyReason: earlyReason,
+            })],
+          );
+          await client.query('COMMIT');
+          return { status: 'suppressed', reasonCode: earlyReason };
+        }
+
+        // Bound provider spend independently from message-send pacing. One active
+        // Runtime lease serializes the channel worker; this row is already durable
+        // so rate-limited source events will not be reconsidered later.
+        const budget = await client.query<{ last_ten_minutes: number | string; last_hour: number | string }>(
+          `SELECT
+             COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+             COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS last_hour
+             FROM channel_decisions
+            WHERE channel_session_id = $1 AND session_generation = $2
+              AND outbox_event_id <> $3
+              AND reason_code IS DISTINCT FROM 'evaluation_rate_limit'
+              AND (decision_payload->>'providerCalled' = 'true' OR status = 'indeterminate')`,
+          [input.sessionId, input.generation, input.eventId],
+        );
+        const recent = budget.rows[0];
+        if (Number(recent?.last_ten_minutes ?? 0) >= this.evaluationsPerTenMinutes ||
+            Number(recent?.last_hour ?? 0) >= this.evaluationsPerHour) {
+          await client.query(
+            `UPDATE channel_decisions
+                SET status = 'suppressed', reason_code = 'evaluation_rate_limit',
+                    decision_payload = '{"policyReason":"evaluation_rate_limit"}'::jsonb,
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND status = 'evaluating' AND lease_owner = $2`,
+            [created.id, workerId],
+          );
+          await client.query('COMMIT');
+          return { status: 'rate_limited' };
+        }
         await client.query('COMMIT');
         return { status: 'claimed', decisionId: created.id };
       }
@@ -327,10 +416,10 @@ export class ResponseDecisionRepository {
       }
 
       const activeSession = await client.query<SessionPolicyRow>(
-        `SELECT session.id, session.generation, session.desired_state, session.chat_status,
+        `SELECT session.id, session.generation, session.desired_state, session.runtime_status, session.chat_status,
                 (session.lease_until > NOW()) AS lease_active,
                 account.auth_status, account.revoked_at, owner.status AS owner_status,
-                settings.participation_config
+                settings.participation_config, settings.ai_config
            FROM channel_sessions AS session
            JOIN channels AS channel ON channel.id = session.channel_id
            JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
@@ -345,19 +434,24 @@ export class ResponseDecisionRepository {
         evaluation.status === 'suppressed' ? evaluation.reasonCode : null;
 
       if (!session || Number(session.generation) !== context.session.generation ||
-          session.desired_state !== 'running' || session.chat_status !== 'connected' ||
+          session.desired_state !== 'running' || session.runtime_status !== 'running' || session.chat_status !== 'connected' ||
           !session.lease_active || session.auth_status !== 'active' ||
           session.revoked_at !== null || session.owner_status !== 'active') {
         reasonCode = 'session_not_active';
       }
 
       const currentParticipation = asRecord(session?.participation_config);
+      if (session && asRecord(session.ai_config).enabled !== true) {
+        reasonCode = 'channel_ai_disabled';
+      }
       if (currentParticipation.globalStop === true || currentParticipation.botsGlobalStop === true) {
         reasonCode = 'global_stop';
       }
       const mode = manualMode(currentParticipation);
       const addressed = evaluation.status === 'approved' && evaluation.directlyAddressed;
-      if ((mode === 'quiet' || mode === 'direct_only') && !addressed) reasonCode = 'manual_mode';
+      if (!reasonCode && (mode === 'quiet' || mode === 'direct_only') && !addressed) {
+        reasonCode = 'manual_mode';
+      }
 
       if (reasonCode) {
         await client.query(

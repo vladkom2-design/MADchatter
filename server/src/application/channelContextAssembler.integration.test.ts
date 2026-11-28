@@ -119,8 +119,8 @@ test('Channel context is assembled from persisted settings and earlier messages 
   sessionId = session.rows[0]!.id;
 
   await pool.query(
-    `INSERT INTO channel_settings (channel_id, language, persona_config, participation_config)
-     VALUES ($1, 'en', $2::jsonb, $3::jsonb)`,
+    `INSERT INTO channel_settings (channel_id, language, persona_config, participation_config, ai_config)
+     VALUES ($1, 'en', $2::jsonb, $3::jsonb, '{"enabled":true}'::jsonb)`,
     [
       channelId,
       JSON.stringify({
@@ -185,6 +185,7 @@ test('Channel context is assembled from persisted settings and earlier messages 
   assert.equal(context.persona.humorLevel, 68);
   assert.equal(context.persona.primaryProfile, 'Analyst');
   assert.equal(context.participation.manualMode, 'quiet');
+  assert.equal(context.ai.enabled, true);
   assert.equal(context.recentChat.length, 2);
   assert.equal(context.recentChat[0]?.text, 'Earlier chat message');
   assert.equal(context.recentChat[1]?.text, 'Message that triggered assembly');

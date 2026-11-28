@@ -31,6 +31,8 @@ import {
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
 import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
+import { AIProviderGateway } from '../application/providerGateway.js';
+import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 
 interface RuntimeTokenServices {
   lifecycle: TwitchTokenLifecycleService;
@@ -46,6 +48,9 @@ interface ActiveRuntimeSession {
   sendQueue: TwitchChatSendQueue;
   responseIntentDispatcher: PostgresResponseIntentDispatcher;
   responseIntentTimer: NodeJS.Timeout;
+  applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
+  applicationAbortController: AbortController;
+  applicationTimer: NodeJS.Timeout;
   heartbeatTimer: NodeJS.Timeout;
 }
 
@@ -116,6 +121,16 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
       windowMs: 30_000,
     },
   );
+}
+
+function createApplicationGateway(): AIProviderGateway {
+  return new AIProviderGateway({
+    provider: env.AI_APPLICATION_ENABLED ? env.AI_PROVIDER : 'disabled',
+    model: env.AI_APPLICATION_ENABLED ? env.AI_MODEL : '',
+    apiKey: env.AI_APPLICATION_ENABLED ? env.AI_API_KEY : undefined,
+    baseUrl: env.AI_APPLICATION_ENABLED ? env.AI_BASE_URL || undefined : undefined,
+    timeoutMs: env.AI_TIMEOUT_MS,
+  });
 }
 
 function createStreamPublisher(): TwitchChatEventStreamPublisher {
@@ -202,6 +217,9 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
       'Остановка Twitch Runtime Chat Session',
     );
     clearInterval(session.responseIntentTimer);
+    clearInterval(session.applicationTimer);
+    session.applicationAbortController.abort();
+    await session.applicationOutboxConsumer.waitForIdle();
     await session.sendQueue.close().catch(() => undefined);
     await session.eventSub.stop().catch(() => undefined);
     await session.consumer.stop().catch(() => undefined);
@@ -277,8 +295,18 @@ async function startRuntimeSession(): Promise<void> {
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
       const sendQueue = createChatSendQueue(tokenServices!);
       const responseIntentDispatcher = new PostgresResponseIntentDispatcher(
-        pool, 'runtime-response-' + workerId, 600_000,
+        pool, 'runtime-response-' + workerId, 600_000, env.AI_APPLICATION_ENABLED,
       );
+      const applicationOutboxConsumer = new ChannelDecisionOutboxConsumer({
+        pool,
+        session: identity,
+        workerId: 'application-' + workerId,
+        gateway: createApplicationGateway(),
+        maxEventAgeMs: 120_000,
+        batchSize: 1,
+        leaseMs: 240_000,
+      });
+      const applicationAbortController = new AbortController();
       const publisher = createStreamPublisher();
 
       const api = new TwitchEventSubApiClient({
@@ -439,6 +467,32 @@ async function startRuntimeSession(): Promise<void> {
       }, SESSION_HEARTBEAT_MS);
       heartbeatTimer.unref();
 
+      const applicationTimer = setInterval(() => {
+        const current = activeSession;
+        if (!current || current.identity.id !== identity.id) return;
+        void current.applicationOutboxConsumer.dispatchOnce(current.applicationAbortController.signal).then((result) => {
+          if (result.claimed > 0) {
+            logger.debug({
+              sessionId: identity.id,
+              generation: identity.generation,
+              claimed: result.claimed,
+              delivered: result.delivered,
+              retried: result.retried,
+              deadLettered: result.deadLettered,
+              leaseLost: result.leaseLost,
+            }, 'Application outbox batch processed');
+          }
+        }).catch((error: unknown) => {
+          logger.warn({
+            sessionId: identity.id,
+            errorCode: error instanceof Error && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : 'application_dispatch_failed',
+          }, 'Не удалось обработать application outbox batch');
+        });
+      }, 1_000);
+      applicationTimer.unref();
+
       const responseIntentTimer = setInterval(() => {
         const current = activeSession;
         if (!current || current.identity.id !== identity.id) return;
@@ -459,6 +513,9 @@ async function startRuntimeSession(): Promise<void> {
         sendQueue,
         responseIntentDispatcher,
         responseIntentTimer,
+        applicationOutboxConsumer,
+        applicationAbortController,
+        applicationTimer,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
@@ -560,6 +617,12 @@ const healthServer = createServer(async (req, res) => {
         {
           name: 'twitchChatSendQueue',
           ...(session ? session.sendQueue.getSnapshot() : { pending: 0, active: false, closed: true }),
+        },
+        {
+          name: 'channelDecisionOutboxConsumer',
+          ...(session ? session.applicationOutboxConsumer.getSnapshot() : {
+            inFlight: false, lastBatch: null, lastErrorCode: null,
+          }),
         },
         {
           name: 'responseIntentDispatcher',

@@ -14,6 +14,8 @@ export interface OutboxDispatcherConfig {
   consumerName: string;
   workerId: string;
   eventTypes: string[];
+  aggregateId?: string;
+  maxEventAgeMs?: number;
   batchSize?: number;
   leaseMs?: number;
   maxAttempts?: number;
@@ -113,7 +115,7 @@ function toEvent(row: ClaimedOutboxRow): OutboxDispatchEvent {
  * retry; this dispatcher deliberately does not claim exactly-once execution.
  */
 export class PostgresOutboxDispatcher {
-  private readonly config: Required<OutboxDispatcherConfig>;
+  private readonly config: Required<Omit<OutboxDispatcherConfig, 'aggregateId' | 'maxEventAgeMs'>> & { aggregateId: string | null; maxEventAgeMs: number | null };
 
   constructor(
     private readonly pool: Pool,
@@ -123,6 +125,8 @@ export class PostgresOutboxDispatcher {
       consumerName: config.consumerName,
       workerId: config.workerId,
       eventTypes: [...new Set(config.eventTypes)],
+      aggregateId: config.aggregateId ?? null,
+      maxEventAgeMs: config.maxEventAgeMs ?? null,
       batchSize: config.batchSize ?? DEFAULT_BATCH_SIZE,
       leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS,
       maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
@@ -134,6 +138,8 @@ export class PostgresOutboxDispatcher {
       !normalized.workerId.trim() || normalized.workerId.length > 160 ||
       normalized.eventTypes.length < 1 ||
       normalized.eventTypes.some((type) => !type.trim() || type.length > 160) ||
+      (normalized.aggregateId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(normalized.aggregateId)) ||
+      (normalized.maxEventAgeMs !== null && (!Number.isSafeInteger(normalized.maxEventAgeMs) || normalized.maxEventAgeMs < 1_000 || normalized.maxEventAgeMs > 24 * 60 * 60 * 1_000)) ||
       !Number.isSafeInteger(normalized.batchSize) || normalized.batchSize < 1 || normalized.batchSize > 100 ||
       !Number.isSafeInteger(normalized.leaseMs) || normalized.leaseMs < 100 || normalized.leaseMs > 300_000 ||
       !Number.isSafeInteger(normalized.maxAttempts) || normalized.maxAttempts < 1 || normalized.maxAttempts > 100 ||
@@ -208,6 +214,8 @@ export class PostgresOutboxDispatcher {
           '      ON delivery.consumer_name = $1',
           '     AND delivery.outbox_event_id = event.id',
           '   WHERE event.event_type = ANY($2::text[])',
+          '     AND ($6::uuid IS NULL OR event.aggregate_id = $6::uuid)',
+          '     AND ($7::bigint IS NULL OR event.created_at >= NOW() - ($7::bigint * INTERVAL \'1 millisecond\'))',
           '     AND (',
           '       delivery.outbox_event_id IS NULL',
           "       OR (delivery.status = 'pending' AND delivery.available_at <= NOW())",
@@ -253,6 +261,8 @@ export class PostgresOutboxDispatcher {
           this.config.batchSize,
           this.config.workerId,
           this.config.leaseMs,
+          this.config.aggregateId,
+          this.config.maxEventAgeMs,
         ],
       );
       await client.query('COMMIT');

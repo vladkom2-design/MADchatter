@@ -40,6 +40,7 @@ export class PostgresResponseIntentDispatcher {
     private readonly pool: Pool,
     private readonly workerId: string,
     private readonly leaseMs = 600_000,
+    private readonly applicationEnabled = true,
   ) {
     if (!workerId.trim() || workerId.length > 160 ||
         !Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 900_000) {
@@ -134,11 +135,14 @@ export class PostgresResponseIntentDispatcher {
                 LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
                WHERE session.id = intent.channel_session_id
                  AND session.generation = intent.session_generation
+                 AND session.runtime_status = 'running'
                  AND session.desired_state = 'running'
                  AND session.chat_status = 'connected'
                  AND session.lease_until > NOW()
                  AND account.auth_status = 'active' AND account.revoked_at IS NULL
                  AND owner.status = 'active'
+                 AND $1::boolean = TRUE
+                 AND COALESCE(settings.ai_config->'enabled', 'false'::jsonb) = 'true'::jsonb
                  AND COALESCE(settings.participation_config->'globalStop', 'false'::jsonb) <> 'true'::jsonb
                  AND COALESCE(settings.participation_config->'botsGlobalStop', 'false'::jsonb) <> 'true'::jsonb
                  AND (
@@ -147,6 +151,7 @@ export class PostgresResponseIntentDispatcher {
                    OR intent.directly_addressed = TRUE
                  )
             )`,
+        [this.applicationEnabled],
       );
 
       const selected = await client.query<ClaimedIntent>(
@@ -162,11 +167,14 @@ export class PostgresResponseIntentDispatcher {
             AND intent.session_generation = $2
             AND session.lease_owner = $3
             AND session.generation = intent.session_generation
+            AND session.runtime_status = 'running'
             AND session.desired_state = 'running'
             AND session.chat_status = 'connected'
             AND session.lease_until > NOW()
             AND account.auth_status = 'active' AND account.revoked_at IS NULL
             AND owner.status = 'active'
+            AND $4::boolean = TRUE
+            AND COALESCE(settings.ai_config->'enabled', 'false'::jsonb) = 'true'::jsonb
             AND COALESCE(settings.participation_config->'globalStop', 'false'::jsonb) <> 'true'::jsonb
             AND COALESCE(settings.participation_config->'botsGlobalStop', 'false'::jsonb) <> 'true'::jsonb
             AND (
@@ -177,7 +185,7 @@ export class PostgresResponseIntentDispatcher {
           ORDER BY intent.created_at ASC, intent.id ASC
           LIMIT 1
           FOR UPDATE OF intent, session SKIP LOCKED`,
-        [session.id, session.generation, session.leaseOwner],
+        [session.id, session.generation, session.leaseOwner, this.applicationEnabled],
       );
       const row = selected.rows[0];
       if (!row) {

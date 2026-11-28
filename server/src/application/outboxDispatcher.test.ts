@@ -45,4 +45,16 @@ test('dispatcher rejects unsafe or incomplete consumer configuration', () => {
     eventTypes: ['twitch.chat.message.received'],
     batchSize: 101,
   }), /Invalid PostgreSQL outbox dispatcher configuration/);
+  assert.throws(() => new PostgresOutboxDispatcher(pool, {
+    consumerName: 'app-pipeline',
+    workerId: 'worker',
+    eventTypes: ['twitch.chat.message.received'],
+    aggregateId: 'not-a-uuid',
+  }), /Invalid PostgreSQL outbox dispatcher configuration/);
+  assert.throws(() => new PostgresOutboxDispatcher(pool, {
+    consumerName: 'app-pipeline',
+    workerId: 'worker',
+    eventTypes: ['twitch.chat.message.received'],
+    maxEventAgeMs: 999,
+  }), /Invalid PostgreSQL outbox dispatcher configuration/);
 });

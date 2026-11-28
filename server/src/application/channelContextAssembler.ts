@@ -72,6 +72,7 @@ export interface ChannelContext {
     viewerCount: null;
   };
   limits: { maxRecentMessages: number; maxMessageCharacters: number; maxTotalChatCharacters: number };
+  ai: { enabled: boolean };
   settings: { configured: boolean; updatedAt: string | null };
 }
 
@@ -89,6 +90,7 @@ interface ChannelSettingsRow {
   language: string | null;
   personaConfig: unknown;
   participationConfig: unknown;
+  aiConfig: unknown;
   settingsUpdatedAt: Date | string | null;
   botUserId: string;
   botLogin: string;
@@ -265,6 +267,7 @@ export class ChannelContextAssembler {
            settings.language AS "language",
            settings.persona_config AS "personaConfig",
            settings.participation_config AS "participationConfig",
+           settings.ai_config AS "aiConfig",
            settings.updated_at AS "settingsUpdatedAt",
            account.twitch_user_id AS "botUserId",
            account.login AS "botLogin",
@@ -344,6 +347,7 @@ export class ChannelContextAssembler {
       },
       persona: normalizePersona(row.personaConfig),
       participation: normalizeParticipation(row.participationConfig),
+      ai: { enabled: asRecord(row.aiConfig)?.enabled === true },
       recentChat,
       streamMetadata: {
         availability: 'not_collected', title: null, category: null,

@@ -12,6 +12,7 @@ import type { AIProviderResult } from './providerGateway.js';
 
 function makeContext(overrides: {
   globalStop?: boolean;
+  aiEnabled?: boolean;
   manualMode?: 'auto' | 'quiet' | 'direct_only';
   authorizationStatus?: 'active' | 'reauth_required' | 'revoked';
   chatStatus?: string;
@@ -80,6 +81,7 @@ function makeContext(overrides: {
       globalStop: overrides.globalStop ?? false,
       streamCompanionLimits: null,
     },
+    ai: { enabled: overrides.aiEnabled ?? true },
     recentChat: [message],
     streamMetadata: {
       availability: 'not_collected',
@@ -341,4 +343,15 @@ test('decision and generation system prompts preserve their separate responsibil
   assert.match(channelDecisionPrompts.decision, /do NOT write the final chat message/i);
   assert.match(channelDecisionPrompts.generation, /approved semantic decision/i);
   assert.match(channelDecisionPrompts.generation, /Never use the em dash character/);
+});
+
+
+test('channel AI opt-in blocks all provider calls independently of the global provider configuration', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()], true);
+  const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+    makeContext({ aiEnabled: false }),
+  );
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.skipReason, 'channel_ai_disabled');
+  assert.equal(requests.length, 0);
 });

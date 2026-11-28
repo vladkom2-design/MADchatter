@@ -26,6 +26,7 @@ interface SessionRow {
   language: string;
   persona_config: unknown;
   participation_config: unknown;
+  ai_config: unknown;
   settings_updated_at: Date | string | null;
 }
 interface DecisionRow {
@@ -49,11 +50,13 @@ export interface DashboardApplicationRouterOptions {
   sessionRepository: BrowserSessionRepository;
   sessionCookie: SessionCookieConfig;
   dashboardOrigin: string;
+  applicationEnabled: boolean;
 }
 
 export interface DashboardApplicationPatch {
   persona: Record<string, unknown>;
   participation: Record<string, unknown>;
+  ai: Record<string, unknown>;
 }
 
 const PERSONA_FIELDS = new Set([
@@ -161,6 +164,17 @@ function parseParticipationPatch(value: unknown): Record<string, unknown> | null
   return result;
 }
 
+function parseAiPatch(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value) || Object.keys(value).some((key) => key !== 'enabled') ||
+      typeof value.enabled !== 'boolean') return null;
+  return { enabled: value.enabled };
+}
+
+function storedAiEnabled(value: unknown): boolean {
+  const stored = isRecord(value) ? value : {};
+  return stored.enabled === true;
+}
+
 function sanitizeStoredPersona(value: unknown): Record<string, unknown> {
   const stored = isRecord(value) ? value : {};
   const candidate: Record<string, unknown> = {};
@@ -187,13 +201,14 @@ function sanitizeStoredParticipation(value: unknown): Record<string, unknown> {
 
 export function parseDashboardApplicationPatch(value: unknown): DashboardApplicationPatch | null {
   if (!isRecord(value) ||
-      Object.keys(value).some((key) => key !== 'persona' && key !== 'participation') ||
-      (!('persona' in value) && !('participation' in value))) return null;
+      Object.keys(value).some((key) => key !== 'persona' && key !== 'participation' && key !== 'ai') ||
+      (!('persona' in value) && !('participation' in value) && !('ai' in value))) return null;
   const persona = value.persona === undefined ? {} : parsePersonaPatch(value.persona);
   const participation = value.participation === undefined ? {} : parseParticipationPatch(value.participation);
-  if (!persona || !participation ||
-      (Object.keys(persona).length === 0 && Object.keys(participation).length === 0)) return null;
-  return { persona, participation };
+  const ai = value.ai === undefined ? {} : parseAiPatch(value.ai);
+  if (!persona || !participation || !ai ||
+      (Object.keys(persona).length === 0 && Object.keys(participation).length === 0 && Object.keys(ai).length === 0)) return null;
+  return { persona, participation, ai };
 }
 
 async function loadLatestSession(pool: Pool, ownerId: string): Promise<SessionRow | null> {
@@ -207,6 +222,7 @@ async function loadLatestSession(pool: Pool, ownerId: string): Promise<SessionRo
             COALESCE(settings.language, 'ru') AS language,
             COALESCE(settings.persona_config, '{}'::jsonb) AS persona_config,
             COALESCE(settings.participation_config, '{}'::jsonb) AS participation_config,
+            COALESCE(settings.ai_config, '{}'::jsonb) AS ai_config,
             settings.updated_at AS settings_updated_at
        FROM channel_sessions AS session
        JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
@@ -223,13 +239,13 @@ async function loadLatestSession(pool: Pool, ownerId: string): Promise<SessionRo
   return result.rows[0] ?? null;
 }
 
-async function loadReadModel(pool: Pool, ownerId: string): Promise<Record<string, unknown>> {
+async function loadReadModel(pool: Pool, ownerId: string, applicationEnabled: boolean): Promise<Record<string, unknown>> {
   const session = await loadLatestSession(pool, ownerId);
   if (!session) {
     return {
       available: false,
       session: null,
-      settings: { persona: {}, participation: { profile: 'standard', manualMode: 'auto', awarenessEnabled: true, globalStop: false }, updatedAt: null },
+      settings: { persona: {}, participation: { profile: 'standard', manualMode: 'auto', awarenessEnabled: true, globalStop: false }, aiEnabled: false, updatedAt: null },
       automation: { enabled: false, state: 'not_connected', reason: 'channel_session_not_found' },
       decisions: [],
       sendIntents: [],
@@ -252,6 +268,20 @@ async function loadReadModel(pool: Pool, ownerId: string): Promise<Record<string
   ]);
   const active = session.desired_state === 'running' &&
     session.lease_until !== null && new Date(session.lease_until).getTime() > Date.now();
+  const aiEnabled = storedAiEnabled(session.ai_config);
+  const participation = isRecord(session.participation_config) ? session.participation_config : {};
+  const globalStop = participation.globalStop === true || participation.botsGlobalStop === true;
+  const automationReady = applicationEnabled && aiEnabled && active && !globalStop &&
+    session.runtime_status === 'running' && session.chat_status === 'connected' &&
+    session.auth_status === 'active' && session.revoked_at === null;
+  const automationReason = !applicationEnabled ? 'global_kill_switch'
+    : !aiEnabled ? 'channel_ai_disabled'
+      : globalStop ? 'global_stop'
+        : !active ? 'session_not_active'
+        : session.runtime_status !== 'running' ? 'runtime_not_running'
+          : session.chat_status !== 'connected' ? 'chat_not_connected'
+          : session.auth_status !== 'active' || session.revoked_at !== null ? 'bot_authorization_unavailable'
+            : 'ready';
   return {
     available: true,
     channel: {
@@ -277,10 +307,14 @@ async function loadReadModel(pool: Pool, ownerId: string): Promise<Record<string
     settings: {
       persona: sanitizeStoredPersona(session.persona_config),
       participation: sanitizeStoredParticipation(session.participation_config),
+      aiEnabled,
       updatedAt: iso(session.settings_updated_at),
     },
-    // The production outbox consumer is deliberately not connected in Stage 6.6.
-    automation: { enabled: false, state: 'disabled', reason: 'application_worker_not_connected' },
+    automation: {
+      enabled: automationReady,
+      state: automationReady ? 'enabled' : 'disabled',
+      reason: automationReason,
+    },
     decisions: decisions.rows.map((row) => ({
       id: row.id,
       status: row.status,
@@ -328,13 +362,14 @@ async function updateSettings(
       return false;
     }
     await client.query(
-      `INSERT INTO channel_settings (channel_id, persona_config, participation_config)
-       VALUES ($1, $2::jsonb, $3::jsonb)
+      `INSERT INTO channel_settings (channel_id, persona_config, participation_config, ai_config)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb)
        ON CONFLICT (channel_id) DO UPDATE
          SET persona_config = channel_settings.persona_config || EXCLUDED.persona_config,
              participation_config = channel_settings.participation_config || EXCLUDED.participation_config,
+             ai_config = channel_settings.ai_config || EXCLUDED.ai_config,
              updated_at = NOW()`,
-      [channelId, JSON.stringify(patch.persona), JSON.stringify(patch.participation)],
+      [channelId, JSON.stringify(patch.persona), JSON.stringify(patch.participation), JSON.stringify(patch.ai)],
     );
     await client.query('COMMIT');
     return true;
@@ -365,7 +400,7 @@ export function createDashboardApplicationRouter(options: DashboardApplicationRo
         sendError(res, 401, 'unauthenticated', 'Требуется авторизация.');
         return;
       }
-      res.status(200).json(await loadReadModel(options.pool, owner.ownerId));
+      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options.applicationEnabled));
     } catch {
       sendError(res, 503, 'application_state_unavailable', 'Не удалось прочитать состояние серверного контура.');
     }

@@ -20,6 +20,9 @@ const ownerId = randomUUID();
 const accountId = randomUUID();
 const channelId = randomUUID();
 const sessionId = randomUUID();
+let budgetChannelId: string | null = null;
+let budgetSessionId: string | null = null;
+const budgetBroadcasterId = 'budget-broadcaster-' + suffix;
 const eventIds: string[] = [];
 const sessionGeneration = 11;
 const workerId = 'application-' + suffix;
@@ -62,6 +65,7 @@ function contextFor(eventId: string, index: number, patch: {
       activeProfiles: [], primaryProfile: 'Regular', emoteDensity: 'moderate',
       toxicityFilter: 'standard', lengthPreference: 'short', generationMode: 'chat',
     },
+    ai: { enabled: true },
     participation: {
       profile: patch.profile ?? 'standard', manualMode: patch.manualMode ?? 'auto',
       awarenessEnabled: true, globalStop: patch.globalStop ?? false,
@@ -129,6 +133,9 @@ async function beginAndComplete(
 
 after(async () => {
   await pool.query('DELETE FROM channel_sessions WHERE id = $1', [sessionId]).catch(() => undefined);
+  if (budgetSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = $1', [budgetSessionId]).catch(() => undefined);
+  if (budgetChannelId) await pool.query('DELETE FROM channel_settings WHERE channel_id = $1', [budgetChannelId]).catch(() => undefined);
+  if (budgetChannelId) await pool.query('DELETE FROM channels WHERE id = $1', [budgetChannelId]).catch(() => undefined);
   if (eventIds.length) {
     await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [eventIds]).catch(() => undefined);
   }
@@ -158,8 +165,8 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     [channelId, 'broadcaster-' + suffix, 'channel' + suffix.slice(0, 8)],
   );
   await pool.query(
-    `INSERT INTO channel_settings (channel_id, language, persona_config, participation_config)
-     VALUES ($1, 'en', '{}'::jsonb, $2::jsonb)`,
+    `INSERT INTO channel_settings (channel_id, language, persona_config, participation_config, ai_config)
+     VALUES ($1, 'en', '{}'::jsonb, $2::jsonb, '{"enabled":true}'::jsonb)`,
     [channelId, JSON.stringify({ globalStop: false, manualMode: 'auto' })],
   );
   await pool.query(
@@ -325,4 +332,227 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
   assert.equal(interruptedRow.rows[0]?.status, 'indeterminate');
   assert.equal(interruptedRow.rows[0]?.reason_code, 'evaluation_interrupted');
+
+  const preDisabledEventId = await insertEvent(9);
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const preDisabledClaim = await repository.beginEvaluation({
+    eventId: preDisabledEventId,
+    sessionId,
+    generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.deepEqual(preDisabledClaim, { status: 'suppressed', reasonCode: 'channel_ai_disabled' });
+  const preDisabledRow = await pool.query<{ status: string; reason_code: string }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [preDisabledEventId],
+  );
+  assert.equal(preDisabledRow.rows[0]?.status, 'suppressed');
+  assert.equal(preDisabledRow.rows[0]?.reason_code, 'channel_ai_disabled');
+
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const inFlightOptOutEventId = await insertEvent(10);
+  const inFlightContext = contextFor(inFlightOptOutEventId, 10);
+  const inFlightClaim = await repository.beginEvaluation({
+    eventId: inFlightOptOutEventId,
+    sessionId,
+    generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.equal(inFlightClaim.status, 'claimed');
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const inFlightSuppressed = await repository.completeEvaluation({
+    context: inFlightContext,
+    result: pipelineResult(inFlightContext, 'This must not become a send intent.'),
+  });
+  assert.equal(inFlightSuppressed.status, 'suppressed');
+  if (inFlightSuppressed.status === 'suppressed') {
+    assert.equal(inFlightSuppressed.reasonCode, 'channel_ai_disabled');
+  }
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
+  const aiOptOut = await beginAndComplete(repository, 11, 'Channel opt-out cancels existing pending intent.');
+  assert.ok(aiOptOut.intentId);
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  await dispatcher.dispatchOne(runtimeIdentity, queue);
+  const optedOutRow = await pool.query<{ status: string }>(
+    'SELECT status FROM response_send_intents WHERE id = $1',
+    [aiOptOut.intentId],
+  );
+  assert.equal(optedOutRow.rows[0]?.status, 'cancelled');
+  assert.equal(sends, 2, 'per-channel AI opt-out cancels queued intents before Twitch dispatch');
+
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
+  const globalOptOut = await beginAndComplete(repository, 12, 'Global kill switch cancels existing pending intent.');
+  assert.ok(globalOptOut.intentId);
+  const globalDisabledDispatcher = new PostgresResponseIntentDispatcher(pool, runtimeWorkerId, 60_000, false);
+  await globalDisabledDispatcher.dispatchOne(runtimeIdentity, queue);
+  const globallyCancelled = await pool.query<{ status: string }>(
+    'SELECT status FROM response_send_intents WHERE id = $1',
+    [globalOptOut.intentId],
+  );
+  assert.equal(globallyCancelled.rows[0]?.status, 'cancelled');
+  assert.equal(sends, 2, 'global AI kill switch cancels queued intents before Twitch dispatch');
+
+  const preDisabledEventId = await insertEvent(9);
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const preDisabledClaim = await repository.beginEvaluation({
+    eventId: preDisabledEventId,
+    sessionId,
+    generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.deepEqual(preDisabledClaim, { status: 'suppressed', reasonCode: 'channel_ai_disabled' });
+  const preDisabledRow = await pool.query<{ status: string; reason_code: string }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [preDisabledEventId],
+  );
+  assert.equal(preDisabledRow.rows[0]?.status, 'suppressed');
+  assert.equal(preDisabledRow.rows[0]?.reason_code, 'channel_ai_disabled');
+
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const inFlightOptOutEventId = await insertEvent(10);
+  const inFlightContext = contextFor(inFlightOptOutEventId, 10);
+  const inFlightClaim = await repository.beginEvaluation({
+    eventId: inFlightOptOutEventId,
+    sessionId,
+    generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.equal(inFlightClaim.status, 'claimed');
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const inFlightSuppressed = await repository.completeEvaluation({
+    context: inFlightContext,
+    result: pipelineResult(inFlightContext, 'This must not become a send intent.'),
+  });
+  assert.equal(inFlightSuppressed.status, 'suppressed');
+  if (inFlightSuppressed.status === 'suppressed') {
+    assert.equal(inFlightSuppressed.reasonCode, 'channel_ai_disabled');
+  }
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+
+  const budgetChannel = await pool.query<{ id: string }>(
+    `INSERT INTO channels (broadcaster_id, login, display_name)
+     VALUES ($1, $2, 'Budget Integration Channel') RETURNING id`,
+    [budgetBroadcasterId, 'budget_' + suffix.slice(0, 10)],
+  );
+  budgetChannelId = budgetChannel.rows[0]!.id;
+  await pool.query(
+    `INSERT INTO channel_settings (channel_id, language, persona_config, participation_config, ai_config)
+     VALUES ($1, 'en', '{}'::jsonb, '{"globalStop":false,"manualMode":"auto"}'::jsonb,
+             '{"enabled":true}'::jsonb)`,
+    [budgetChannelId],
+  );
+  budgetSessionId = randomUUID();
+  await pool.query(
+    `INSERT INTO channel_sessions (
+       id, channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
+       generation, lease_owner, lease_until, started_at
+     ) VALUES ($1, $2, $3, 'running', 'running', 'connected',
+               1, $4, NOW() + INTERVAL '30 seconds', NOW())`,
+    [budgetSessionId, budgetChannelId, accountId, 'budget-runtime-' + suffix],
+  );
+
+  const budgetRepository = new ResponseDecisionRepository(pool, {
+    workerId: 'budget-application-' + suffix,
+    minimumIntervalMs: 1_000,
+    companionMinimumIntervalMs: 90_000,
+    messagesPerTenMinutes: 8,
+    messagesPerHour: 30,
+    evaluationsPerTenMinutes: 2,
+    evaluationsPerHour: 3,
+  });
+  for (let index = 1; index <= 2; index += 1) {
+    const eventId = randomUUID();
+    eventIds.push(eventId);
+    const messageId = 'budget-message-' + index + '-' + suffix;
+    const baseContext = contextFor(eventId, 20 + index);
+    const budgetContext: ChannelContext = {
+      ...baseContext,
+      event: {
+        ...baseContext.event,
+        currentMessage: { ...baseContext.event.currentMessage, messageId },
+      },
+      channel: {
+        ...baseContext.channel,
+        id: budgetChannelId,
+        broadcasterId: budgetBroadcasterId,
+      },
+      session: { ...baseContext.session, id: budgetSessionId, generation: 1 },
+    };
+    await pool.query(
+      `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+       VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb)`,
+      [eventId, budgetSessionId, JSON.stringify({
+        sessionId: budgetSessionId,
+        generation: 1,
+        message: { messageId, broadcasterUserId: budgetBroadcasterId },
+      })],
+    );
+    const claim = await budgetRepository.beginEvaluation({
+      eventId, sessionId: budgetSessionId, generation: 1,
+      broadcasterUserId: budgetBroadcasterId,
+    });
+    assert.equal(claim.status, 'claimed');
+    if (claim.status !== 'claimed') throw new Error('budget fixture could not claim evaluation');
+    const completed = await budgetRepository.completeEvaluation({
+      context: budgetContext,
+      result: pipelineResult(budgetContext, 'A budgeted answer ' + index + '.'),
+    });
+    assert.ok(completed.status === 'intent_created' || completed.status === 'suppressed');
+  }
+
+  const budgetEventId = randomUUID();
+  eventIds.push(budgetEventId);
+  const budgetClaim = await budgetRepository.beginEvaluation({
+    eventId: budgetEventId, sessionId: budgetSessionId, generation: 1,
+    broadcasterUserId: budgetBroadcasterId,
+  });
+  assert.deepEqual(budgetClaim, { status: 'rate_limited' });
+  const budgetDecision = await pool.query<{ status: string; reason_code: string }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [budgetEventId],
+  );
+  assert.equal(budgetDecision.rows[0]?.status, 'suppressed');
+  assert.equal(budgetDecision.rows[0]?.reason_code, 'evaluation_rate_limit');
+
 });

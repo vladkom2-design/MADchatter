@@ -28,6 +28,7 @@ const envSchema = z.object({
   SESSION_COOKIE_SECURE: booleanFromEnv,
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
+  AI_APPLICATION_ENABLED: booleanFromEnv,
   AI_PROVIDER: z.enum(['disabled', 'openai', 'openai-compatible', 'gemini', 'anthropic', 'ollama']).default('disabled'),
   AI_MODEL: z.string().trim().max(200).default(''),
   AI_API_KEY: z.string().max(4096).default(''),
@@ -73,6 +74,9 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
     !parsed.TWITCH_BROADCASTER_USER_ID
   )) {
     throw new Error('Для Twitch EventSub нужны Twitch OAuth credentials, TOKEN_ENCRYPTION_KEY, TWITCH_BOT_USER_ID и TWITCH_BROADCASTER_USER_ID.');
+  }
+  if (parsed.SERVICE_NAME === 'madchatter-runtime' && parsed.AI_APPLICATION_ENABLED && parsed.AI_PROVIDER === 'disabled') {
+    throw new Error('Для AI_APPLICATION_ENABLED=true в Runtime требуется AI_PROVIDER.');
   }
   if (parsed.AI_PROVIDER !== 'disabled' && !parsed.AI_MODEL) {
     throw new Error('Для включённого AI_PROVIDER требуется AI_MODEL.');

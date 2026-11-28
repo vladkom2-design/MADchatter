@@ -139,6 +139,7 @@ test('production API and Runtime require a dedicated internal control token', ()
 
 test('AI provider defaults to disabled and does not require credentials', () => {
   const config = parseEnv(base);
+  assert.equal(config.AI_APPLICATION_ENABLED, false);
   assert.equal(config.AI_PROVIDER, 'disabled');
   assert.equal(config.AI_MODEL, '');
   assert.equal(config.AI_API_KEY, '');
@@ -238,4 +239,28 @@ test('AI_BASE_URL allows plain HTTP only for loopback hosts', () => {
     AI_MODEL: 'remote-model',
     AI_BASE_URL: 'http://provider.example.test/v1',
   }), /AI_BASE_URL/);
+});
+
+
+test('Runtime application worker needs an explicit global enable flag and a configured provider', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    SERVICE_NAME: 'madchatter-runtime',
+    AI_APPLICATION_ENABLED: 'true',
+  }), /AI_PROVIDER/);
+
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    SERVICE_NAME: 'madchatter-runtime',
+    AI_APPLICATION_ENABLED: 'false',
+  }));
+
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    SERVICE_NAME: 'madchatter-runtime',
+    AI_APPLICATION_ENABLED: 'true',
+    AI_PROVIDER: 'openai',
+    AI_MODEL: 'gpt-test',
+    AI_API_KEY: 'runtime-only-test-key',
+  }));
 });

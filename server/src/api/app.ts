@@ -106,6 +106,7 @@ export function createApiApp() {
       ttlDays: env.SESSION_TTL_DAYS,
     },
     dashboardOrigin,
+    applicationEnabled: env.AI_APPLICATION_ENABLED,
   }));
   app.get('/api/foundation', (_req, res) => res.status(200).json({
     name: 'MADchatter Server', phase: 'foundation', status: 'scaffold',

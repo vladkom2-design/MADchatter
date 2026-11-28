@@ -1,0 +1,150 @@
+import type { Pool } from 'pg';
+
+import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
+import { ChannelDecisionGenerationPipeline } from './channelDecisionPipeline.js';
+import { ChannelContextAssembler } from './channelContextAssembler.js';
+import { PostgresOutboxDispatcher, type OutboxDispatchBatchResult, type OutboxDispatchEvent } from './outboxDispatcher.js';
+import { ResponseDecisionRepository, ResponsePolicyApplicationService } from './responsePolicy.js';
+
+const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
+const CONSUMER_NAME = 'madchatter:channel-decision:v1';
+const DEFAULT_MAX_EVENT_AGE_MS = 120_000;
+
+export interface ChannelDecisionOutboxConsumerOptions {
+  pool: Pool;
+  session: RuntimeSessionIdentity;
+  workerId: string;
+  gateway: ChannelDecisionModelGateway;
+  maxEventAgeMs?: number;
+  batchSize?: number;
+  leaseMs?: number;
+}
+
+export interface ChannelDecisionOutboxConsumerSnapshot {
+  inFlight: boolean;
+  lastBatch: OutboxDispatchBatchResult | null;
+  lastErrorCode: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeWorkerId(value: string): string {
+  const workerId = value.trim();
+  if (!workerId || workerId.length > 120) throw new Error('Invalid channel decision worker ID');
+  return workerId;
+}
+
+function generationMatches(event: OutboxDispatchEvent, session: RuntimeSessionIdentity): boolean {
+  if (event.aggregateType !== 'channel_session' || event.aggregateId !== session.id ||
+      event.eventType !== CHAT_EVENT_TYPE || !isRecord(event.payload)) return false;
+  return event.payload.sessionId === session.id &&
+    Number(event.payload.generation) === session.generation;
+}
+
+/**
+ * Consumer-specific bridge: PostgreSQL outbox -> bounded context -> durable
+ * response evaluation -> one-shot send intent. Source-event idempotency is
+ * enforced by ResponseDecisionRepository before any provider request.
+ */
+export class ChannelDecisionOutboxConsumer {
+  private readonly dispatcher: PostgresOutboxDispatcher;
+  private readonly assembler: ChannelContextAssembler;
+  private readonly application: ResponsePolicyApplicationService;
+  private readonly maxEventAgeMs: number;
+  private inFlight: Promise<OutboxDispatchBatchResult> | null = null;
+  private lastBatch: OutboxDispatchBatchResult | null = null;
+  private lastErrorCode: string | null = null;
+
+  constructor(private readonly options: ChannelDecisionOutboxConsumerOptions) {
+    const workerId = safeWorkerId(options.workerId);
+    this.maxEventAgeMs = options.maxEventAgeMs ?? DEFAULT_MAX_EVENT_AGE_MS;
+    if (!Number.isSafeInteger(this.maxEventAgeMs) || this.maxEventAgeMs < 1_000 ||
+        this.maxEventAgeMs > 60 * 60 * 1_000) {
+      throw new Error('Invalid channel decision outbox consumer event age');
+    }
+
+    this.dispatcher = new PostgresOutboxDispatcher(options.pool, {
+      consumerName: CONSUMER_NAME,
+      workerId,
+      aggregateId: options.session.id,
+      maxEventAgeMs: this.maxEventAgeMs,
+      eventTypes: [CHAT_EVENT_TYPE],
+      batchSize: options.batchSize ?? 1,
+      leaseMs: options.leaseMs ?? 240_000,
+      maxAttempts: 5,
+      retryBaseMs: 1_000,
+      retryMaxMs: 30_000,
+    });
+    this.assembler = new ChannelContextAssembler(options.pool);
+    const decisions = new ResponseDecisionRepository(options.pool, {
+      workerId,
+      evaluationLeaseMs: 300_000,
+      evaluationsPerTenMinutes: 20,
+      evaluationsPerHour: 60,
+    });
+    const pipeline = new ChannelDecisionGenerationPipeline(options.gateway, {
+      decisionMaxOutputTokens: 512,
+      generationMaxOutputTokens: 768,
+    });
+    this.application = new ResponsePolicyApplicationService(decisions, pipeline, workerId);
+  }
+
+  dispatchOnce(signal: AbortSignal): Promise<OutboxDispatchBatchResult> {
+    if (this.inFlight) return this.inFlight;
+    const task = this.dispatcher.dispatchBatch(
+      (event, context) => this.handleEvent(event, context.signal),
+      signal,
+    ).then((result) => {
+      this.lastBatch = result;
+      this.lastErrorCode = null;
+      return result;
+    }).catch((error: unknown) => {
+      this.lastErrorCode = error instanceof Error && 'code' in error &&
+        typeof (error as { code: unknown }).code === 'string'
+        ? String((error as { code: string }).code).replace(/[^a-z0-9_]/gi, '').slice(0, 80) || 'dispatch_failed'
+        : 'dispatch_failed';
+      throw error;
+    }).finally(() => {
+      if (this.inFlight === task) this.inFlight = null;
+    });
+    this.inFlight = task;
+    return task;
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.inFlight?.catch(() => undefined);
+  }
+
+  getSnapshot(): ChannelDecisionOutboxConsumerSnapshot {
+    return {
+      inFlight: this.inFlight !== null,
+      lastBatch: this.lastBatch,
+      lastErrorCode: this.lastErrorCode,
+    };
+  }
+
+  private async handleEvent(event: OutboxDispatchEvent, signal: AbortSignal): Promise<void> {
+    // Events outside this Runtime generation are acknowledged without a model
+    // call; the aggregate filter already excludes other channels/sessions.
+    if (!generationMatches(event, this.options.session)) return;
+    if (signal.aborted) {
+      const error = new Error('Application consumer was stopped before evaluation.');
+      error.name = 'AbortError';
+      throw error;
+    }
+
+    const createdAt = new Date(event.createdAt).getTime();
+    if (!Number.isFinite(createdAt) || Date.now() - createdAt > this.maxEventAgeMs) return;
+
+    const context = await this.assembler.assemble(event);
+    if (context.session.id !== this.options.session.id ||
+        context.session.generation !== this.options.session.generation ||
+        context.channel.broadcasterId !== this.options.session.broadcasterUserId) {
+      return;
+    }
+    await this.application.process(context, signal);
+  }
+}
