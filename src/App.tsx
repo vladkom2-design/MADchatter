@@ -5,7 +5,6 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { useAppStore } from './store';
 import { cn } from './lib/utils';
 import { toast } from 'sonner';
-import tmi from 'tmi.js';
 import { useAutoForge } from './hooks/useAutoForge';
 import { useMultiBotOrchestrator } from './hooks/useMultiBotOrchestrator';
 import { useAutoMemory } from './hooks/useAutoMemory';
@@ -29,7 +28,8 @@ import { StudioGateOverlay } from './components/StudioGateOverlay';
 import { useIsMobile, useIsMobileOrTouch } from './hooks/useMediaQuery';
 import { useStudioAvailable, useStudioAvailabilitySync } from './hooks/useMediaQuery';
 import { getKeys } from './lib/keys';
-import { tmiSendManager, getTwitchSession } from './lib/twitch';
+import { getServerTwitchIdentity, refreshServerTwitchAuth } from './lib/serverTwitchAuth';
+import { connectServerChat } from './lib/serverChat';
 import { recordTwitchMessageId, clearTwitchMessageIdCache } from './lib/twitchReplyCache';
 import { recordIncomingMessage, markAsBotMessage } from './lib/conversationThread';
 import { roomModel } from './lib/roomModel';
@@ -46,7 +46,7 @@ import { playMessageSound, setAudioOutputSink, setSoundUrl, setSoundVolume } fro
 import { playSfx, initSfxAudioContext } from './lib/sfx';
 import { primeMentionAlertAudio } from './lib/attentionAudio';
 import { handleIncomingDirectMentions, resetDirectMentionHandling } from './lib/mentionHandling';
-import { createChatMessage, parseTwitchEmoteTag } from './lib/chatUtils';
+import { createChatMessage } from './lib/chatUtils';
 import { getR34lRecognitionSet } from './lib/r34lAdaptation';
 import type { ChatMessage } from './types';
 import { classifySentiment } from './lib/sentiment';
@@ -57,15 +57,13 @@ import { triggerSelfSabBotAge } from './lib/selfSabotage';
 import { isSelfSabotageShortcut } from './lib/selfSabotageTriggers';
 
 // Lazy-load heavy panels/overlays — only loaded when opened, reducing initial bundle on mobile.
-// The read connections are anonymous (Twitch justinfan) or broadcast the
-// sender's own messages back to everyone (Kick/Joystick), so every message we
-// send echoes back through the read path as an ordinary chat line. The send
-// pipeline already appends a styled selfSent chat entry — matching echoes by
-// bot identity here keeps each send from rendering twice.
+// Twitch self messages are identified by the server's sanitized EventSub
+// projection. Kick and Joystick echo sent messages through their browser
+// read connections, so those are still filtered by the local bot identities.
 function ownBotUsernames(platform: "twitch" | "kick" | "joystick"): Set<string> {
   const names = new Set<string>();
   const sessionUser =
-    platform === "twitch" ? getTwitchSession()?.username
+    platform === "twitch" ? getServerTwitchIdentity()?.username
     : platform === "kick" ? getKickSession()?.username
     : getJoystickBotUsername() || undefined;
   if (sessionUser) names.add(sessionUser.toLowerCase());
@@ -136,7 +134,7 @@ export default function App() {
     sessionRevision,
   } = useAppStore();
 
-  const tmiClientRef = useRef<tmi.Client | null>(null);
+  const authTick = useAppStore((s) => s.authTick);
   const kickClientRef = useRef<KickChatClient | null>(null);
   const joystickClientRef = useRef<JoystickChatClient | null>(null);
 
@@ -323,7 +321,7 @@ export default function App() {
     // Own-bot messages never reach here (filtered at the platform handlers),
     // so this is human/foreign chat only.
     {
-      const botUsername = platform === 'kick' ? window.__kickSession?.username : platform === 'joystick' ? window.__joystickSession?.username : window.__twitchSession?.username;
+      const botUsername = platform === 'kick' ? window.__kickSession?.username : platform === 'joystick' ? window.__joystickSession?.username : getServerTwitchIdentity()?.username;
       const isMention = [...ownBotUsernames(state.platform)].some((name) => text.toLowerCase().includes(name));
       roomModel.noteChat({ username, text, sentimentLabel: label, isMention });
       // Perception Liveness: valid inbound chat output — own-bot messages are
@@ -373,7 +371,7 @@ export default function App() {
     // Record chat activity for heatmap
     state.recordChatActivity();
     // Update chatter leaderboard stats
-    const botUsername = platform === 'kick' ? window.__kickSession?.username : platform === 'joystick' ? window.__joystickSession?.username : window.__twitchSession?.username;
+    const botUsername = platform === 'kick' ? window.__kickSession?.username : platform === 'joystick' ? window.__joystickSession?.username : getServerTwitchIdentity()?.username;
     const isMention = botUsername ? text.toLowerCase().includes(botUsername.toLowerCase()) : false;
     state.updateChatterStats(username, label, isMention, badges);
 
@@ -410,7 +408,7 @@ export default function App() {
     }
   };
 
-  // 2. Real-time Chat background sync (Twitch via tmi.js OR Kick via Pusher WebSocket)
+  // 2. Real-time chat ingestion (Twitch via server SSE; Kick/Joystick via their platform connections)
   useEffect(() => {
     const channel = streamMetadata?.channelName;
     if (!channel) return;
@@ -526,127 +524,121 @@ export default function App() {
       };
     }
 
-    // Twitch (default)
-    const client = new tmi.Client({
-      connection: {
-        secure: true,
-        reconnect: true
-      },
-      channels: [channel],
-    });
+    // Twitch chat is owned by Runtime. Dashboard receives sanitized outbox
+    // events over credentialed SSE and never opens an IRC/TMI connection.
+    const twitchIdentity = getServerTwitchIdentity();
+    if (!twitchIdentity) {
+      setTmiReadState('disconnected');
+      setTmiSendState('disconnected');
+      return;
+    }
 
-    client.on('message', (channel, tags, message, self) => {
-      // The read client is anonymous (no identity) so `self` is never true —
-      // detect our own sends by bot username instead. The send pipeline
-      // already appends a styled selfSent entry to the chat log, so without
-      // this every send would render twice (once gold, once as a plain echo).
-      const isOwn = self || ownBotUsernames('twitch').has((tags.username || '').toLowerCase());
-      // Capture the bot's own message ID for conversation threading before
-      // the early return — we need the ID to track threads rooted at the bot.
-      if (isOwn && tags.id) {
-        const selfUsername = tags['display-name'] || tags.username || 'bot';
-        markAsBotMessage(tags.id);
-        recordIncomingMessage(tags.id, selfUsername, message, null);
-        return;
-      }
-      if (isOwn) return;
-      const username = tags['display-name'] || tags.username || 'user';
-      // Capture the Twitch message ID so we can send reply-tagged messages
-      // later. This makes @username mentions render as clickable/special text
-      // in Twitch's web chat (via the @reply-parent-msg-id IRC tag).
-      if (tags.id && username) {
-        recordTwitchMessageId(username, tags.id);
-      }
-      // Conversation threading: capture the reply-parent-msg-id tag (if any)
-      // so we can track reply chains and inject active thread context into
-      // the AutoForge decision prompt.
-      const replyParentId = (tags as any)['reply-parent-msg-id'] || null;
-      recordIncomingMessage(tags.id || '', username, message, replyParentId);
-      // Parse Twitch native emotes from IRC tags for inline rendering
-      const twitchEmotes = parseTwitchEmoteTag((tags as any).emotes);
-      const incoming = createChatMessage(username, message, 'twitch', twitchEmotes);
-      if (tags.id) incoming.id = tags.id;
-      queueChatMessage(incoming);
-      incrementMessagesReceived();
-      // R34L learning metadata: native emote names recovered from IRC tags
-      // (positions are UTF-16 code units, matching JS string slicing), plus
-      // reply-tag presence. Revision is captured synchronously at arrival so
-      // a late-processed message from a previous visit is dropped downstream.
-      const r34lNativeEmotes = twitchEmotes
-        ? [...new Set(Object.values(twitchEmotes).flatMap((ranges) => ranges.map(([s, e]) => message.slice(s, e + 1))))]
-        : undefined;
-      processIncomingMessage(username, message, 'twitch', [], {
-        isReply: !!replyParentId,
-        replyTargetUsername: (tags as any)['reply-parent-user-login'] || (tags as any)['reply-parent-display-name'] || null,
-        messageId: incoming.id,
-        receivedAt: incoming.timestamp,
-        nativeEmotes: r34lNativeEmotes,
-        channel,
-        revision: useAppStore.getState().sessionRevision,
-      });
-    });
-
-    client.on('ban', (_channel, username, _reason) => {
-      markUserBanned(username);
-    });
-    client.on('timeout', (_channel, username, _reason, _duration) => {
-      markUserBanned(username);
-    });
-
-    // C2: Stream event awareness — follows, subs, raids, cheers, hosts
-    client.on('subscription', (_channel, username, methods, _message, _userstate) => {
-      const plan = methods?.plan ? String(methods.plan) : "1000";
-      useAppStore.getState().addStreamEvent(`🔔 ${username} subscribed (${methods.prime ? "Prime" : "Tier " + (Number(plan) / 1000)})`, { kind: "sub", actor: username });
-    });
-    client.on('resub', (_channel, username, _months, _message, _userstate, methods) => {
-      const plan = methods?.plan ? String(methods.plan) : "1000";
-      useAppStore.getState().addStreamEvent(`🔔 ${username} resubscribed (${methods?.prime ? "Prime" : "Tier " + (Number(plan) / 1000)})`, { kind: "resub", actor: username, magnitude: Number(_months) || undefined });
-    });
-    client.on('subgift', (_channel, username, _streakMonths, recipient, methods, _userstate) => {
-      const plan = methods?.plan ? String(methods.plan) : "1000";
-      useAppStore.getState().addStreamEvent(`🎁 ${username} gifted a sub to ${recipient} (${methods?.prime ? "Prime" : "Tier " + (Number(plan) / 1000)})`, { kind: "subgift", actor: username });
-    });
-    client.on('raided', (_channel, username, viewers) => {
-      useAppStore.getState().addStreamEvent(`⚔️ ${username} raided with ${viewers} viewers`, { kind: "raid", actor: username, magnitude: viewers });
-    });
-    client.on('cheer', (_channel, _userstate, message) => {
-      const bits = _userstate.bits || 0;
-      const username = _userstate['display-name'] || _userstate.username || 'Someone';
-      useAppStore.getState().addStreamEvent(`💎 ${username} cheered ${bits} bits: "${message}"`, { kind: "cheer", actor: username, magnitude: Number(bits) || 0 });
-    });
-    client.on('hosted', (_channel, username, viewers) => {
-      useAppStore.getState().addStreamEvent(`📺 ${username} hosted with ${viewers || 0} viewers`, { kind: "host", actor: username, magnitude: viewers });
-    });
-
-    client.on('connected', () => { setTmiReadState('connected'); playSfx('connect'); });
-    client.on('disconnected', () => { setTmiReadState('disconnected'); playSfx('disconnect'); });
-    client.on('connecting', () => setTmiReadState('connecting'));
-
+    const revision = useAppStore.getState().sessionRevision;
+    let lastReadState: 'connected' | 'connecting' | 'disconnected' | 'error' = 'connecting';
     setTmiReadState('connecting');
-    // Defer connection to avoid StrictMode double-mount race condition
-    const connectTimer = setTimeout(() => {
-      if (cancelled) return;
-      console.log("App.tsx: Connecting tmi.js to channel:", channel);
-      tmiClientRef.current = client;
-      client.connect().catch((err) => {
-        if (!cancelled) {
-          console.error("tmi.js connection failed:", err);
-          setTmiReadState('error');
+    setTmiSendState('connecting');
+
+    const connection = connectServerChat({
+      onMessage: (event) => {
+        if (cancelled || useAppStore.getState().sessionRevision !== revision) return;
+        const message = event.message;
+        const username = message.chatterUserName || message.chatterUserLogin;
+        const messageId = message.messageId || event.chatMessageId;
+        const replyParentId = message.reply?.parentMessageId ?? null;
+
+        if (messageId) {
+          recordTwitchMessageId(message.chatterUserLogin || username, messageId);
+          recordIncomingMessage(messageId, username, message.text, replyParentId);
         }
-      });
-    }, 100);
+
+        const ownMessage = message.isMe ||
+          ownBotUsernames('twitch').has(message.chatterUserLogin.toLowerCase());
+        if (ownMessage) {
+          if (messageId) markAsBotMessage(messageId);
+          if (messageSoundEnabled) playMessageSound();
+          return;
+        }
+
+        const emotes: Record<string, number[][]> = {};
+        let offset = 0;
+        for (const fragment of message.fragments) {
+          if (fragment.emoteId && fragment.text) {
+            const ranges = emotes[fragment.emoteId] ?? [];
+            ranges.push([offset, offset + fragment.text.length - 1]);
+            emotes[fragment.emoteId] = ranges;
+          }
+          offset += fragment.text.length;
+        }
+
+        const incoming = createChatMessage(username, message.text, 'twitch', Object.keys(emotes).length ? emotes : undefined);
+        incoming.id = messageId || incoming.id;
+        const timestamp = Date.parse(message.timestamp);
+        incoming.timestamp = Number.isFinite(timestamp) ? timestamp : Date.now();
+        incoming.badges = message.badges.map((badge) => badge.setId);
+
+        queueChatMessage(incoming);
+        incrementMessagesReceived();
+        const receivedAt = Date.parse(message.receivedAt);
+        processIncomingMessage(username, message.text, 'twitch', incoming.badges, {
+          isReply: !!message.reply,
+          replyTargetUsername: message.reply?.parentUserName || message.reply?.parentUserLogin || null,
+          messageId: incoming.id,
+          receivedAt: Number.isFinite(receivedAt) ? receivedAt : incoming.timestamp,
+          nativeEmotes: message.fragments.filter((fragment) => fragment.emoteId).map((fragment) => fragment.text),
+          channel,
+          revision,
+        });
+      },
+      onStatus: (status) => {
+        if (cancelled) return;
+        const chatStatus = status.chatStatus.toLowerCase();
+        const runtimeStatus = status.runtimeStatus.toLowerCase();
+        const nextState: typeof lastReadState = status.authStatus === 'reauth_required'
+          ? 'error'
+          : status.available && chatStatus === 'connected'
+            ? 'connected'
+            : /error|failed/.test(chatStatus) || /error|failed/.test(runtimeStatus)
+              ? 'error'
+              : status.available || runtimeStatus === 'running'
+                ? 'connecting'
+                : 'disconnected';
+        if (lastReadState !== nextState && nextState === 'connected') playSfx('connect');
+        if (lastReadState === 'connected' && nextState !== 'connected') playSfx('disconnect');
+        lastReadState = nextState;
+        setTmiReadState(nextState);
+        setTmiSendState(status.authStatus === 'reauth_required' ? 'error' : nextState);
+        if (status.authStatus === 'reauth_required') {
+          void refreshServerTwitchAuth();
+        }
+      },
+      onAuthExpired: () => {
+        if (cancelled) return;
+        lastReadState = 'error';
+        setTmiReadState('error');
+        setTmiSendState('error');
+        void refreshServerTwitchAuth();
+      },
+      onWarning: (code) => {
+        if (!cancelled) console.warn('[server chat] warning:', code);
+      },
+      onConnectionError: () => {
+        // Native EventSource reconnects with its Last-Event-ID. Keep the UI in
+        // a connecting state rather than treating a transient reconnect as a
+        // terminal provider failure.
+        if (!cancelled && lastReadState !== 'connected') {
+          lastReadState = 'connecting';
+          setTmiReadState('connecting');
+        }
+      },
+    });
 
     return () => {
       cancelled = true;
-      clearTimeout(connectTimer);
-      if (tmiClientRef.current) {
-        console.log("App.tsx: Disconnecting tmi.js from channel:", channel);
-        tmiClientRef.current.disconnect();
-        tmiClientRef.current = null;
-      }
+      connection.close();
       setTmiReadState('disconnected');
+      setTmiSendState('disconnected');
     };
-  }, [streamMetadata?.channelName, queueChatMessage, markUserBanned, incrementMessagesReceived, setTmiReadState, platform]);
+  }, [streamMetadata?.channelName, queueChatMessage, markUserBanned, incrementMessagesReceived, setTmiReadState, setTmiSendState, platform, authTick]);
 
   // 3. Periodic metadata polling (Twitch via decapi.me OR Kick via Kick API)
   useEffect(() => {
@@ -694,10 +686,11 @@ export default function App() {
     return () => clearInterval(interval);
   }, [streamMetadata?.channelName, platform]);
 
-  // 4. Subscribe only to the selected platform's send connection state.
+  // Twitch send status is reported by the server chat session and send adapter.
+  // Kick and Joystick retain their existing browser-side transport managers.
   useEffect(() => {
-    const manager = platform === 'joystick' ? joystickSendManager
-      : platform === 'kick' ? kickSendManager : tmiSendManager;
+    if (platform === 'twitch') return;
+    const manager = platform === 'joystick' ? joystickSendManager : kickSendManager;
     setTmiSendState(manager.getState() as any);
     return manager.onStateChange((state) => setTmiSendState(state as any));
   }, [setTmiSendState, platform]);

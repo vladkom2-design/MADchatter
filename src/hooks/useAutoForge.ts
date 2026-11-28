@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
 import { useAppStore, selectMultiBotActive } from "../store";
 import { toast } from "sonner";
 import { autoforgeDecide } from "../lib/ai";
-import { getTwitchSession } from "../lib/twitch";
+import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
 import { getKickSession } from "../lib/kick";
 import { getJoystickSession } from "../lib/joystick";
 import { getPlatformSendFn } from "../lib/platformSend";
@@ -203,7 +203,7 @@ export function useAutoForge() {
       ? (getKickSession()?.username || "").toLowerCase()
       : state.platform === "joystick"
         ? (getJoystickSession()?.username || "").toLowerCase()
-        : (getTwitchSession()?.username || "").toLowerCase();
+        : (getServerTwitchIdentity()?.username || "").toLowerCase();
     // Also detect common targeting patterns: @username, direct replies, "hey [name]"
     const mentionPatterns: string[] = [];
     if (botUsername) {
@@ -940,7 +940,7 @@ export function useAutoForge() {
           );
           if (!target) return;
           const currentChat = live.chatLog;
-          const session = live.platform === 'kick' ? getKickSession() : live.platform === 'joystick' ? getJoystickSession() : getTwitchSession();
+          const session = live.platform === 'kick' ? getKickSession() : live.platform === 'joystick' ? getJoystickSession() : getServerTwitchIdentity();
           const botName = (session?.username || "").toLowerCase();
           const botUsernamesForEngagement = collectBotUsernames(live.bots, botName);
           const engagementChat = companionTicket ? currentChat.filter(m => !botUsernamesForEngagement.includes(m.user.toLowerCase())) : currentChat;
@@ -1389,7 +1389,7 @@ export function useAutoForge() {
               engagementTimersRef.current.delete(silenceTimer);
               if (!isSessionScopeCurrent(silenceScope)) return;
               const evalLive = useAppStore.getState();
-              const session = evalLive.platform === 'kick' ? getKickSession() : evalLive.platform === 'joystick' ? getJoystickSession() : getTwitchSession();
+              const session = evalLive.platform === 'kick' ? getKickSession() : evalLive.platform === 'joystick' ? getJoystickSession() : getServerTwitchIdentity();
               const botUsernames = collectBotUsernames(evalLive.bots, session?.username);
               const outcome = computeSilenceOutcome({ chatLog: evalLive.chatLog, decidedAt, botUsernames });
               if (outcome.eligible) {

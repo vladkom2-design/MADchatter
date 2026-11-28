@@ -54,8 +54,12 @@ export default defineConfig(() => {
     },
     server: {
       proxy: {
-        // New server-owned chat API. Keep other legacy /api routes on server.ts until Stage 5.5.
+        // Server-owned OAuth, browser session, and chat APIs.
         '/api/chat': { target: 'http://localhost:8080', changeOrigin: true },
+        '/api/auth': { target: 'http://localhost:8080', changeOrigin: true },
+        '/api/me': { target: 'http://localhost:8080', changeOrigin: true },
+        '/auth/twitch': { target: 'http://localhost:8080', changeOrigin: true },
+        // Other legacy /api routes remain on server.ts.
         '/api': 'http://localhost:3000',
       },
     },
@@ -68,10 +72,9 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks: {
-            // Split heavy vendor libs into separate chunks for better caching + parallel loading
+            // Split heavy vendor libs into separate chunks for better caching + parallel loading.
             'vendor-react': ['react', 'react-dom', 'react-resizable-panels'],
             'vendor-icons': ['lucide-react'],
-            'vendor-chat': ['tmi.js'],
             'vendor-ai': ['@anthropic-ai/sdk'],
           },
         },

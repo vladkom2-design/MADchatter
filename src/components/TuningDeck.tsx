@@ -286,7 +286,6 @@ export function TuningDeck({ rightSize = 22 }: { rightSize?: number }) {
   const joystickAuth = useJoystickAuth();
   const activeAuth = platform === 'kick' ? kickAuth : platform === 'joystick' ? joystickAuth : twitchAuth;
   const activeUser = activeAuth.user;
-  const activeLoginWithDevToken = activeAuth.loginWithDevToken;
 
   useEffect(() => {
     enumerateAudioOutputs().then(setAudioOutputs);
@@ -1725,8 +1724,6 @@ export function TuningDeck({ rightSize = 22 }: { rightSize?: number }) {
                 variant="keys"
                 config={config}
                 setConfig={(c: any) => updateConfig(c)}
-                user={activeUser}
-                loginWithDevToken={activeLoginWithDevToken}
                 addToast={(msg, type) => {
                   if (type === "success") toast.success(msg);
                   else toast.error(msg);

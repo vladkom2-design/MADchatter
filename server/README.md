@@ -195,3 +195,9 @@ GitHub Actions run [46146621745](https://github.com/vladkom2-design/MADchatter/a
 - API and Runtime containers passed readiness checks; the temporary integration environment was cleaned up.
 
 No live Twitch message was sent. Leave EventSub disabled until Stage 5.5 completes the coordinated UI cutover and live one-channel smoke test.
+
+## Dashboard proxy requirements (Stage 5.5)
+
+The Dashboard's Twitch OAuth and chat client uses the server-owned API. A same-origin reverse proxy must route `/api/auth/*`, `/api/me`, `/auth/twitch/callback` and `/api/chat/*` to the API service. Keep the existing legacy backend route for other `/api/*` endpoints. The API origin must match the Dashboard's configured public origin so the HttpOnly browser session cookie and exact-Origin protections work. The Dashboard must never receive Twitch access or refresh tokens.
+
+The Twitch UI cutover does not enable EventSub on its own. Leave `TWITCH_EVENTSUB_ENABLED=false` until the deployed Dashboard passes the manual one-channel smoke test.

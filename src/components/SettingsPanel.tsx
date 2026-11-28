@@ -28,7 +28,6 @@ import {
   fetchTrialStatus, createTrialSession, loadTurnstileScript, renderTurnstile, removeTurnstile,
   TURNSTILE_TEST_SITE_KEY, type TrialStatus,
 } from "../lib/trial";
-import { getTwitchClientId, setTwitchClientId } from "../lib/twitch";
 import { getKickClientId, setKickClientId } from "../lib/kick";
 import { getJoystickClientId, setJoystickClientId, getJoystickClientSecret, setJoystickClientSecret, getJoystickBotUsername, setJoystickBotUsername } from "../lib/joystick";
 import { playSfx } from "../lib/sfx";
@@ -40,8 +39,6 @@ interface SettingsPanelProps {
   variant: "config" | "keys" | "full";
   config: ForgeConfig;
   setConfig: React.Dispatch<React.SetStateAction<ForgeConfig>>;
-  user: TwitchUser | null;
-  loginWithDevToken: (token: string, username: string) => void;
   addToast: (msg: string, type: "success" | "error") => void;
 }
 
@@ -49,8 +46,6 @@ export function SettingsPanel({
   variant,
   config,
   setConfig,
-  user,
-  loginWithDevToken,
   addToast,
 }: SettingsPanelProps) {
   const showKeys = variant === "keys" || variant === "full";
@@ -97,8 +92,6 @@ export function SettingsPanel({
   const [visionHealth, setVisionHealth] = useState<OllamaHealthResult | null>(null);
   const [visionChecking, setVisionChecking] = useState(false);
 
-  const [devUsername, setDevUsername] = useState("");
-  const [devToken, setDevToken] = useState("");
 
   // Friend Trial state.
   const trialTick = useAppStore((s) => s.trialTick);
@@ -113,7 +106,6 @@ export function SettingsPanel({
   const turnstileRef = useRef<HTMLDivElement>(null);
   const trialSessionValid = isTrialSessionValid();
 
-  const [twitchClientId, setTwitchClientIdState] = useState("");
   const [kickClientId, setKickClientIdState] = useState("");
   const [joystickClientId, setJoystickClientIdState] = useState("");
   const [joystickClientSecret, setJoystickClientSecretState] = useState("");
@@ -142,12 +134,11 @@ export function SettingsPanel({
       }
     }
 
-    setTwitchClientIdState(getTwitchClientId());
     setKickClientIdState(getKickClientId());
     setJoystickClientIdState(getJoystickClientId());
     setJoystickClientSecretState(getJoystickClientSecret());
     setJoystickBotUsernameState(getJoystickBotUsername());
-  }, [user]);
+  }, []);
 
   const handleProviderSelect = (p: "gemini" | "openai" | "claude" | "openrouter" | "ollama" | "custom-openai" | "trial") => {
     setActiveProviderState(p);
@@ -283,7 +274,6 @@ export function SettingsPanel({
       }
     }
 
-    setTwitchClientId(twitchClientId);
     setKickClientId(kickClientId);
     setJoystickClientId(joystickClientId);
     setJoystickClientSecret(joystickClientSecret);
@@ -373,11 +363,6 @@ export function SettingsPanel({
       const status = await fetchTrialStatus(workerUrl);
       setTrialStatusState(status);
     } catch {}
-  };
-
-  const handleDevTokenLogin = () => {
-    if (!devUsername || !devToken) return;
-    loginWithDevToken(devToken, devUsername);
   };
 
   return (
@@ -799,20 +784,6 @@ export function SettingsPanel({
               )}
             </div>
 
-            {/* Twitch Client ID Block */}
-            <div className="bg-white/5 border border-white/10 rounded-lg p-2.5 space-y-1.5">
-              <span className="text-[10px] font-bold text-gray-400 flex items-center gap-1.5">
-                <Key className="w-3 h-3 text-[#9146FF]" />
-                Twitch Client ID
-              </span>
-              <input
-                type="text"
-                value={twitchClientId}
-                onChange={(e) => setTwitchClientIdState(e.target.value)}
-                className="w-full bg-black/30 border border-white/10 rounded px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#9146FF]/50 text-white placeholder-gray-700 font-mono"
-                placeholder="Enter your Twitch Client ID..."
-              />
-            </div>
 
             {/* Kick Client ID Block */}
             <div className="bg-white/5 border border-white/10 rounded-lg p-2.5 space-y-1.5">
@@ -1090,36 +1061,7 @@ export function SettingsPanel({
             )}
           </button>
 
-          {!user && (
-            <div className="space-y-2">
-              <span className="text-[10px] font-black uppercase text-[#9146FF] tracking-widest block">
-                Twitch Dev Bypass
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={devUsername}
-                  onChange={(e) => setDevUsername(e.target.value)}
-                  className="w-full bg-black/30 border border-white/10 rounded px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#9146FF]/50 text-white placeholder-gray-700"
-                  placeholder="Username"
-                />
-                <input
-                  type="password"
-                  value={devToken}
-                  onChange={(e) => setDevToken(e.target.value)}
-                  className="w-full bg-black/30 border border-white/10 rounded px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#9146FF]/50 text-white placeholder-gray-700 font-mono"
-                  placeholder="oauth:..."
-                />
-              </div>
-              <button
-                onClick={handleDevTokenLogin}
-                disabled={!devUsername || !devToken}
-                className="w-full h-8 flex items-center justify-center bg-[#9146FF] hover:bg-[#772ce8] disabled:opacity-50 text-white text-[10px] font-bold uppercase rounded transition-colors"
-              >
-                Connect
-              </button>
-            </div>
-          )}
+
         </div>
       )}
 

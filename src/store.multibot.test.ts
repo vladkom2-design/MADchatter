@@ -18,7 +18,7 @@ const storageMap = new Map<string, string>();
   key: (i: number) => [...storageMap.keys()][i] ?? null,
 };
 
-const { useAppStore } = await import("./store");
+const { useAppStore, selectMultiBotActive } = await import("./store");
 
 let passed = 0;
 let failed = 0;
@@ -31,6 +31,7 @@ const s = () => useAppStore.getState();
 
 // ─── Scenario 1: first-time enable seeds a single primary bot ────────────
 console.log("\n[1] First-time enable");
+s().setPlatform("kick");
 s().enableMultiBot();
 check("multiBotEnabled=true", s().multiBotEnabled === true);
 check("exactly 1 bot seeded", s().bots.length === 1);
@@ -40,7 +41,7 @@ const primaryId = s().bots[0].id;
 
 // ─── Scenario 2: add secondary bots, then disable — roster preserved ─────
 console.log("\n[2] Disable preserves roster");
-const botB = s().addBot({ label: "Bot B", platform: "twitch", active: true });
+const botB = s().addBot({ label: "Bot B", platform: "kick", active: true });
 const botC = s().addBot({ label: "Bot C", platform: "kick", active: false });
 s().updateBotPersona(botB, { botIdentityStory: "B's custom identity" });
 s().setBotSession(botB, { accessToken: "tok-b", username: "bot_b", userId: "u-b" });
@@ -101,6 +102,13 @@ console.log("\n[7] Idempotent enable");
 const rosterRef = s().bots;
 s().enableMultiBot();
 check("second enable no-op (same array)", s().bots === rosterRef);
+
+// ─── Scenario 8: Twitch always uses one server-managed identity ─────────
+console.log("\n[8] Twitch multi-bot guard");
+s().setPlatform("twitch");
+s().enableMultiBot();
+check("multi-bot cannot be enabled on Twitch", s().multiBotEnabled === false);
+check("multi-bot selection is inactive on Twitch", !selectMultiBotActive(s()));
 
 // ─── Summary ────────────────────────────────────────────────────────────
 console.log(`\n═══ Results: ${passed} passed, ${failed} failed ═══`);

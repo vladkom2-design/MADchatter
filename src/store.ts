@@ -115,7 +115,7 @@ import { endAllBackgroundTtsSessions } from "./lib/backgroundTts";
 // mobile add action.
 export const MOBILE_DIRECTOR_NOTE_LIMIT = 3;
 
-const SETTINGS_VERSION = 36;
+const SETTINGS_VERSION = 37;
 
 // ─── Multi-Bot factories (additive; legacy global fields remain) ────────────
 // These mirror the existing global single-bot defaults so each bot carries an
@@ -131,8 +131,10 @@ const SETTINGS_VERSION = 36;
  * store for their per-bot session accessors.
  */
 function readLegacySession(platform: BotPlatform): BotSessionPayload | null {
+  // Twitch credentials are now server-owned and must never be copied into a bot slot.
+  if (platform === "twitch") return null;
   try {
-    const key = platform === "kick" ? "kick_session" : platform === "joystick" ? "joystick_session" : "twitch_session";
+    const key = platform === "kick" ? "kick_session" : "joystick_session";
     const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
@@ -159,7 +161,7 @@ function readLegacySession(platform: BotPlatform): BotSessionPayload | null {
  * pipeline even if the toggle is on, so there's no dead zone where nothing runs.
  */
 export function selectMultiBotActive(state: AppState): boolean {
-  return state.multiBotEnabled && state.bots.filter((b) => b.active && b.session).length >= 2;
+  return state.platform !== "twitch" && state.multiBotEnabled && state.bots.filter((b) => b.active && b.session).length >= 2;
 }
 
 function createDefaultBotPersona(): BotPersona {
@@ -1208,7 +1210,8 @@ export const partializeAppState = (state: AppState) => ({
   // Sessions live here too (same localStorage risk profile as the legacy
   // twitch_session/kick_session keys); they are stripped from exportSettings.
   multiBotEnabled: state.multiBotEnabled,
-  bots: state.bots,
+  // Twitch grants live only in the server token vault; never persist a browser-side copy.
+  bots: state.bots.map((bot) => bot.platform === "twitch" ? { ...bot, session: null } : bot),
   activeBotId: state.activeBotId,
   hasForgedOnce: state.hasForgedOnce,
   // Interface mode + onboarding milestones
@@ -1311,11 +1314,16 @@ export const useAppStore = create<AppState>()(
     (set, get) => ({
       platform: "twitch",
       sessionRevision: 0,
-      setPlatform: (platform) => set((state) => ({
-        ...(platform !== state.platform ? resetIntelligenceSession(state.streamMetadata.channelName) : {}),
-        platform,
-        sessionRevision: state.sessionRevision + (platform !== state.platform ? 1 : 0),
-      })),
+      setPlatform: (platform) => {
+        // Twitch runs one server-managed identity. Leaving Kick multi-bot
+        // synchronizes the primary bot back to global state before switching.
+        if (platform === "twitch" && get().multiBotEnabled) get().disableMultiBot();
+        set((state) => ({
+          ...(platform !== state.platform ? resetIntelligenceSession(state.streamMetadata.channelName) : {}),
+          platform,
+          sessionRevision: state.sessionRevision + (platform !== state.platform ? 1 : 0),
+        }));
+      },
 
       authTick: 0,
       bumpAuthTick: () => set((state) => ({ authTick: state.authTick + 1 })),
@@ -1796,7 +1804,7 @@ export const useAppStore = create<AppState>()(
             const legacy =
               state.platform === "kick" ? w.__kickSession?.username :
               state.platform === "joystick" ? w.__joystickSession?.username :
-              w.__twitchSession?.username;
+              w.__serverTwitchIdentity?.username;
             if (legacy) legacyUsernames.push(legacy);
           }
           const identities = buildSpokenIdentities(
@@ -3305,7 +3313,7 @@ export const useAppStore = create<AppState>()(
       },
       enableMultiBot: () => {
         const state = get();
-        if (state.multiBotEnabled) return;
+        if (state.multiBotEnabled || state.platform === "twitch") return;
         streamCompanion.invalidate();
 
         // Re-enable path: a saved roster already exists — preserve all bots.
@@ -3465,8 +3473,10 @@ export const useAppStore = create<AppState>()(
           // key so the legacy single-bot login uses the (possibly re-authed)
           // token rather than a stale one. Direct localStorage write avoids a
           // circular import with twitch.ts/kick.ts.
-          if (primary.session) {
-            const key = primary.platform === "kick" ? "kick_session" : primary.platform === "joystick" ? "joystick_session" : "twitch_session";
+          if (primary.platform === "twitch") {
+            try { localStorage.removeItem("twitch_session"); } catch { /* private mode */ }
+          } else if (primary.session) {
+            const key = primary.platform === "kick" ? "kick_session" : "joystick_session";
             try {
               localStorage.setItem(key, JSON.stringify({
                 accessToken: primary.session.accessToken,
@@ -4396,6 +4406,24 @@ export const useAppStore = create<AppState>()(
           persistedState.ttsBackgroundEnabled = false;
         }
         if (persistedState) persistedState.participationProfile = version < 36 ? "standard" : normalizeParticipationProfile(persistedState.participationProfile);
+        // v37: Twitch OAuth moved to the server. Purge old browser token copies
+        // from the dedicated key and every persisted multi-bot slot.
+        if (persistedState && version < 37) {
+          if (Array.isArray(persistedState.bots)) {
+            persistedState.bots = persistedState.bots.map((bot: any) =>
+              bot?.platform === "twitch" ? { ...bot, session: null } : bot,
+            );
+          }
+          if (persistedState.platform === "twitch" && persistedState.multiBotEnabled) {
+            persistedState.multiBotEnabled = false;
+            persistedState.manualSendBotId = null;
+          }
+          try {
+            if (typeof localStorage !== "undefined") localStorage.removeItem("twitch_session");
+          } catch {
+            // Storage can be unavailable in private browsing.
+          }
+        }
         return persistedState;
       },
     }

@@ -5,7 +5,7 @@ import { Button } from "./ui/button";
 import { VariantCard } from "./VariantCard";
 import { toast } from "sonner";
 import { generateChat, refineSuggestion, rankVariants } from "../lib/ai";
-import { getTwitchSession } from "../lib/twitch";
+import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
 import { getKickSession } from "../lib/kick";
 import { getJoystickSession } from "../lib/joystick";
 import { sendManualMessage } from "../lib/manualSend";
@@ -89,8 +89,8 @@ export function TheForge() {
   // the header picker (ForgeLayout → SendAsPicker) and this send path share it.
 
   const setupStatus = useMemo(() => {
-    const loggedIn = platform === "kick" ? !!getKickSession() : platform === "joystick" ? !!getJoystickSession() : !!getTwitchSession();
-    const loginUsername = platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getTwitchSession()?.username;
+    const loggedIn = platform === "kick" ? !!getKickSession() : platform === "joystick" ? !!getJoystickSession() : !!getServerTwitchIdentity();
+    const loginUsername = platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getServerTwitchIdentity()?.username;
     const channelSet = !!(streamMetadata?.channelName && streamMetadata.channelName.trim().length > 0);
     const hasApiKey = hasAnyApiKey();
     const capturing = streamCaptureActive;
@@ -176,7 +176,7 @@ export function TheForge() {
         // TuningDeck forge did) — wire it plus the learned-style block.
         r34lEnabled: useAppStore.getState().r34lEnabled,
         r34lContext: resolveCurrentR34lAdaptation().promptBlock,
-        botUsername: platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getTwitchSession()?.username,
+        botUsername: platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getServerTwitchIdentity()?.username,
         memoryContext,
         availableEmotes: useAppStore.getState().emoteAwarenessEnabled
           ? getAvailableEmoteNames(streamMetadata?.channelName || "", 50)

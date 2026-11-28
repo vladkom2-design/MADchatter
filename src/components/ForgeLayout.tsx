@@ -82,7 +82,7 @@ import { computeFrameDelta, DELTA_THRESHOLD } from "../lib/frameDiff";
 import { createMarker } from "../lib/chatUtils";
 import { loadChannelEmotes, clearEmoteCache } from "../lib/emotes";
 import { isNameMentioned } from "../lib/nameMatch";
-import { getTwitchSession } from "../lib/twitch";
+import { getServerTwitchAccount } from "../lib/serverTwitchAuth";
 import { captureSessionScope, isSessionScopeCurrent } from "../lib/sessionScope";
 import { perception, classifyVisionError } from "../lib/perceptionLiveness";
 import { getVisionConfigRevision } from "../lib/visionProvider";
@@ -276,7 +276,6 @@ export function ForgeLayout() {
     loginInProgress,
     login,
     logout,
-    loginWithDevToken,
     clearLoginError,
   } = useTwitchAuth();
 
@@ -298,7 +297,7 @@ export function ForgeLayout() {
   const interfaceMode = useEffectiveMode();
   const whisperDownloadProgress = useAppStore((s) => s.whisperDownloadProgress);
 
-  const twitchAuth = { user, loading: authLoading, loginError, loginInProgress, login, logout, loginWithDevToken, clearLoginError };
+  const twitchAuth = { user, loading: authLoading, loginError, loginInProgress, login, logout, clearLoginError };
   // Desktop retains every supported platform. Mobile CORE intentionally has
   // no Joystick surface, including during the first render before its store
   // normalization effect runs, so its auth callbacks must also be Twitch/Kick.
@@ -320,7 +319,6 @@ export function ForgeLayout() {
   const activeLoginInProgress = activeAuth.loginInProgress;
   const activeLogin = activeAuth.login;
   const activeLogout = activeAuth.logout;
-  const activeLoginWithDevToken = activeAuth.loginWithDevToken;
   const activeClearLoginError = activeAuth.clearLoginError;
 
   // Panels Size States (remembered in localStorage)
@@ -971,7 +969,7 @@ export function ForgeLayout() {
     if (!channel) return;
     let cancelled = false;
     const state = useAppStore.getState();
-    const twitchUserId = getTwitchSession()?.userId || undefined;
+    const twitchUserId = getServerTwitchAccount()?.twitchUserId || undefined;
     loadChannelEmotes(channel, {
       providers: state.emoteProviders,
       twitchUserId,

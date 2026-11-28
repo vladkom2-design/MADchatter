@@ -1,3 +1,5 @@
+import { resolveServerApiUrl } from "./serverApi";
+
 export interface ServerChatBadge {
   setId: string;
   id: string;
@@ -117,26 +119,6 @@ export interface SendServerChatMessageOptions {
   signal?: AbortSignal;
 }
 
-function apiEndpoint(path: string, apiBaseUrl?: string): string {
-  const configuredBase = apiBaseUrl ?? import.meta.env?.VITE_SERVER_API_URL ?? '';
-  if (!configuredBase.trim()) return path;
-
-  const base = new URL(configuredBase);
-  if (
-    !['http:', 'https:'].includes(base.protocol) ||
-    base.username ||
-    base.password ||
-    base.search ||
-    base.hash ||
-    (base.pathname !== '/' && base.pathname !== '')
-  ) {
-    throw new Error('VITE_SERVER_API_URL must be an HTTP(S) origin without path or credentials');
-  }
-  if (base.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(base.hostname)) {
-    throw new Error('Server chat API must use HTTPS outside localhost');
-  }
-  return new URL(path, base.origin).toString();
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -202,7 +184,7 @@ export function connectServerChat(
 ): { close(): void } {
   const factory = options.eventSourceFactory ??
     ((url, init) => new EventSource(url, init));
-  const source = factory(apiEndpoint('/api/chat/events', options.apiBaseUrl), {
+  const source = factory(resolveServerApiUrl('/api/chat/events', options.apiBaseUrl), {
     withCredentials: true,
   });
   const listeners: Array<[string, EventListener]> = [];
@@ -299,7 +281,7 @@ export async function sendServerChatMessage(
 
   let response: Response;
   try {
-    response = await fetchImplementation(apiEndpoint('/api/chat/messages', options.apiBaseUrl), {
+    response = await fetchImplementation(resolveServerApiUrl('/api/chat/messages', options.apiBaseUrl), {
       method: 'POST',
       credentials: 'include',
       headers: {

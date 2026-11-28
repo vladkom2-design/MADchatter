@@ -3,7 +3,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
-import { sendGuard } from '../lib/twitch';
 import { kickSendManager } from '../lib/kick';
 import { joystickSendManager } from '../lib/joystick';
 import { playSfx } from '../lib/sfx';
@@ -180,7 +179,10 @@ export function StatusBar() {
   // instead of owning an interval, and re-reads whenever the platform changes.
   useEffect(() => {
     const readRate = () => {
-      const rateStatus = platform === 'kick' ? kickSendManager.getRateStatus() : platform === 'joystick' ? joystickSendManager.getRateStatus() : sendGuard.getRateStatus();
+      const rateStatus = platform === 'kick' ? kickSendManager.getRateStatus()
+        : platform === 'joystick' ? joystickSendManager.getRateStatus()
+          : { used: 0, max: 0 }; // Twitch rate limiting is enforced by Runtime/Helix.
+
       setRateUsed(rateStatus.used);
       setRateMax(rateStatus.max);
     };

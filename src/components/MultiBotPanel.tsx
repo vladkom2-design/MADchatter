@@ -4,10 +4,8 @@ import { motion, AnimatePresence, useDragControls, useAnimationControls, useMoti
 import { Users, X, Plus, Trash2, Bot as BotIcon, Zap, LogOut, Send, ChevronDown, ChevronUp, Megaphone } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useAppStore, selectMultiBotActive } from "../store";
-import { useTwitchAuth } from "../hooks/useTwitchAuth";
 import { useNowTick } from "../hooks/useNowTick";
 import { useKickAuth } from "../hooks/useKickAuth";
-import { removeTwitchSessionForBot } from "../lib/twitch";
 import { removeKickSessionForBot } from "../lib/kick";
 import { sendManualMessage } from "../lib/manualSend";
 import { playMessageSound } from "../lib/sound";
@@ -196,7 +194,7 @@ function BotCard({
         >
           {expandedId === bot.id ? "Hide" : "Edit"}
         </button>
-        {!bot.session && platform !== "joystick" && (
+        {!bot.session && platform === "kick" && (
           <ThemedTooltip content={`Authenticate this bot with ${platform === "kick" ? "Kick" : "Twitch"}`} zIndex={61}>
             <button
               onClick={() => handleAuthBot(bot.id)}
@@ -305,7 +303,6 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
   const updateBotPersona = useAppStore((s) => s.updateBotPersona);
   const platform = useAppStore((s) => s.platform);
 
-  const twitchAuth = useTwitchAuth();
   const kickAuth = useKickAuth();
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -323,7 +320,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
     if (platform === "kick") {
       kickAuth.addKickBot();
     } else {
-      twitchAuth.addBot();
+      toast.info("Twitch uses one server-managed bot identity. Connect it from the main header.");
     }
   };
 
@@ -333,7 +330,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
     if (platform === "kick") {
       kickAuth.authKickBot(botId);
     } else {
-      twitchAuth.authBot(botId);
+      toast.info("Twitch bot authorization is managed from the main header.");
     }
   };
 
@@ -344,7 +341,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
     if (bot.platform === "kick") {
       removeKickSessionForBot(botId);
     } else {
-      removeTwitchSessionForBot(botId);
+      useAppStore.getState().setBotSession(botId, null);
     }
     useAppStore.getState().bumpAuthTick();
     toast.success(`Logged off ${bot.label}`);
@@ -360,7 +357,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
   // id, leaving it closed (the "flashes then disappears" bug). Dismissing only
   // on the explicit clear-conditions below avoids that.
   useEffect(() => {
-    if (!multiBotEnabled || authedBots.length >= 2) {
+    if (platform === "twitch" || !multiBotEnabled || authedBots.length >= 2) {
       toast.dismiss("multibot-auth-prompt");
       return;
     }
@@ -424,7 +421,19 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
         </div>
         <div className="flex items-center gap-2">
           <FirstMessageInlineToggle />
-          <Toggle on={multiBotEnabled} onChange={(v) => (v ? enableMultiBot() : disableMultiBot())} label="Multi-bot mode" />
+          {platform === "twitch" ? (
+            <button
+              type="button"
+              onClick={() => disableMultiBot()}
+              disabled={!multiBotEnabled}
+              className="text-[9px] text-gray-500 disabled:opacity-50"
+              title="Twitch uses a single server-managed bot identity"
+            >
+              {multiBotEnabled ? "Disable" : "Single Twitch identity"}
+            </button>
+          ) : (
+            <Toggle on={multiBotEnabled} onChange={(v) => (v ? enableMultiBot() : disableMultiBot())} label="Multi-bot mode" />
+          )}
           <ThemedTooltip content={collapsed ? "Expand" : "Collapse"} zIndex={61}>
             <button
               onClick={() => setCollapsed((c) => !c)}
@@ -444,7 +453,11 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
       {!collapsed && (
         <>
           <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3 forge-scroll">
-            {!multiBotEnabled ? (
+            {platform === "twitch" ? (
+              <p className="text-[11px] text-gray-400 leading-relaxed">
+                Twitch now uses one server-managed bot identity for the owner account. Connect or disconnect it from the main header. Multi-bot identities remain available for Kick; legacy Twitch bot slots and browser tokens are no longer used.
+              </p>
+            ) : !multiBotEnabled ? (
               <p className="text-[11px] text-gray-400 leading-relaxed">
                 Off — single-bot mode (the original experience). Turn on to run multiple bot identities in this channel, each with its own persona &amp; brain. Existing settings are preserved.
               </p>
@@ -462,7 +475,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
                 </div>
 
           {/* Add bot */}
-          {platform !== "joystick" && (
+          {platform === "kick" && (
             <button
               onClick={handleAddBot}
               className="flex items-center justify-center gap-1.5 h-8 rounded-md bg-[#9146FF]/20 hover:bg-[#9146FF]/30 border border-[#9146FF]/40 text-[#c79bff] text-[11px] font-bold uppercase tracking-wider transition-colors"
@@ -474,6 +487,9 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
           {platform === "joystick" && (
             <p className="text-[10px] text-gray-500">Joystick multi-bot is not supported in v1.</p>
           )}
+          {platform === "twitch" && (
+            <p className="text-[10px] text-gray-500">Twitch bot accounts are managed by the server, not by this roster.</p>
+          )}
         </>
       )}
           </div>
@@ -481,10 +497,10 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
       )}
 
       {/* Director note input — private streamer-to-bot directives (never sent to chat) */}
-      {multiBotEnabled && <DirectorNoteInput />}
+      {multiBotEnabled && platform === "kick" && <DirectorNoteInput />}
 
       {/* Pinned direct-message sender — always visible, even when collapsed */}
-      {multiBotEnabled && <ChatSender />}
+      {multiBotEnabled && platform === "kick" && <ChatSender />}
     </motion.div>
   );
 }

@@ -110,7 +110,7 @@ import {
   getMobilePlatformPresentation,
   normalizePersistedMobilePlatform,
 } from "../lib/mobilePlatformPresentation";
-import { getTwitchSession } from "../lib/twitch";
+import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
 import { getKickSession } from "../lib/kick";
 import { summarizeChatPulse } from "../lib/chatPulse";
 import { advanceR34lPlateau, isR34lFreezeSuggestionDismissed, r34lAppliedFingerprint, r34lStyleReady, type R34lFreezeDismissal, type R34lPlateauSnapshot } from "../lib/r34lLifecycle";
@@ -263,7 +263,7 @@ export function CoreMobileWorkspace(props: {
     if (platform === "twitch" || platform === "kick") return;
     setPlatform(normalizePersistedMobilePlatform({
       platform,
-      twitchAuthenticated: !!getTwitchSession(),
+      twitchAuthenticated: !!getServerTwitchIdentity(),
       kickAuthenticated: !!getKickSession(),
     }));
   }, [platform, setPlatform]);

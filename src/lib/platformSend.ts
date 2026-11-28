@@ -1,5 +1,7 @@
 import type { Platform } from "./kick";
-import { sendTwitchMessage, sendTwitchMessageAsBot, getTwitchSession } from "./twitch";
+import { sendServerChatMessage, ServerChatRequestError } from "./serverChat";
+import { getServerTwitchIdentity, refreshServerTwitchAuth } from "./serverTwitchAuth";
+import { findReplyTargetFromMentions } from "./twitchReplyCache";
 import { sendKickMessage, sendKickMessageAsBot, getKickSession } from "./kick";
 import { sendJoystickMessage, getJoystickSession } from "./joystick";
 
@@ -65,6 +67,9 @@ export function getPlatformSendFn(
     };
     const controller = new AbortController();
     const identity = () => {
+      // Twitch has one server-owned Runtime identity. Per-slot browser tokens
+      // are intentionally not supported for this platform after Stage 5.5.
+      if (platform === "twitch" && botId) return null;
       if (botId && platform !== "joystick") {
         const bot = useAppStore.getState().bots.find(b => b.id === botId);
         return bot?.active && bot.platform === platform ? bot.session : null;
@@ -73,9 +78,12 @@ export function getPlatformSendFn(
         const session = getJoystickSession();
         return session ? { username: session.username, userId: session.channelId } : null;
       }
-      return platform === "kick" ? getKickSession() : getTwitchSession();
+      return platform === "kick" ? getKickSession() : getServerTwitchIdentity();
     };
     const originalIdentity = identity();
+    if (platform === "twitch" && !originalIdentity) {
+      throw new Error("Connect or re-authorize the server-managed Twitch account before sending.");
+    }
     if (botId && platform !== "joystick" && !originalIdentity) controller.abort();
     const check = () => {
       const current = identity();
@@ -110,8 +118,25 @@ export function getPlatformSendFn(
         if (botId) await sendKickMessageAsBot(botId, channel, message, controller.signal);
         else await sendKickMessage(channel, message, controller.signal);
       } else {
-        if (botId) await sendTwitchMessageAsBot(botId, channel, message, controller.signal);
-        else await sendTwitchMessage(channel, message, controller.signal);
+        if (botId) throw new Error("Twitch uses one server-managed bot identity; per-bot sends are disabled.");
+        try {
+          const replyParentMessageId = findReplyTargetFromMentions(message) ?? undefined;
+          useAppStore.getState().setTmiSendState("connecting");
+          const result = await sendServerChatMessage(
+            { message, ...(replyParentMessageId ? { replyParentMessageId } : {}) },
+            { signal: controller.signal },
+          );
+          if (result.status === "dropped") {
+            throw new Error(result.dropReason.message || result.dropReason.code);
+          }
+          useAppStore.getState().setTmiSendState("connected");
+        } catch (error) {
+          useAppStore.getState().setTmiSendState("error");
+          if (error instanceof ServerChatRequestError && (error.status === 401 || error.status === 403)) {
+            void refreshServerTwitchAuth();
+          }
+          throw error;
+        }
       }
       if (reservation !== null) streamCompanion.complete(reservation, true, Date.now());
       delivered = true;

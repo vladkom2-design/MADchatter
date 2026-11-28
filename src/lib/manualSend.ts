@@ -34,7 +34,7 @@ export async function sendManualMessage({
   if (!destination) throw new Error("Set a channel before sending.");
 
   // Joystick uses the singleton session; per-bot sending is not supported there.
-  const usesBots = state.multiBotEnabled && state.platform !== "joystick" && !useBaseIdentity;
+  const usesBots = state.multiBotEnabled && state.platform !== "joystick" && state.platform !== "twitch" && !useBaseIdentity;
   const availableBots = state.bots.filter((bot) =>
     bot.active && bot.session && bot.platform === state.platform,
   );

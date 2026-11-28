@@ -12,7 +12,7 @@ import { playSfx } from "../lib/sfx";
 import { speakMessage } from "../lib/tts";
 import { getActiveProvider, getApiKey } from "../lib/keys";
 import { isTrialDailyLimitError, shouldPauseTrialAutomation, trialResetRetryAt } from "../lib/trial";
-import { getTwitchSession } from "../lib/twitch";
+import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
 import { getKickSession } from "../lib/kick";
 import { getJoystickSession } from "../lib/joystick";
 import { formatChatLog } from "../lib/chatUtils";
@@ -990,7 +990,7 @@ export function useAutoForgeBot(botId: string) {
           // lines are excluded (bots cannot reward bots), and continuation is
           // measured against the pre-send room baseline (busy chat cannot
           // masquerade as success).
-          const session = currentState.platform === "kick" ? getKickSession() : currentState.platform === "joystick" ? getJoystickSession() : getTwitchSession();
+          const session = currentState.platform === "kick" ? getKickSession() : currentState.platform === "joystick" ? getJoystickSession() : getServerTwitchIdentity();
           const botUsernames = collectBotUsernames(currentState.bots, session?.username);
           const outcome = computeNormalizedOutcome({
             chatLog: currentChat,
@@ -1547,7 +1547,7 @@ export function useAutoForgeBot(botId: string) {
               engagementTimersRef.current.delete(silenceTimer);
               if (!isSessionScopeCurrent(silenceScope)) return;
               const evalLive = useAppStore.getState();
-              const session = evalLive.platform === "kick" ? getKickSession() : evalLive.platform === "joystick" ? getJoystickSession() : getTwitchSession();
+              const session = evalLive.platform === "kick" ? getKickSession() : evalLive.platform === "joystick" ? getJoystickSession() : getServerTwitchIdentity();
               const botUsernames = collectBotUsernames(evalLive.bots, session?.username);
               const outcome = computeSilenceOutcome({ chatLog: evalLive.chatLog, decidedAt, botUsernames });
               if (outcome.eligible) {

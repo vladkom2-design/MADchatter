@@ -1,15 +1,14 @@
 import type { JoystickChatClient, JoystickSession } from "./lib/joystick";
 import type { KickSession } from "./lib/kick";
-import type { TwitchSession } from "./lib/twitch";
 
 declare global {
   interface Window {
     __joystickChatClient: JoystickChatClient | null;
     __joystickSession?: JoystickSession;
     __kickSession?: KickSession;
-    __twitchSession?: TwitchSession;
+    __serverTwitchIdentity?: { username: string; userId: string };
     // Multi-bot: per-bot session payloads (additive; legacy single globals above remain).
-    __botSessions?: Record<string, TwitchSession | KickSession>;
+    __botSessions?: Record<string, KickSession>;
     __voiceCommands?: {
       voiceCommandsActive: boolean;
       voiceCommandsListening: boolean;
