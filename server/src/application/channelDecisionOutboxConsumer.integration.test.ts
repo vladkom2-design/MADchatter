@@ -322,7 +322,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   const shadowPayload = shadowDecision.rows[0]?.decision_payload;
   assert.equal(shadowPayload?.wouldSend, true);
   assert.deepEqual(shadowPayload?.provider, { name: 'openai', model: 'outbox-integration-fixture' });
-  assert.deepEqual(shadowPayload?.usage, { inputTokens: 10, outputTokens: 8, totalTokens: 18 });
+  assert.deepEqual(shadowPayload?.usage, { inputTokens: 20, outputTokens: 16, totalTokens: 36 },
+    'decision and generation provider usage are combined for the evaluation');
   assert.equal(typeof shadowPayload?.contentHash, 'string');
   assert.equal(String(shadowPayload?.contentHash).length, 64);
   assert.equal(JSON.stringify(shadowPayload).includes('Shadow response candidate.'), false,
