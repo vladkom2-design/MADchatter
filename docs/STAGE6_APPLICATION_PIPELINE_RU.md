@@ -411,3 +411,78 @@ Slice добавляет unit tests для чистой policy, application orde
 - Все 5 миграций применены; повторный запуск migration runner сохранил 5 записей. PostgreSQL содержит 12 ожидаемых Foundation/application tables; API и Runtime readiness — success.
 
 **Оставшаяся граница:** application outbox consumer, который вызывает `ResponsePolicyApplicationService` для production chat events, на этом этапе намеренно не запускается. Поэтому входящие live chat messages пока не запускают AI pipeline автоматически. Runtime dispatcher обслуживает только уже созданные durable send intents. В CI использовались локальные fixtures/fakes: живые AI provider requests, production outbox consumption и реальные Twitch chat sends не выполнялись. Подключение consumer требует отдельной активации после настройки channel-level AI/provider configuration и Dashboard controls/read models (Stage 6.6); до этого AI остаётся выключенным по умолчанию.
+
+
+## 15. Slice 6.6 — Dashboard Control and Read Models
+
+### Цель и граница
+
+Slice 6.6 связывает серверный application pipeline с Dashboard через owner-scoped API. Браузер остаётся интерфейсом оператора: читает состояние серверной Twitch session, сохраняет настройки канала и показывает ограниченный журнал решений/доставки. Он не запускает application worker, не вызывает server AI provider и не отправляет автоматические ответы.
+
+Новая панель доступна авторизованному Twitch owner в Dashboard через кнопку **«Серверный контур»**. Она показывает Runtime/chat/media/decision/response status, auth status, lease, серверные participation settings, последнее сохранение и последние записи решения/доставки. Персона и текущие параметры генерации Dashboard можно отправить в серверный профиль канала явной командой синхронизации.
+
+### Owner-scoped API
+
+Добавлен `server/src/application/dashboardApplicationRouter.ts`, подключённый в API:
+
+- `GET /api/application/state` — состояние выбранной владельцу channel session, settings, automation gate, до 20 последних `channel_decisions` и до 20 последних `response_send_intents`;
+- `PUT /api/application/settings` — частичное обновление persona и participation настроек в `channel_settings`.
+
+Оба маршрута разрешают владельца только по серверной HttpOnly browser session. Запросы сверяют Dashboard Origin (для чтения также разрешён same-origin Referer, когда браузер не отправляет Origin); запись требует точный Origin. SQL-запросы начинаются с `twitch_accounts.owner_id` и выбирают только канал/сессию авторизованного владельца.
+
+Входной payload проверяется по строгому allowlist. Поддерживаются:
+- persona identity mode/story, active persona ID, custom directives/additional instructions, humor/chaos level, active/primary profiles, emote density, toxicity filter, length preference и generation mode;
+- participation profile, manual mode (`auto`, `quiet`, `direct_only`), awareness и global STOP.
+
+Отклоняются неизвестные поля, неправильные enum, строки за пределами длины, значения sliders вне 0–100 и любые provider/API-key/AI enablement поля. Запись сериализуется транзакционно, с блокировкой выбранной session и JSONB merge, чтобы частичный patch не затёр остальные настройки. Для этого используется существующая таблица `channel_settings`; дополнительная миграция не нужна.
+
+### Read model и приватность
+
+Read model включает безопасные поля channel/session health, auth/revocation state, settings timestamp, решения (status/action/confidence/reason/time) и send intent status/error/time. В него **не входят**:
+- содержимое отправленного или сгенерированного сообщения;
+- исходный `decision_payload`, prompt, rationale text, provider response/usage;
+- access/refresh tokens, API keys и содержимое `ai_config`.
+
+Persona и participation JSONB повторно нормализуются по allowlist при чтении; неизвестные ключи из старых или некорректных записей не попадают в ответ. Error/reason codes ограничены безопасным машинным форматом. Ответы API помечены `Cache-Control: no-store`.
+
+Клиент Dashboard использует `credentials: include`, same-origin API URL и `cache: no-store`. Новый `ServerApplicationPanel` загружается лениво, не хранит credentials и передаёт серверу только явно выбранные настройки. Из ForgeConfig никогда не отправляются provider, API key, локальные trial credentials или provider endpoint.
+
+### Automation gate
+
+В Stage 6.6 automation read model явно возвращает `enabled: false` и `application_worker_not_connected`. Production outbox consumer всё ещё не подключён к `ResponsePolicyApplicationService`; новые входящие live chat messages не запускают AI pipeline. Уже существующий Runtime dispatcher продолжает обслуживать только те durable send intents, которые реально созданы предыдущим application flow, и повторно проверяет STOP/manual mode до передачи в Helix queue.
+
+Таким образом, изменение серверного STOP или direct-only/quiet mode сразу влияет на последующие policy/dispatch checks, но само по себе **не активирует автоматическую генерацию**. AI/provider credentials по-прежнему не передаются в API/Runtime/migration containers. Включение production consumer остаётся отдельной осознанной задачей после выбора server-side AI provider configuration и дополнительной проверки rollout/kill switch.
+
+### Проверки Slice 6.6
+
+Добавлены:
+- unit tests allowlist parser: допустимые значения, границы размеров/ranges, отказ от неизвестных полей, AI enablement и provider credentials;
+- Dashboard client tests: cookie credentials, no-store, exact update payload, безопасные ошибки и reject malformed read model;
+- PostgreSQL/Redis integration test для owner-scoped GET/PUT (включая отдельную HttpOnly-сессию второго владельца без доступа к чужому каналу), origin/CSRF checks, сохранения JSONB settings, read model и отсутствия message body/provider/secret leakage;
+- CI wiring для нового integration test.
+
+В этой итерации не добавлялась миграция БД. Настройки размещаются в существующих `channel_settings.persona_config` и `channel_settings.participation_config`.
+
+### Приёмка Slice 6.6
+
+**Slice 6.6 принят по коду и CI — 2026-11-28.**
+
+Реализация:
+- owner-scoped `GET /api/application/state` и `PUT /api/application/settings` с HttpOnly session, origin protection, row-level owner scoping и строгим settings allowlist;
+- sanitized read models для состояния Runtime/session, channel settings, decision log и send-intent delivery statuses;
+- Dashboard panel для состояния сервера, серверных participation controls, явной синхронизации persona/participation и журнала решений;
+- server/client unit tests и PostgreSQL integration test; без новой миграции и без передачи AI credentials браузеру.
+
+**Кодовый commit:** `5e9136a6870d267a904c1447785f22dfb81ae446`.
+**GitHub Actions:** [run 46187879236](https://github.com/vladkom2-design/MADchatter/actions/runs/46187879236), завершён с результатом **success** на этом SHA.
+
+Подтверждённые результаты CI:
+- Dashboard regression suites: **77/77**;
+- Server unit tests: **179/179**;
+- PostgreSQL/Redis integration batch: **12/12**;
+- Dashboard и server TypeScript checks, оба production builds, Docker image build и Compose validation;
+- PostgreSQL migrations **5/5**, повторный запуск migration runner идемпотентен;
+- **12/12** ожидаемых Foundation/application таблиц; API и Runtime readiness — success;
+- CI подтвердил, что `AI_API_KEY` не инжектируется в API, Runtime или migration container.
+
+Live AI provider calls, production outbox consumption и реальные Twitch sends не выполнялись. Автоматический AI pipeline остаётся выключенным.
