@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, test } from 'node:test';
+
+import { closeDatabase, pool } from '../db/client.js';
+import { PostgresOutboxDispatcher } from './outboxDispatcher.js';
+
+const suffix = randomUUID().replaceAll('-', '');
+const consumerName = 'integration-outbox-' + suffix;
+const eventIds: string[] = [];
+const aggregateId = randomUUID();
+
+function makeDispatcher(workerId: string, maxAttempts = 3): PostgresOutboxDispatcher {
+  return new PostgresOutboxDispatcher(pool, {
+    consumerName,
+    workerId,
+    eventTypes: ['integration.chat.message'],
+    batchSize: 10,
+    leaseMs: 500,
+    maxAttempts,
+    retryBaseMs: 20,
+    retryMaxMs: 40,
+  });
+}
+
+async function insertEvent(): Promise<string> {
+  const id = randomUUID();
+  await pool.query(
+    \`INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+     VALUES ($1, 'integration', $2, 'integration.chat.message', $3::jsonb)\`,
+    [id, aggregateId, JSON.stringify({ message: 'integration fixture' })],
+  );
+  eventIds.push(id);
+  return id;
+}
+
+async function wait(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+after(async () => {
+  await pool.query(
+    'DELETE FROM outbox_consumer_deliveries WHERE consumer_name = $1 OR consumer_name = $2',
+    [consumerName, consumerName + '-independent'],
+  ).catch(() => undefined);
+  if (eventIds.length) {
+    await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [eventIds]).catch(() => undefined);
+  }
+  await closeDatabase();
+});
+
+test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retryable and lease-recoverable', async () => {
+  const successfulEventId = await insertEvent();
+  const workerA = makeDispatcher('worker-a');
+  const workerB = makeDispatcher('worker-b');
+  let handled = 0;
+
+  const [first, second] = await Promise.all([
+    workerA.dispatchBatch(async (event, context) => {
+      assert.equal(event.id, successfulEventId);
+      assert.equal(context.idempotencyKey, successfulEventId);
+      handled += 1;
+      await wait(60);
+    }),
+    workerB.dispatchBatch(async () => {
+      handled += 1;
+    }),
+  ]);
+
+  assert.equal(handled, 1, 'only one worker may own a fresh event for the same consumer');
+  assert.equal(first.delivered + second.delivered, 1);
+  assert.equal(first.claimed + second.claimed, 1);
+
+  const delivery = await pool.query<{ status: string; attempt_count: number }>(
+    \`SELECT status, attempt_count FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+    [consumerName, successfulEventId],
+  );
+  assert.equal(delivery.rows[0]?.status, 'delivered');
+  assert.equal(Number(delivery.rows[0]?.attempt_count), 1);
+
+  const independentConsumer = new PostgresOutboxDispatcher(pool, {
+    consumerName: consumerName + '-independent',
+    workerId: 'independent-worker',
+    eventTypes: ['integration.chat.message'],
+  });
+  const independentResult = await independentConsumer.dispatchBatch(async (event) => {
+    assert.equal(event.id, successfulEventId);
+  });
+  assert.equal(independentResult.delivered, 1, 'another consumer owns independent delivery state');
+
+  const retriedEventId = await insertEvent();
+  let attempts = 0;
+  const retryDispatcher = makeDispatcher('retry-worker');
+  const firstFailure = await retryDispatcher.dispatchBatch(async () => {
+    attempts += 1;
+    throw Object.assign(new Error('not persisted'), { code: 'temporary_unavailable' });
+  });
+  assert.equal(firstFailure.retried, 1);
+  assert.equal(attempts, 1);
+
+  const tooEarly = await retryDispatcher.dispatchBatch(async () => {
+    attempts += 1;
+  });
+  assert.equal(tooEarly.claimed, 0, 'retry must respect available_at');
+  await wait(30);
+  const retrySuccess = await retryDispatcher.dispatchBatch(async (event) => {
+    assert.equal(event.id, retriedEventId);
+    attempts += 1;
+  });
+  assert.equal(retrySuccess.delivered, 1);
+  assert.equal(attempts, 2);
+
+  const deadLetterEventId = await insertEvent();
+  const deadLetterDispatcher = makeDispatcher('dead-letter-worker', 2);
+  const failedOnce = await deadLetterDispatcher.dispatchBatch(async () => {
+    throw Object.assign(new Error('retry me'), { code: 'provider_unavailable' });
+  });
+  assert.equal(failedOnce.retried, 1);
+  await wait(30);
+  const failedTwice = await deadLetterDispatcher.dispatchBatch(async () => {
+    throw Object.assign(new Error('still unavailable'), { code: 'provider_unavailable' });
+  });
+  assert.equal(failedTwice.deadLettered, 1);
+
+  const deadLetter = await pool.query<{ status: string; attempt_count: number; last_error_code: string }>(
+    \`SELECT status, attempt_count, last_error_code
+       FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+    [consumerName, deadLetterEventId],
+  );
+  assert.equal(deadLetter.rows[0]?.status, 'dead_letter');
+  assert.equal(Number(deadLetter.rows[0]?.attempt_count), 2);
+  assert.equal(deadLetter.rows[0]?.last_error_code, 'provider_unavailable');
+
+  const crashedEventId = await insertEvent();
+  await pool.query(
+    \`INSERT INTO outbox_consumer_deliveries (
+       consumer_name, outbox_event_id, status, attempt_count, lease_owner, lease_until
+     ) VALUES ($1, $2, 'processing', 1, 'crashed-worker', NOW() - INTERVAL '1 second')\`,
+    [consumerName, crashedEventId],
+  );
+  const recovered = await makeDispatcher('recovery-worker').dispatchBatch(async (event, context) => {
+    assert.equal(event.id, crashedEventId);
+    assert.equal(context.attemptCount, 2);
+  });
+  assert.equal(recovered.delivered, 1);
+
+  const recoveryRow = await pool.query<{ status: string; attempt_count: number }>(
+    \`SELECT status, attempt_count FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+    [consumerName, crashedEventId],
+  );
+  assert.equal(recoveryRow.rows[0]?.status, 'delivered');
+  assert.equal(Number(recoveryRow.rows[0]?.attempt_count), 2);
+});
