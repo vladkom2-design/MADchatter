@@ -1,6 +1,6 @@
 # Этап 4 — серверный Twitch OAuth
 
-Статус: **аудит завершён, проектирование контракта начато; реализация не переключает старый UI до серверного переноса Twitch Chat.**
+Статус: **Stage 4.1–4.7 реализованы и приняты; последующий Stage 5.5 перенёс Twitch login/chat на сервер и прошёл ручную проверку на одном канале.** Ниже сохранена история проектирования, этапов реализации и CI-приёмки. Актуальный общий статус — в [SERVER_ROADMAP_RU.md](SERVER_ROADMAP_RU.md).
 
 Дата: 2026-11-28
 
@@ -383,22 +383,11 @@ GitHub Actions run 46088058718:
 
 ## 17. Текущий статус OAuth
 
-Реализованы и проверены:
+### Исторический статус на момент проектирования Stage 4
 
-- 4.1 AES-256-GCM token crypto.
-- 4.2 Twitch OAuth HTTP Client.
-- 4.3 Redis OAuth state + browser binding.
-- 4.4 PostgreSQL encrypted Twitch account repository.
-- 4.5 hash-only browser sessions + secure cookie helpers.
+На этом срезе были реализованы 4.1–4.7; browser cutover ещё не выполнялся. Последующий Stage 5.5 завершил перенос Twitch login/chat на server-owned flow: Dashboard получает HttpOnly session cookie и безопасные account metadata, а не Twitch access/refresh tokens. Browser TMI/IRC и Implicit Grant больше не являются путём Twitch chat MVP.
 
-На текущем срезе подтверждены:
-
-- 4.6 server OAuth routes/callback, /api/me, logout — CI success.
-- 4.7 Runtime startup/hourly validation, reactive refresh, Redis single-flight, атомарное сохранение ротации — реализовано; CI подтверждение описано в разделе 19.
-- 4.8 дополнительное расширение security/integration coverage остаётся отдельной задачей.
-- 4.9 frontend cutover запрещён до Stage 5 server-side Twitch Chat read/send.
-
-Legacy Implicit Grant, localStorage token и browser TMI consumers не тронуты. Их нельзя отключать до согласованного server Chat cutover.
+Stage 4.8/4.9 из первоначального плана не являются открытым блокером: security/integration corrections вошли в последующие audit commits, а frontend cutover завершён в Stage 5.5.
 
 
 ## 18. Реализация 4.6 — Server-side OAuth Routes
