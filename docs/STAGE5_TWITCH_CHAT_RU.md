@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stage 5.1 completed and CI-verified; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stage 5.1 completed and CI-verified; Stage 5.2 implementation in CI verification; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -145,3 +145,51 @@ Verified:
 The final security-hardening commit validates EventSub reconnect URLs against the exact Twitch EventSub host/path and includes a regression test for an untrusted reconnect hostname. No browser chat transport or frontend token flow was removed.
 
 **Next implementation slice: Stage 5.2 — Helix Send Chat Message client, reply support, bounded queue/rate limiting, and one-retry 401 integration with the existing Runtime token lifecycle.**
+
+
+## Stage 5.2 — Helix Send Chat Message
+
+### Server-side sender
+
+`server/src/chat/helixChatSender.ts` implements `POST https://api.twitch.tv/helix/chat/messages` using the bot account's server-owned User Access Token. The sender identity and broadcaster identity are fixed at construction from Runtime configuration; a caller can provide only the message text and optional reply ID.
+
+Request payload:
+- `broadcaster_id` — configured target channel;
+- `sender_id` — configured bot account and user ID represented by the access token;
+- `message` — up to 500 Unicode code points;
+- optional `reply_parent_message_id` — Twitch message ID of the message being replied to.
+
+The sender does not include `for_source_only` because Twitch rejects that parameter when using a User Access Token. It also does not expose pinning, announcements, or broadcaster-controlled moderation operations in this stage.
+
+### Result and retry policy
+
+The API response is converted into one stable discriminated result:
+- `status: sent` with `messageId` when `is_sent=true`;
+- `status: dropped` with the Twitch `drop_reason.code` and optional provider message when `is_sent=false`.
+
+A dropped result is an ordinary business result, not a transport failure. Examples include AutoMod, slow mode, duplicate messages, channel restrictions or account verification requirements. It is not retried.
+
+Only HTTP 401 triggers `TwitchTokenLifecycleService.refreshAfterUnauthorized(senderUserId, rejectedAccessToken)` and one retry using the returned access token. A second 401 fails. Network errors, timeouts, 403, 429 and 5xx are not automatically retried because the caller cannot safely assume whether a message was accepted before a connection failed.
+
+### Bounded Runtime send queue
+
+`server/src/chat/twitchChatSendQueue.ts` provides a FIFO queue owned by Runtime:
+- maximum 500 pending sends and one active send;
+- one message per second;
+- maximum 20 sends in a rolling 30-second window;
+- input is validated before consuming a queue slot;
+- optional `AbortSignal` removes a queued item before dispatch or aborts an active HTTP request;
+- Runtime shutdown rejects pending sends and aborts the active send before closing Twitch token services.
+
+The default rate is deliberately conservative, even though Twitch documents higher buckets for broadcaster/moderator/VIP senders. It avoids flooding the channel when automated responses arrive in bursts. The current MVP has one Runtime process and one bot identity; this limiter is process-local. Do not run multiple Runtime replicas for the same bot user until the limiter is moved to shared Redis coordination. The pending queue is volatile and is not a durable job store; durable chat orchestration belongs in the Runtime session stage.
+
+The queue and sender are instantiated only when `TWITCH_EVENTSUB_ENABLED=true`. No browser or API endpoint can send messages yet: Stage 5.3 will connect the queue to the Runtime chat session and its internal command path; Stage 5.4 will expose an authenticated thin Dashboard command.
+
+### Tests and acceptance
+
+Added unit tests for normal sends, replies, exact request identity, one-time 401 refresh, second 401, Twitch drop reasons, HTTP errors, 500-character Unicode validation, FIFO ordering, rolling rate cap, bounded queue, queued/active cancellation, shutdown and queue recovery after a failed send. Tests use fake HTTP and fake clocks; they do not send real messages to Twitch.
+
+**Stage 5.2 remains in progress until the CI workflow for its final commit passes typecheck, unit tests, production build, Docker build, existing PostgreSQL/Redis integration tests and Runtime health checks.**
+
+Official API reference: https://dev.twitch.tv/docs/api/reference/chat
+Rate limits: https://dev.twitch.tv/docs/chat

@@ -118,3 +118,12 @@ The WebSocket connection and subscription are created by Runtime. Events are nor
 
 
 Stage 5.1 EventSub receiver was accepted by GitHub Actions run 46092656388 (success). The run passed all 76 unit tests, six database/Redis integration tests, Compose validation, Docker build and API/Runtime readiness checks. Reconnect URLs are restricted to the official Twitch EventSub WSS host and /ws path. The receiver writes normalized chat messages to Redis Stream; Stage 5.3 will add the Runtime consumer group. Browser TMI and browser OAuth remain unchanged until the coordinated server-side chat cutover.
+
+
+## Helix chat sender — Stage 5.2
+
+The Runtime contains a server-only `TwitchHelixChatSender` and bounded `TwitchChatSendQueue`. Both are enabled alongside EventSub when `TWITCH_EVENTSUB_ENABLED=true` and use the configured `TWITCH_BOT_USER_ID` and `TWITCH_BROADCASTER_USER_ID`. They use the existing server-side user token with `user:write:chat`; the browser never receives the access token.
+
+The sender posts to Helix `/chat/messages`, supports `reply_parent_message_id`, validates the 500 Unicode-code-point limit, and returns either sent metadata or Twitch's `drop_reason`. It refreshes and retries exactly once on HTTP 401 only. Drop responses, network errors, 403 and 429 are not retried.
+
+The Runtime FIFO queue has up to 500 pending items, one active send, a conservative one-message-per-second pace and a 20-per-30-second rolling cap. An `AbortSignal` can cancel waiting work or abort an active HTTP request; the queue closes before the token lifecycle during shutdown. The current limiter is process-local for the single-Runtime MVP and is not a durable queue. Multiple Runtime replicas for the same bot identity require shared Redis limiter coordination before use. Stage 5.3 will connect this queue to the Runtime chat session/command pipeline; no frontend send endpoint is exposed yet.

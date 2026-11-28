@@ -11,6 +11,8 @@ import {
   TwitchTokenLifecycleService,
   type TwitchTokenLockRedisClient,
 } from '../auth/tokenLifecycleService.js';
+import { TwitchHelixChatSender } from '../chat/helixChatSender.js';
+import { TwitchChatSendQueue } from '../chat/twitchChatSendQueue.js';
 import {
   TwitchEventSubApiClient,
   TwitchEventSubClient,
@@ -26,6 +28,7 @@ interface RuntimeTokenServices {
 let shuttingDown = false;
 let tokenServices: RuntimeTokenServices | null = null;
 let eventSubClient: TwitchEventSubClient | null = null;
+let chatSendQueue: TwitchChatSendQueue | null = null;
 
 function createTokenServices(): RuntimeTokenServices | null {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET || !env.TOKEN_ENCRYPTION_KEY) {
@@ -63,6 +66,26 @@ function createTokenServices(): RuntimeTokenServices | null {
   });
 
   return { lifecycle, accountRepository };
+}
+
+function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueue | null {
+  if (!env.TWITCH_EVENTSUB_ENABLED) return null;
+
+  const sender = new TwitchHelixChatSender({
+    clientId: env.TWITCH_CLIENT_ID,
+    broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+    senderUserId: env.TWITCH_BOT_USER_ID,
+  }, services.lifecycle);
+
+  return new TwitchChatSendQueue(
+    (input, signal) => sender.sendMessage(input, signal),
+    {
+      maxPending: 500,
+      minIntervalMs: 1_000,
+      maxMessagesInWindow: 20,
+      windowMs: 30_000,
+    },
+  );
 }
 
 function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubClient | null {
@@ -148,10 +171,16 @@ const healthServer = createServer(async (req, res) => {
       status: health.ready ? 'ready' : 'not_ready',
       service: 'runtime',
       phase: 'foundation',
-      workloads: [{
-        name: 'twitchEventSub',
-        status: eventSubClient?.getState() ?? 'disabled',
-      }],
+      workloads: [
+        {
+          name: 'twitchEventSub',
+          status: eventSubClient?.getState() ?? 'disabled',
+        },
+        {
+          name: 'twitchChatSendQueue',
+          status: chatSendQueue ? (chatSendQueue.getSnapshot().closed ? 'stopped' : 'ready') : 'disabled',
+        },
+      ],
       checks: health.checks,
     }));
     return;
@@ -164,6 +193,7 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'Остановка Runtime Worker');
+  await chatSendQueue?.close();
   await eventSubClient?.stop();
   await tokenServices?.lifecycle.stop();
   const closeHttp = new Promise<void>((resolve) => healthServer.close(() => resolve()));
@@ -179,6 +209,7 @@ async function main(): Promise<void> {
   tokenServices = createTokenServices();
   if (tokenServices) {
     await tokenServices.lifecycle.start();
+    chatSendQueue = createChatSendQueue(tokenServices);
     eventSubClient = createEventSubClient(tokenServices);
     if (eventSubClient) {
       try {
@@ -209,6 +240,7 @@ process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
 main().catch(async (error: unknown) => {
   logger.fatal({ err: error }, 'Не удалось запустить Runtime Worker');
+  await chatSendQueue?.close();
   await eventSubClient?.stop();
   await tokenServices?.lifecycle.stop();
   await Promise.allSettled([closeRedis(), closeDatabase()]);
