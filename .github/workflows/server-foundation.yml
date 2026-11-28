@@ -69,7 +69,8 @@ jobs:
           docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
             | jq -e '
                 (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
-                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI"))
+                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
+                (.services.migrate.environment | has("CORS_ORIGINS"))
               '
 
       - name: Build server image
