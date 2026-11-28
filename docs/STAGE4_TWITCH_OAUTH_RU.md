@@ -553,3 +553,8 @@ Production config теперь требует HTTPS для всех `CORS_ORIGIN
 - Production requires HTTPS for Dashboard CORS origins and Twitch callback.
 - Runtime's EventSub revocation handler tolerates a Twitch revocation push arriving after the account was already disconnected locally.
 - Docker Compose now supplies Twitch OAuth credentials to Runtime as well as API; the migration service does not receive Twitch app secrets.
+
+
+#### Twitch revoke response handling
+
+The disconnect endpoint treats only HTTP 400 from Twitch revoke as an already-invalid access token, and only because Twitch documents that response as "valid client ID, invalid token". HTTP 404 means the configured Client ID is invalid; local ciphertext is preserved and the endpoint returns a retryable failure so a configuration error cannot erase the account's credentials. The integration test covers transient 503, invalid-client 404 and already-invalid-token 400.

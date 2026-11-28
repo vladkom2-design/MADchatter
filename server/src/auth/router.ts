@@ -319,12 +319,12 @@ export function createTwitchAuthRouter(options: TwitchAuthRouterOptions) {
       try {
         await options.oauthClient.revokeAccessToken(credentials.accessToken);
       } catch (error) {
-        // A 400/401 from the revoke endpoint means Twitch no longer recognizes
-        // this access token. Local disconnection is still safe and idempotent.
+        // Twitch documents 400 as "valid client id, invalid token". A 404
+        // means the Client ID is invalid, so do not wipe locally stored tokens.
         const tokenAlreadyInvalid =
           error instanceof TwitchOAuthError &&
           error.code === 'oauth_rejected' &&
-          (error.status === 400 || error.status === 401);
+          error.status === 400;
         if (!tokenAlreadyInvalid) throw error;
       }
 

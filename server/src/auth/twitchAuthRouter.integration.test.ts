@@ -231,7 +231,25 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     const stillConnectedBody = await stillConnectedMe.json() as { botAccount: { twitchUserId: string } | null };
     assert.equal(stillConnectedBody.botAccount?.twitchUserId, twitchUserId);
 
-    revokeStatus = 200;
+    // A bad client ID (404) is not evidence that the stored access token is
+    // invalid; keep local credentials so the operator can fix configuration.
+    revokeStatus = 404;
+    const invalidClientDisconnect = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
+      method: 'POST',
+      headers: { Origin: dashboardOrigin, Cookie: sessionCookiePair },
+    });
+    assert.equal(invalidClientDisconnect.status, 503);
+    assert.equal(revokeCalls, 2);
+
+    const stillConnectedAfterClientError = await fetch(baseUrl + '/api/me', {
+      headers: { Cookie: sessionCookiePair },
+    });
+    const stillConnectedAfterClientBody = await stillConnectedAfterClientError.json() as { botAccount: { twitchUserId: string } | null };
+    assert.equal(stillConnectedAfterClientBody.botAccount?.twitchUserId, twitchUserId);
+
+    // HTTP 400 is Twitch's documented response for a valid client ID and an
+    // already-invalid access token; local disconnect can safely complete.
+    revokeStatus = 400;
     const disconnectResponse = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
       method: 'POST',
       headers: {
@@ -244,7 +262,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.deepEqual(JSON.parse(disconnectBody), { success: true, disconnected: true });
     assert.equal(disconnectBody.includes(accessToken), false);
     assert.equal(disconnectBody.includes(refreshToken), false);
-    assert.equal(revokeCalls, 2);
+    assert.equal(revokeCalls, 3);
 
     const repeatedDisconnect = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
       method: 'POST',
@@ -252,7 +270,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     });
     assert.equal(repeatedDisconnect.status, 200);
     assert.deepEqual(await repeatedDisconnect.json(), { success: true, disconnected: false });
-    assert.equal(revokeCalls, 2);
+    assert.equal(revokeCalls, 3);
 
     const afterDisconnectMe = await fetch(baseUrl + '/api/me', {
       headers: { Cookie: sessionCookiePair },

@@ -66,7 +66,7 @@ jobs:
       - name: Verify Twitch OAuth environment is present in API and Runtime containers
         shell: bash
         run: |
-          docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
+          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
             | jq -e '
                 (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
                 (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
