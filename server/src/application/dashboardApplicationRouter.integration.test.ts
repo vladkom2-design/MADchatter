@@ -117,7 +117,13 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       action: 'deliberate_silence',
       confidence: '0.910',
       reasonCode: 'deliberate_silence',
-      decisionPayload: { prompt: 'must-never-be-returned' },
+      decisionPayload: {
+        prompt: 'must-never-be-returned',
+        candidateText: 'private shadow draft must never be returned',
+        provider: { name: 'openai', model: 'gpt-test' },
+        usage: { inputTokens: 123, outputTokens: 45, totalTokens: 168 },
+        wouldSend: true,
+      },
     }).returning({ id: channelDecisions.id });
     assert.ok(decision);
     await db.insert(responseSendIntents).values({
@@ -193,11 +199,21 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(initialState.automation.reason, 'channel_ai_disabled');
     assert.equal(initialState.settings.aiEnabled, false);
     assert.equal(initialState.decisions[0].reasonCode, 'deliberate_silence');
+    assert.equal(initialState.decisions[0].providerName, 'openai');
+    assert.equal(initialState.decisions[0].model, 'gpt-test');
+    assert.deepEqual(initialState.decisions[0].usage, { inputTokens: 123, outputTokens: 45, totalTokens: 168 });
+    assert.equal(initialState.decisions[0].wouldSend, true);
+    assert.equal(initialState.usageSummary.evaluations, 1);
+    assert.equal(initialState.usageSummary.inputTokens, 123);
+    assert.equal(initialState.usageSummary.outputTokens, 45);
+    assert.equal(initialState.usageSummary.totalTokens, 168);
+    assert.equal(initialState.usageSummary.sent, 1);
     assert.equal(initialState.sendIntents[0].status, 'sent');
     const serialized = JSON.stringify(initialState);
     assert.equal(serialized.includes('generated private response'), false);
     assert.equal(serialized.includes('must-never-be-returned'), false);
     assert.equal(serialized.includes('decisionPayload'), false);
+    assert.equal(serialized.includes('private shadow draft'), false);
 
     const saved = await fetch(baseUrl + '/api/application/settings', {
       method: 'PUT',
