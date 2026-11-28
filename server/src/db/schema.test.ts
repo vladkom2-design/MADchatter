@@ -8,6 +8,7 @@ const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const migrationPath = join(currentDirectory, '../../migrations/0001_foundation.sql');
 const lifecycleMigrationPath = join(currentDirectory, '../../migrations/0002_twitch_account_auth_status.sql');
 const dashboardCursorMigrationPath = join(currentDirectory, '../../migrations/0003_outbox_dashboard_chat_cursor.sql');
+const outboxDeliveryMigrationPath = join(currentDirectory, '../../migrations/0004_outbox_consumer_deliveries.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -80,4 +81,19 @@ test('Dashboard outbox cursor index matches the Drizzle schema', async () => {
   assert.ok(sql.includes("event_type = 'twitch.chat.message.received'"));
   assert.ok(drizzleSchema.includes("index('outbox_events_session_chat_cursor_idx')"));
   assert.ok(drizzleSchema.includes('table.aggregateId, table.createdAt, table.id'));
+});
+
+
+test('Outbox consumer delivery migration and Drizzle schema enforce leased, consumer-scoped delivery state', async () => {
+  const sql = await readFile(outboxDeliveryMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('CREATE TABLE outbox_consumer_deliveries'));
+  assert.ok(sql.includes('PRIMARY KEY (consumer_name, outbox_event_id)'));
+  assert.ok(sql.includes("CHECK (status IN ('pending', 'processing', 'delivered', 'dead_letter'))"));
+  assert.ok(sql.includes('outbox_consumer_deliveries_pending_idx'));
+  assert.ok(sql.includes('outbox_consumer_deliveries_expired_lease_idx'));
+  assert.ok(drizzleSchema.includes("pgTable('outbox_consumer_deliveries'"));
+  assert.ok(drizzleSchema.includes("primaryKey({ name: 'outbox_consumer_deliveries_pkey'"));
+  assert.ok(drizzleSchema.includes("index('outbox_consumer_deliveries_pending_idx')"));
 });

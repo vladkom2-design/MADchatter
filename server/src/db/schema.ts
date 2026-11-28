@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, customType, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, check, customType, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, primaryKey } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
@@ -140,6 +140,32 @@ export const outboxEvents = pgTable('outbox_events', {
   check('outbox_events_attempt_count_check', sql`${table.attemptCount} >= 0`),
 ]);
 
+export const outboxConsumerDeliveries = pgTable('outbox_consumer_deliveries', {
+  consumerName: text('consumer_name').notNull(),
+  outboxEventId: uuid('outbox_event_id').notNull().references(() => outboxEvents.id, { onDelete: 'cascade' }),
+  status: text('status').$type<'pending' | 'processing' | 'delivered' | 'dead_letter'>().notNull().default('pending'),
+  attemptCount: bigint('attempt_count', { mode: 'number' }).notNull().default(0),
+  availableAt: timestamp('available_at', { withTimezone: true }).notNull().defaultNow(),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  deadLetteredAt: timestamp('dead_lettered_at', { withTimezone: true }),
+  lastErrorCode: text('last_error_code'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: 'outbox_consumer_deliveries_pkey', columns: [table.consumerName, table.outboxEventId] }),
+  index('outbox_consumer_deliveries_pending_idx').on(table.consumerName, table.availableAt, table.outboxEventId)
+    .where(sql\`\${table.status} = 'pending'\`),
+  index('outbox_consumer_deliveries_expired_lease_idx').on(table.consumerName, table.leaseUntil)
+    .where(sql\`\${table.status} = 'processing'\`),
+  check('outbox_consumer_deliveries_status_check', sql\`\${table.status} IN ('pending', 'processing', 'delivered', 'dead_letter')\`),
+  check('outbox_consumer_deliveries_attempt_count_check', sql\`\${table.attemptCount} >= 0\`),
+  check('outbox_consumer_deliveries_lease_check', sql\`(\${table.status} = 'processing' AND \${table.leaseOwner} IS NOT NULL AND \${table.leaseUntil} IS NOT NULL) OR (\${table.status} <> 'processing' AND \${table.leaseOwner} IS NULL AND \${table.leaseUntil} IS NULL)\`),
+  check('outbox_consumer_deliveries_delivered_check', sql\`(\${table.status} = 'delivered' AND \${table.deliveredAt} IS NOT NULL) OR (\${table.status} <> 'delivered' AND \${table.deliveredAt} IS NULL)\`),
+  check('outbox_consumer_deliveries_dead_letter_check', sql\`(\${table.status} = 'dead_letter' AND \${table.deadLetteredAt} IS NOT NULL) OR (\${table.status} <> 'dead_letter' AND \${table.deadLetteredAt} IS NULL)\`),
+]);
+
 export const runtimeInbox = pgTable('runtime_inbox', {
   eventId: text('event_id').primaryKey(),
   consumer: text('consumer').notNull(),
@@ -147,4 +173,4 @@ export const runtimeInbox = pgTable('runtime_inbox', {
   resultCode: text('result_code').notNull(),
 });
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, runtimeInbox };
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, outboxConsumerDeliveries, runtimeInbox };
