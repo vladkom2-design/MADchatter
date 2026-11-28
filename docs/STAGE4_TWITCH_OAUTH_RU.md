@@ -195,7 +195,7 @@ GitHub Actions run 46086329668 завершился success на HEAD af1e3e8128
 
 После этого запуска обнаружено, что server/package.json перечислял только прежние test files. Test script исправлен и теперь явно включает src/auth/tokenCrypto.test.ts вместе с config и db tests. Новый CI run для полного набора из 14 тестов требуется подтвердить отдельно. До его завершения пять crypto tests не считаются прошедшими.
 
-Эти функции пока являются независимым криптографическим слоем; они ещё не подключены к OAuth routes или Twitch account repository. TOKEN_ENCRYPTION_KEY не читается автоматически этим helper — сервисный слой должен вызвать decodeTokenEncryptionKey(config.TOKEN_ENCRYPTION_KEY) и передавать context с правильным user id, purpose и key version.
+На момент первоначального Slice 4.1 эти функции были независимым криптографическим слоем и ещё не были подключены к OAuth routes или Twitch account repository. Последующие slices добавили account repository, OAuth routes и Runtime token lifecycle. TOKEN_ENCRYPTION_KEY не читается автоматически этим helper — сервисный слой должен вызвать decodeTokenEncryptionKey(config.TOKEN_ENCRYPTION_KEY) и передавать context с правильным user id, purpose и key version.
 
 
 
@@ -474,7 +474,7 @@ Unit coverage проверяет реактивный refresh, ротацию о
 
 Migration runner теперь применяет две версии схемы. Первая миграция создаёт девять Foundation tables; вторая добавляет `auth_status`, `reauth_required_at` и индекс активных аккаунтов для validation. Существующие encrypted credentials не перезаписываются.
 
-Важно: Stage 4.7 предоставляет Runtime service и точку интеграции для будущих серверных Twitch API/Chat consumers. Сами Twitch Chat read/send и retry wrapper ещё не перенесены — это следующий Stage 5. Frontend остаётся тонким и не получает Twitch tokens.
+Историческая граница на момент Stage 4.7: Runtime token lifecycle был готов, но Twitch Chat read/send и retry wrapper ещё не были перенесены. Это было завершено в Stage 5.5; актуальный статус Twitch transport см. в [Stage 5](STAGE5_TWITCH_CHAT_RU.md) и [roadmap](SERVER_ROADMAP_RU.md).
 
 Официальные правила Twitch, использованные для lifecycle:
 - validate access tokens при старте и затем ежечасно: https://dev.twitch.tv/docs/authentication/validate-tokens/
@@ -495,12 +495,12 @@ All workflow steps passed:
 - API and Runtime container startup and readiness checks;
 - environment cleanup.
 
-Stage 4.7 is accepted. Next: Stage 5 — server-side Twitch Chat read/send, using the Runtime-owned token lifecycle service. Do not remove browser TMI/token consumers until the server Chat cutover is complete.
+Stage 4.7 was accepted with the Stage 5 server-side Twitch Chat migration as its planned successor. Stage 5.5 subsequently completed the cutover; this paragraph is retained as the historical acceptance plan. The current roadmap is [SERVER_ROADMAP_RU.md](SERVER_ROADMAP_RU.md).
 
 
-## Next stage
+## Historical Stage 5 plan (completed)
 
-Stage 5 Twitch Chat architecture and migration slices: [STAGE5_TWITCH_CHAT_RU.md](STAGE5_TWITCH_CHAT_RU.md).
+The original Stage 5 Twitch Chat architecture and migration plan is preserved in [STAGE5_TWITCH_CHAT_RU.md](STAGE5_TWITCH_CHAT_RU.md). Stage 5.5 is now accepted; see [the current roadmap](SERVER_ROADMAP_RU.md).
 
 
 ## OAuth scope update for Stage 5.1

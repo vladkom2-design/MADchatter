@@ -192,7 +192,7 @@ The queue and sender are instantiated only when `TWITCH_EVENTSUB_ENABLED=true` a
 
 Added unit tests for normal sends, replies, exact request identity, one-time 401 refresh, second 401, Twitch drop reasons, HTTP errors, 500-character Unicode validation, FIFO ordering, rolling rate cap, bounded queue, queued/active cancellation, shutdown and queue recovery after a failed send. Tests use fake HTTP and fake clocks; they do not send real messages to Twitch.
 
-**Stage 5.2 remains in progress until the CI workflow for its final commit passes typecheck, unit tests, production build, Docker build, existing PostgreSQL/Redis integration tests and Runtime health checks.**
+**Historical Stage 5.2 gate at the time of drafting:** the slice remained in progress until its final CI workflow passed typecheck, unit tests, production build, Docker build, PostgreSQL/Redis integration tests and Runtime health checks. Stage 5.2 and the subsequent Stage 5 slices were later accepted.
 
 Official API reference: https://dev.twitch.tv/docs/api/reference/chat
 Rate limits: https://dev.twitch.tv/docs/chat
@@ -401,5 +401,5 @@ Stage 5.5 is therefore closed for the current single-owner/single-channel MVP. T
 - Twitch MVP still uses one server-managed bot identity per owner.
 - Do not run multiple Runtime replicas for the same bot identity; shared Redis send-rate coordination is not implemented yet.
 - Kick and Joystick continue using their existing frontend transports.
-- The server-side application/AI pipeline has not yet been connected to incoming Twitch messages; that is the next stage.
+- Historical note at the close of Stage 5.5: the server-side application/AI pipeline had not yet been connected to incoming Twitch messages. Stage 6.7 subsequently attached ChannelDecisionOutboxConsumer to the active Runtime session; Stage 6.8 adds shadow mode and operational observability.
 - Live send/receive acceptance does not mean autonomous AI sending should be enabled by default.
