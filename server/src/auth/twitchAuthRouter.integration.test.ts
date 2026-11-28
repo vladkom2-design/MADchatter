@@ -43,7 +43,6 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
 
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
   let server: ReturnType<express.Express['listen']> | undefined;
-  let ownerId: string | null = null;
 
   const fakeTwitchFetch: TwitchFetch = async (input, _init) => {
     const url = String(input);
@@ -138,7 +137,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.equal(callbackResponse.status, 200);
     const callbackHtml = await callbackResponse.text();
     assert.match(callbackHtml, /OAUTH_AUTH_SUCCESS/);
-    assert.match(callbackHtml, new RegExp(dashboardOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.ok(callbackHtml.includes(dashboardOrigin));
     assert.equal(callbackHtml.includes(accessToken), false);
     assert.equal(callbackHtml.includes(refreshToken), false);
     assert.equal(callbackHtml.includes('route-test-authorization-code'), false);
@@ -164,7 +163,6 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
       session: { expiresAt: string };
     };
 
-    ownerId = me.user.id;
     assert.equal(me.user.login, twitchLogin);
     assert.equal(me.botAccount.twitchUserId, twitchUserId);
     assert.equal(me.botAccount.login, twitchLogin);
@@ -207,10 +205,16 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
       });
     }
 
-    if (ownerId) {
-      await db.delete(webSessions).where(eq(webSessions.ownerId, ownerId)).catch(() => undefined);
+    const [owner] = await db
+      .select({ id: appUsers.id })
+      .from(appUsers)
+      .where(eq(appUsers.twitchUserId, twitchUserId))
+      .limit(1)
+      .catch(() => []);
+    if (owner) {
+      await db.delete(webSessions).where(eq(webSessions.ownerId, owner.id)).catch(() => undefined);
       await db.delete(twitchAccounts).where(eq(twitchAccounts.twitchUserId, twitchUserId)).catch(() => undefined);
-      await db.delete(appUsers).where(eq(appUsers.id, ownerId)).catch(() => undefined);
+      await db.delete(appUsers).where(eq(appUsers.id, owner.id)).catch(() => undefined);
     }
 
     await redis.quit();
