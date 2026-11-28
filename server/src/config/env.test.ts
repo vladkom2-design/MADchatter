@@ -20,7 +20,13 @@ test('parseEnv принимает минимальную конфигураци�
 test('parseEnv отклоняет wildcard CORS', () => assert.throws(() => parseEnv({ ...base, CORS_ORIGINS: '*' }), /wildcard запрещён/));
 
 test('parseEnv требует Secure cookie в production', () => {
-  assert.throws(() => parseEnv({ ...base, NODE_ENV: 'production', SESSION_COOKIE_SECURE: 'false' }), /SESSION_COOKIE_SECURE должен быть true/);
+  const productionBase = {
+    ...base,
+    NODE_ENV: 'production',
+    CORS_ORIGINS: 'https://dashboard.example.test',
+    TWITCH_REDIRECT_URI: 'https://api.example.test/auth/twitch/callback',
+  };
+  assert.throws(() => parseEnv({ ...productionBase, SESSION_COOKIE_SECURE: 'false' }), /SESSION_COOKIE_SECURE должен быть true/);
 });
 
 test('parseEnv проверяет 32-байтовый ключ шифрования, если он задан', () => {
@@ -41,16 +47,19 @@ test('ошибки env validation не раскрывают переданное
 
 
 test('parseEnv requires a token encryption key in production', () => {
-  assert.throws(() => parseEnv({
+  const productionBase = {
     ...base,
     NODE_ENV: 'production',
     SESSION_COOKIE_SECURE: 'true',
+    CORS_ORIGINS: 'https://dashboard.example.test',
+    TWITCH_REDIRECT_URI: 'https://api.example.test/auth/twitch/callback',
+  };
+  assert.throws(() => parseEnv({
+    ...productionBase,
     TOKEN_ENCRYPTION_KEY: '',
   }), /TOKEN_ENCRYPTION_KEY обязателен/);
   assert.doesNotThrow(() => parseEnv({
-    ...base,
-    NODE_ENV: 'production',
-    SESSION_COOKIE_SECURE: 'true',
+    ...productionBase,
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
   }));
 });
