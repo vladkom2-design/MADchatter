@@ -106,7 +106,7 @@ Stage 5 design is documented in [docs/STAGE5_TWITCH_CHAT_RU.md](../docs/STAGE5_T
 
 ## EventSub receiver — Stage 5.1
 
-The Runtime can be configured to receive chat using Twitch EventSub WebSocket and enqueue normalized events into Redis Stream. These settings are for deployment preparation. **Keep `TWITCH_EVENTSUB_ENABLED=false` in production until Stage 5.4 exposes authenticated Dashboard event delivery and the complete server rollout is tested.** Stage 5.3 now supplies a leased Runtime Chat Session, Redis consumer group and durable PostgreSQL inbox/outbox handoff.
+The Runtime can be configured to receive chat using Twitch EventSub WebSocket and enqueue normalized events into Redis Stream. These settings are for deployment preparation. **Keep `TWITCH_EVENTSUB_ENABLED=false` in production until the Stage 5.5 coordinated Dashboard cutover and live one-channel smoke test are complete.** Stage 5.3 now supplies a leased Runtime Chat Session, Redis consumer group and durable PostgreSQL inbox/outbox handoff.
 
 - `TWITCH_EVENTSUB_ENABLED=true`
 - `TWITCH_BOT_USER_ID` — exact Twitch user ID represented by the server-side user access token
@@ -126,7 +126,7 @@ The Runtime contains a server-only `TwitchHelixChatSender` and bounded `TwitchCh
 
 The sender posts to Helix `/chat/messages`, supports `reply_parent_message_id`, validates the 500 Unicode-code-point limit, and returns either sent metadata or Twitch's `drop_reason`. It refreshes and retries exactly once on HTTP 401 only. Drop responses, network errors, 403 and 429 are not retried.
 
-The Runtime FIFO queue has up to 500 pending items, one active send, a conservative one-message-per-second pace and a 20-per-30-second rolling cap. An `AbortSignal` can cancel waiting work or abort an active HTTP request; the queue closes before the token lifecycle during shutdown. The current limiter is process-local for the single-Runtime MVP and is not a durable queue. Multiple Runtime replicas for the same bot identity require shared Redis limiter coordination before use. The queue is now session-bound and is closed/cancelled as part of Runtime session stop. No frontend send endpoint is exposed yet; Stage 5.4 will add an authenticated thin Dashboard command.
+The Runtime FIFO queue has up to 500 pending items, one active send, a conservative one-message-per-second pace and a 20-per-30-second rolling cap. An `AbortSignal` can cancel waiting work or abort an active HTTP request; the queue closes before the token lifecycle during shutdown. The current limiter is process-local for the single-Runtime MVP and is not a durable queue. Multiple Runtime replicas for the same bot identity require shared Redis limiter coordination before use. The queue is now session-bound and is closed/cancelled as part of Runtime session stop. Stage 5.4 now exposes an authenticated thin Dashboard command; the live chat UI remains on the legacy path until Stage 5.5.
 
 
 ## Account disconnection and production origins
@@ -137,7 +137,7 @@ Production configuration requires HTTPS for Dashboard CORS origins and `TWITCH_R
 
 
 
-The EventSub switch must remain false on the live deployment until Stage 5.4 Dashboard delivery and end-to-end rollout are accepted. Stage 5.3 now has the consumer group and PostgreSQL handoff; pending Redis entries are retained until durable commit and atomic ACK/DEL. Do not run multiple Runtime replicas for the same bot user before shared Redis send rate limiting is implemented.
+The EventSub switch must remain false on the live deployment until the Stage 5.5 Dashboard cutover and live one-channel smoke test are complete. Stage 5.4 Dashboard delivery is CI-accepted; Stage 5.3's consumer group and PostgreSQL handoff retain pending Redis entries until durable commit and atomic ACK/DEL. Do not run multiple Runtime replicas for the same bot user before shared Redis send rate limiting is implemented.
 
 
 Compose wiring audit: Twitch Client ID and Client Secret are passed to API and Runtime only. Twitch Redirect URI is passed to API and Runtime and also to the migration service because the shared production environment parser validates it. The migration service also receives the non-secret CORS origin required by that parser, but receives no Twitch app secret. CI checks the rendered Compose configuration using docker compose --profile tools config --format json. Production examples use HTTPS for Dashboard origin and Twitch callback.
@@ -158,7 +158,7 @@ Redis source records are not trimmed automatically because trimming can delete p
 
 On Runtime stop, the Helix send queue is closed first, the EventSub socket stops accepting new frames and drains queued callbacks for up to 15 seconds, then the consumer is stopped and the lease is released. Runtime Docker stop grace is 45 seconds. If both PostgreSQL and Redis are unavailable until the drain deadline, in-memory retry work is cancelled and cannot be guaranteed durable; at least one durable store must recover to preserve the event.
 
-The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 adds authenticated Dashboard delivery and the thin chat send endpoint; Stage 5.5 performs the coordinated frontend cutover. Do not move Twitch transport, capture or AI work into the browser.
+The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 has added and CI-verified authenticated Dashboard delivery and the thin chat send endpoint; Stage 5.5 performs the coordinated frontend cutover. Do not move Twitch transport, capture or AI work into the browser.
 
 
 ## Stage 5.3 acceptance
@@ -182,3 +182,16 @@ The browser continues to use the legacy Twitch integration until Stage 5.5. Do n
 ### Dashboard adapter
 
 The frontend adapter lives in `src/lib/serverChat.ts`. Use `connectServerChat({ onMessage, onStatus, ... })` for the native credentialed EventSource and `sendServerChatMessage({ message, replyParentMessageId? })` for outgoing chat. The adapter uses `/api/chat/*` by default and never reads Twitch credentials. Same-origin deployments should reverse-proxy those routes to the new API; local Vite config routes only `/api/chat` to `localhost:8080`, leaving legacy API routes on port 3000 until Stage 5.5. For a separate API origin, set the public `VITE_SERVER_API_URL` value to that origin; CORS and cookie credentials must be configured on the server.
+
+## Stage 5.4 acceptance
+
+GitHub Actions run [46146621745](https://github.com/vladkom2-design/MADchatter/actions/runs/46146621745) passed for commit `3f79b745e90358163ff93c48a315f976eb3109df`.
+
+- Dashboard typecheck, 73/73 regression suites and frontend production build passed.
+- Server typecheck, 120/120 unit tests and production build passed.
+- Docker image and Compose validation passed.
+- 8/8 PostgreSQL/Redis integration tests passed, including authenticated Dashboard SSE across Runtime generations, cursor replay and the Runtime send bridge.
+- Three migrations applied; the idempotent rerun preserved all three records.
+- API and Runtime containers passed readiness checks; the temporary integration environment was cleaned up.
+
+No live Twitch message was sent. Leave EventSub disabled until Stage 5.5 completes the coordinated UI cutover and live one-channel smoke test.

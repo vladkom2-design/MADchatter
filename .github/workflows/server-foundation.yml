@@ -209,7 +209,7 @@ jobs:
           table_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('app_users','twitch_accounts','web_sessions','channels','channel_settings','channel_sessions','session_events','outbox_events','runtime_inbox');")"
           test "$migration_count" = "3"
           test "$table_count" = "9"
-          echo "API and Runtime are ready; two migrations created the nine Foundation tables."
+          echo "API and Runtime are ready; three migrations are applied and the nine Foundation tables are present."
 
       - name: Show container logs on failure
         if: failure()

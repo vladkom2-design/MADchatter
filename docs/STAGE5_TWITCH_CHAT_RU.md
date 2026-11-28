@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stages 5.1–5.3 completed and CI-verified; Stage 5.4 API-to-Dashboard delivery and thin frontend adapter implemented; CI acceptance pending; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stages 5.1–5.4 completed and CI-verified; Stage 5.4 accepted by GitHub Actions run 46146621745; the thin adapter is ready, but the live chat UI remains on the legacy path until Stage 5.5.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -108,7 +108,7 @@ Only after 5.1–5.4 pass integration:
  
 ## Stage 5.1 — EventSub WebSocket transport
 
-Runtime supports one configured bot identity and one broadcaster channel. **Keep `TWITCH_EVENTSUB_ENABLED=false` in the live deployment until Stage 5.4 adds authenticated Dashboard event delivery and the end-to-end rollout is tested.** Stage 5.3 now includes a Runtime session lease, Redis Stream consumer group, PostgreSQL inbox/outbox durable handoff, pending recovery and session-generation fencing. It still does not expose chat events to the Dashboard or run the future AI/decision workers.
+Runtime supports one configured bot identity and one broadcaster channel. **Keep `TWITCH_EVENTSUB_ENABLED=false` in the live deployment until the Stage 5.5 coordinated frontend cutover and live one-channel smoke test are complete.** Stage 5.3 now includes a Runtime session lease, Redis Stream consumer group, PostgreSQL inbox/outbox durable handoff, pending recovery and session-generation fencing. It still does not expose chat events to the Dashboard or run the future AI/decision workers.
 
 ```dotenv
 TWITCH_EVENTSUB_ENABLED=true
@@ -125,7 +125,7 @@ The implementation consists of:
 
 Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged only when it is WSS on the exact official host `eventsub.wss.twitch.tv`, standard WSS port, and either root path `/` (as shown in Twitch's reconnect example) or `/ws` (the initial connection path); subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
 
-Stage 5.1 deliberately stopped at the Redis Stream boundary; Stage 5.3 now adds the Runtime consumer group and durable PostgreSQL handoff. Stage 5.4 will stream sanitized events to the Dashboard. Redis entries are retained until the consumer commits the inbox/outbox transaction, then XACK and XDEL happen atomically. This avoids trimming unconsumed pending entries; monitor Redis disk usage and consumer lag during outages. EventSub dedupe markers expire after 24 hours, while PostgreSQL inbox IDs provide durable idempotency.
+Stage 5.1 deliberately stopped at the Redis Stream boundary; Stage 5.3 adds the Runtime consumer group and durable PostgreSQL handoff. Stage 5.4 now streams sanitized events from the PostgreSQL outbox to the Dashboard. Redis entries are retained until the consumer commits the inbox/outbox transaction, then XACK and XDEL happen atomically. This avoids trimming unconsumed pending entries; monitor Redis disk usage and consumer lag during outages. EventSub dedupe markers expire after 24 hours, while PostgreSQL inbox IDs provide durable idempotency.
 
 **Stage 5.1 accepted.** GitHub Actions run 46092656388 for commit 4dee4e7fa5ee27a7375fa5217a6cc29abf267e24 completed with success.
 
@@ -186,7 +186,7 @@ Only HTTP 401 triggers `TwitchTokenLifecycleService.refreshAfterUnauthorized(sen
 
 The default rate is deliberately conservative, even though Twitch documents higher buckets for broadcaster/moderator/VIP senders. It avoids flooding the channel when automated responses arrive in bursts. The current MVP has one Runtime process and one bot identity; this limiter is process-local. Do not run multiple Runtime replicas for the same bot user until the limiter is moved to shared Redis coordination. The pending queue is volatile and is not a durable job store; durable chat orchestration belongs in the Runtime session stage.
 
-The queue and sender are instantiated only when `TWITCH_EVENTSUB_ENABLED=true` and are now owned by a leased Runtime Chat Session. Session stop closes the queue and aborts active/pending sends. No browser or API endpoint can send messages yet; Stage 5.4 will expose an authenticated thin Dashboard command.
+The queue and sender are instantiated only when `TWITCH_EVENTSUB_ENABLED=true` and are now owned by a leased Runtime Chat Session. Session stop closes the queue and aborts active/pending sends. The API exposes an authenticated thin Dashboard command through the private Runtime bridge; the chat UI itself is switched in Stage 5.5.
 
 ### Tests and acceptance
 
@@ -268,7 +268,7 @@ The PostgreSQL outbox is a durable acceptance boundary, not the AI/decision engi
 
 ### Remaining work intentionally assigned to later stages
 
-- **Stage 5.4:** authenticated server-to-Dashboard SSE/WebSocket with sanitized chat/status events and a thin server-side send command. The browser remains a panel and must not own Twitch transport.
+- **Stage 5.4 — accepted:** authenticated server-to-Dashboard SSE with sanitized chat/status events, replay cursor and thin server-side send command. The browser remains a panel and does not own Twitch transport.
 - **Stage 5.5:** coordinated frontend cutover; only then remove browser TMI/IRC, Implicit Grant and browser token persistence.
 - **Shared scaling:** Helix send rate coordination is process-local. Do not run multiple Runtime replicas for the same bot identity until shared Redis rate limiting and explicit replica rollout are implemented.
 - **Media/AI stages:** Streamlink/FFmpeg, audio/STT/video frames, AI orchestration, context/memory and response guard remain server-side future workloads. They must not be moved into browser execution.
@@ -276,7 +276,7 @@ The PostgreSQL outbox is a durable acceptance boundary, not the AI/decision engi
 
 ### Operational safety boundary
 
-Keep TWITCH_EVENTSUB_ENABLED=false in the live deployment until Stage 5.4 authenticated event delivery and the end-to-end server rollout are accepted. Stage 5.3 now has a Runtime consumer, but the Dashboard has not yet been connected to receive messages/statuses.
+Keep TWITCH_EVENTSUB_ENABLED=false in the live deployment until the Stage 5.5 coordinated Dashboard cutover and live one-channel smoke test are complete. Stage 5.4's authenticated event delivery and send command are CI-accepted, but the live Dashboard UI has not yet switched to them.
 
 Do not run multiple Runtime replicas for the same bot identity before shared Redis send rate limiting is implemented. Redis pending records are intentionally not trimmed; monitor Redis disk usage and consumer recovery status during prolonged PostgreSQL outages.
 
@@ -300,7 +300,7 @@ No live Twitch chat messages were sent; Twitch HTTP/WebSocket interactions remai
 
 ### Stage 5.3 scope boundary
 
-The PostgreSQL outbox is the durable handoff to the future application/AI pipeline. Stage 5.3 does not yet execute AI/decision logic and does not yet deliver events to the Dashboard. Those remain later server-side work. Stage 5.4 adds authenticated event delivery and a thin send command; Stage 5.5 performs the coordinated frontend cutover.
+The PostgreSQL outbox is the durable handoff to the future application/AI pipeline. Stage 5.3 does not execute AI/decision logic. Stage 5.4 now delivers authenticated events to the Dashboard and exposes a thin send command; Stage 5.5 performs the coordinated frontend cutover.
 
 
 ## Stage 5.4 implementation — API event delivery and thin Dashboard adapter
@@ -339,7 +339,7 @@ The Stage 5.4 server slice adds two Dashboard-facing endpoints and one private R
 | `POST /api/chat/messages` | Send a message or reply | HttpOnly session + exact Origin |
 | `POST /internal/chat/send` | Runtime Helix queue command | Private network + constant-time bearer secret |
 
-Stage 5.4 remains in progress until typecheck, unit tests, real PostgreSQL/Redis integration, Docker/Compose validation and Runtime/API readiness all pass in GitHub Actions.
+Stage 5.4 acceptance details are recorded below.
 
 
 ### Dashboard adapter contract
@@ -347,3 +347,16 @@ Stage 5.4 remains in progress until typecheck, unit tests, real PostgreSQL/Redis
 `src/lib/serverChat.ts` is the thin browser-side adapter. It exposes `connectServerChat()` for native EventSource delivery and `sendServerChatMessage()` for the authenticated API command. EventSource is created with `withCredentials: true`, so the existing HttpOnly browser session is used; native EventSource owns its reconnect and `Last-Event-ID` behavior. The adapter has no TMI dependency, Twitch tokens, local send queue, polling, scheduling or AI behavior.
 
 For same-origin/reverse-proxy deployments it uses relative `/api/chat/*` routes. In local Vite development, only `/api/chat` is proxied to the new API on `localhost:8080`; other legacy `/api` routes continue to target `server.ts` on port 3000. Set the public, non-secret `VITE_SERVER_API_URL` to an API origin only when Dashboard and API are hosted on different origins. A separate API origin must be same-site with the Dashboard (for example, sibling subdomains) for the existing SameSite=Lax session cookie to be sent; the API must allow the exact Dashboard origin and credentials. The adapter is intentionally not wired into the live chat UI until Stage 5.5.
+
+**Stage 5.4 accepted:** GitHub Actions run [46146621745](https://github.com/vladkom2-design/MADchatter/actions/runs/46146621745), commit `3f79b745e90358163ff93c48a315f976eb3109df`, completed with **success**.
+
+Verified by CI:
+- Dashboard TypeScript check, all **73/73 Dashboard regression suites**, and frontend production build;
+- backend TypeScript check, **120/120 server unit tests**, and server production build;
+- Docker image build and Docker Compose validation, including private API-to-Runtime credential wiring;
+- all **8/8 PostgreSQL/Redis integration tests**, including the new Dashboard test that verifies sanitized SSE delivery across Runtime generations, `Last-Event-ID` replay, same-origin/session protection, and the authenticated send bridge;
+- all three SQL migrations applied; a second migration run preserved all three migration records;
+- Redis OAuth-state smoke test and API/Runtime container readiness checks;
+- integration environment stopped and temporary credentials removed.
+
+No live Twitch messages were sent; Twitch HTTP/WebSocket provider interactions remain mocked. The EventSub switch remains disabled in the live deployment until Stage 5.5 performs the coordinated UI cutover and a live one-channel smoke test.
