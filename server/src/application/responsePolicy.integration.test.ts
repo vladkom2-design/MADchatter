@@ -22,6 +22,7 @@ const channelId = randomUUID();
 const sessionId = randomUUID();
 let budgetChannelId: string | null = null;
 let budgetSessionId: string | null = null;
+let budgetPreviousSessionId: string | null = null;
 const budgetBroadcasterId = 'budget-broadcaster-' + suffix;
 const eventIds: string[] = [];
 const sessionGeneration = 11;
@@ -134,6 +135,7 @@ async function beginAndComplete(
 after(async () => {
   await pool.query('DELETE FROM channel_sessions WHERE id = $1', [sessionId]).catch(() => undefined);
   if (budgetSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = $1', [budgetSessionId]).catch(() => undefined);
+  if (budgetPreviousSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = $1', [budgetPreviousSessionId]).catch(() => undefined);
   if (budgetChannelId) await pool.query('DELETE FROM channel_settings WHERE channel_id = $1', [budgetChannelId]).catch(() => undefined);
   if (budgetChannelId) await pool.query('DELETE FROM channels WHERE id = $1', [budgetChannelId]).catch(() => undefined);
   if (eventIds.length) {
@@ -433,13 +435,42 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
              '{"enabled":true}'::jsonb)`,
     [budgetChannelId],
   );
+  // One earlier Runtime generation has already spent an AI evaluation on this channel.
+  budgetPreviousSessionId = randomUUID();
+  await pool.query(
+    `INSERT INTO channel_sessions (
+       id, channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
+       generation, lease_owner, lease_until, started_at, stopped_at
+     ) VALUES ($1, $2, $3, 'stopped', 'stopped', 'disconnected',
+               1, NULL, NULL, NOW() - INTERVAL '20 minutes', NOW() - INTERVAL '19 minutes')`,
+    [budgetPreviousSessionId, budgetChannelId, accountId],
+  );
+  const previousGenerationEventId = randomUUID();
+  eventIds.push(previousGenerationEventId);
+  await pool.query(
+    `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+     VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb)`,
+    [previousGenerationEventId, budgetPreviousSessionId, JSON.stringify({
+      sessionId: budgetPreviousSessionId,
+      generation: 1,
+      message: { messageId: 'previous-generation-message-' + suffix, broadcasterUserId: budgetBroadcasterId },
+    })],
+  );
+  await pool.query(
+    `INSERT INTO channel_decisions (
+       outbox_event_id, channel_session_id, session_generation,
+       status, reason_code, decision_payload
+     ) VALUES ($1, $2, 1, 'suppressed', 'low_confidence', '{"providerCalled":true}'::jsonb)`,
+    [previousGenerationEventId, budgetPreviousSessionId],
+  );
+
   budgetSessionId = randomUUID();
   await pool.query(
     `INSERT INTO channel_sessions (
        id, channel_id, twitch_account_id, desired_state, runtime_status, chat_status,
        generation, lease_owner, lease_until, started_at
      ) VALUES ($1, $2, $3, 'running', 'running', 'connected',
-               1, $4, NOW() + INTERVAL '30 seconds', NOW())`,
+               2, $4, NOW() + INTERVAL '30 seconds', NOW())`,
     [budgetSessionId, budgetChannelId, accountId, 'budget-runtime-' + suffix],
   );
 
@@ -449,8 +480,8 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     companionMinimumIntervalMs: 90_000,
     messagesPerTenMinutes: 8,
     messagesPerHour: 30,
-    evaluationsPerTenMinutes: 2,
-    evaluationsPerHour: 3,
+    evaluationsPerTenMinutes: 3,
+    evaluationsPerHour: 4,
   });
   for (let index = 1; index <= 2; index += 1) {
     const eventId = randomUUID();
@@ -468,19 +499,19 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
         id: budgetChannelId,
         broadcasterId: budgetBroadcasterId,
       },
-      session: { ...baseContext.session, id: budgetSessionId, generation: 1 },
+      session: { ...baseContext.session, id: budgetSessionId, generation: 2 },
     };
     await pool.query(
       `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
        VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb)`,
       [eventId, budgetSessionId, JSON.stringify({
         sessionId: budgetSessionId,
-        generation: 1,
+        generation: 2,
         message: { messageId, broadcasterUserId: budgetBroadcasterId },
       })],
     );
     const claim = await budgetRepository.beginEvaluation({
-      eventId, sessionId: budgetSessionId, generation: 1,
+      eventId, sessionId: budgetSessionId, generation: 2,
       broadcasterUserId: budgetBroadcasterId,
     });
     assert.equal(claim.status, 'claimed');
@@ -494,8 +525,17 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
 
   const budgetEventId = randomUUID();
   eventIds.push(budgetEventId);
+  await pool.query(
+    `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+     VALUES ($1, 'channel_session', $2, 'twitch.chat.message.received', $3::jsonb)`,
+    [budgetEventId, budgetSessionId, JSON.stringify({
+      sessionId: budgetSessionId,
+      generation: 2,
+      message: { messageId: 'budget-limit-message-' + suffix, broadcasterUserId: budgetBroadcasterId },
+    })],
+  );
   const budgetClaim = await budgetRepository.beginEvaluation({
-    eventId: budgetEventId, sessionId: budgetSessionId, generation: 1,
+    eventId: budgetEventId, sessionId: budgetSessionId, generation: 2,
     broadcasterUserId: budgetBroadcasterId,
   });
   assert.deepEqual(budgetClaim, { status: 'rate_limited' });

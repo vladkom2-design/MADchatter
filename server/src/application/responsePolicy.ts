@@ -259,6 +259,16 @@ export class ResponseDecisionRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      // Serialize channel evaluations before claiming budget so concurrent events and
+      // Runtime restarts cannot race past the per-channel provider-call limits.
+      await client.query(
+        `SELECT channel.id
+           FROM channels AS channel
+           JOIN channel_sessions AS session ON session.channel_id = channel.id
+          WHERE session.id = $1
+          FOR UPDATE OF channel`,
+        [input.sessionId],
+      );
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO channel_decisions (
            outbox_event_id, channel_session_id, session_generation,
@@ -335,14 +345,21 @@ export class ResponseDecisionRepository {
         // so rate-limited source events will not be reconsidered later.
         const budget = await client.query<{ last_ten_minutes: number | string; last_hour: number | string }>(
           `SELECT
-             COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
-             COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '1 hour') AS last_hour
-             FROM channel_decisions
-            WHERE channel_session_id = $1 AND session_generation = $2
-              AND outbox_event_id <> $3
-              AND reason_code IS DISTINCT FROM 'evaluation_rate_limit'
-              AND (decision_payload->>'providerCalled' = 'true' OR status = 'indeterminate')`,
-          [input.sessionId, input.generation, input.eventId],
+             COUNT(*) FILTER (WHERE decision.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+             COUNT(*) FILTER (WHERE decision.created_at >= NOW() - INTERVAL '1 hour') AS last_hour
+             FROM channel_decisions AS decision
+             JOIN channel_sessions AS decision_session
+               ON decision_session.id = decision.channel_session_id
+            WHERE decision_session.channel_id = (
+                    SELECT channel_id FROM channel_sessions WHERE id = $1
+                  )
+              AND decision.outbox_event_id <> $2
+              AND decision.reason_code IS DISTINCT FROM 'evaluation_rate_limit'
+              AND (
+                decision.decision_payload->>'providerCalled' = 'true'
+                OR decision.status IN ('indeterminate', 'evaluating')
+              )`,
+          [input.sessionId, input.eventId],
         );
         const recent = budget.rows[0];
         if (Number(recent?.last_ten_minutes ?? 0) >= this.evaluationsPerTenMinutes ||

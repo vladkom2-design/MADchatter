@@ -486,3 +486,43 @@ Persona и participation JSONB повторно нормализуются по 
 - CI подтвердил, что `AI_API_KEY` не инжектируется в API, Runtime или migration container.
 
 Live AI provider calls, production outbox consumption и реальные Twitch sends не выполнялись. Автоматический AI pipeline остаётся выключенным.
+
+
+## 16. Slice 6.7 — Runtime Application Outbox Consumer
+
+### Цель и Runtime lifecycle
+
+Slice 6.7 подключает context assembler, decision/generation pipeline и response policy к durable PostgreSQL outbox. `ChannelDecisionOutboxConsumer` запускается для каждой успешно заявленной Runtime session; отдельный application process для MVP не нужен. Он опрашивает только `twitch.chat.message.received` текущего `channel_session` и generation.
+
+Consumer работает с batch size 1 и интервалом 1 секунду. Outbox claim использует PostgreSQL lease, `FOR UPDATE SKIP LOCKED`, ограниченные retries и dead-letter после 5 попыток. События старше 120 секунд не попадают в AI evaluation. Shutdown останавливает таймер, отменяет in-flight provider request, дожидается consumer idle и только затем закрывает send queue и Runtime transport.
+
+### Двойной automation gate и подавление
+
+AI pipeline может вызвать provider только когда одновременно выполнены:
+- Runtime global switch `AI_APPLICATION_ENABLED=true`;
+- `channel_settings.ai_config.enabled=true` для текущего канала.
+
+Оба значения default-off. Dashboard может явно сохранить только channel-level `ai.enabled`; он не может изменить Runtime global switch или передать provider credentials. Если один из gate выключен, consumer всё равно фиксирует durable decision со статусом `suppressed` и подтверждает source event: отключённые события не копятся для последующей неожиданной обработки после включения флага.
+
+До provider call также проверяются generation/session identity, свежесть события, owner/auth state, соединение chat, global STOP, self-message и manual quiet/direct-only policy. Final response policy повторно проверяет STOP, авторизацию, актуальную session, channel opt-in и manual mode перед созданием durable send intent. Runtime response-intent dispatcher ещё раз применяет global kill switch и актуальные channel controls перед Helix handoff.
+
+### Защита стоимости AI и идемпотентность
+
+До первого model call `ResponseDecisionRepository` вставляет уникальную запись на `outbox_event_id` и получает evaluation lease. Повторная доставка завершённого или indeterminate события не запускает provider повторно; истёкший evaluation lease становится indeterminate, а не поводом повторить неопределённый платный запрос.
+
+Budget ограничивает **AI evaluations на канал**, независимо от Runtime session generation: максимум 20 за скользящие 10 минут и 60 за час. В расчёт входят подтверждённые provider calls, indeterminate и ещё выполняющиеся evaluations. Строка канала блокируется до budget check, чтобы параллельные события не прошли лимит конкурентно. Rate-limited event сохраняет suppressed decision и не будет повторно рассмотрен.
+
+Лимиты отправки сообщений остаются отдельными от AI evaluation budget. Они ограничивают создаваемые send intents, а не число model calls.
+
+### Проверки и rollout boundary
+
+Integration coverage проверяет:
+- stale event filtering без захвата более свежего события в той же первой batch-проверке;
+- session/channel aggregate isolation и exact generation matching;
+- обычные decision + generation calls и durable send-intent creation;
+- redelivery после удаления consumer delivery receipt без повторного provider call;
+- channel-level opt-out и global provider-disabled gate с durable suppression;
+- сохранение AI evaluation budget между разными Runtime generations одного канала;
+- миграции, typecheck/build, Compose credential boundary и API/Runtime readiness.
+
+Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment example и CI. AI key передаётся только Runtime. CI использует mocked provider и локальные PostgreSQL/Redis; реальные AI API и Twitch chat не вызываются. Production rollout требует отдельного осознанного изменения Runtime env и явного channel opt-in после проверки расходов и наблюдаемости.

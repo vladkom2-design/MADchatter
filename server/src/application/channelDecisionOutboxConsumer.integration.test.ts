@@ -171,8 +171,6 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   );
 
   const staleEventId = await insertEvent(0, { ageMs: 180_000 });
-  const otherAggregateEventId = await insertEvent(99, { aggregateId: randomUUID() });
-  const currentEventId = await insertEvent(1);
   const fake = makeGateway();
   const consumer = new ChannelDecisionOutboxConsumer({
     pool,
@@ -188,6 +186,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   assert.equal(staleBatch.claimed, 0, 'stale events are filtered in the PostgreSQL claim query');
   assert.equal(fake.requests, 0, 'expired chat context is never sent to a provider');
 
+  const otherAggregateEventId = await insertEvent(99, { aggregateId: randomUUID() });
+  const currentEventId = await insertEvent(1);
   const evaluatedBatch = await consumer.dispatchOnce(new AbortController().signal);
   assert.equal(evaluatedBatch.claimed, 1);
   assert.equal(evaluatedBatch.delivered, 1);
@@ -238,6 +238,33 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   );
   assert.equal(disabledDecision.rows[0]?.status, 'suppressed');
   assert.equal(disabledDecision.rows[0]?.reason_code, 'channel_ai_disabled');
+
+  await pool.query(
+    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
+    [channelId],
+  );
+  const globallyDisabledEventId = await insertEvent(3);
+  const globallyDisabledGateway = makeGateway(false);
+  const globallyDisabledConsumer = new ChannelDecisionOutboxConsumer({
+    pool,
+    session: identity(),
+    workerId: workerId + '-global-disabled',
+    gateway: globallyDisabledGateway.gateway,
+    maxEventAgeMs: 120_000,
+    batchSize: 1,
+    leaseMs: 240_000,
+  });
+  const globallyDisabledBatch = await globallyDisabledConsumer.dispatchOnce(new AbortController().signal);
+  assert.equal(globallyDisabledBatch.claimed, 1);
+  assert.equal(globallyDisabledBatch.delivered, 1, 'global kill switch consumes and records the event');
+  assert.equal(globallyDisabledGateway.requests, 0, 'global kill switch prevents provider calls');
+
+  const globallyDisabledDecision = await pool.query<{ status: string; reason_code: string }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [globallyDisabledEventId],
+  );
+  assert.equal(globallyDisabledDecision.rows[0]?.status, 'suppressed');
+  assert.equal(globallyDisabledDecision.rows[0]?.reason_code, 'provider_disabled');
 
   const staleDelivery = await pool.query<{ outbox_event_id: string }>(
     `SELECT outbox_event_id FROM outbox_consumer_deliveries

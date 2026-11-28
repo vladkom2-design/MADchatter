@@ -251,3 +251,14 @@ Set \`AI_PROVIDER=disabled\` unless an application worker is deployed and explic
 
 
 Stage 6.2 provider gateway implementation and CI acceptance: GitHub Actions run [46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541) passed with 149 server unit tests, 9 PostgreSQL/Redis integration tests, 76 Dashboard regression suites, production builds, Docker/Compose checks and API/Runtime readiness. The gateway is not yet attached to a production application worker. Keep \`AI_PROVIDER=disabled\` and do not inject \`AI_API_KEY\` into API/Runtime/migration containers. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the acceptance record and Stage 6.3 plan.
+
+
+## Runtime application consumer — Stage 6.7
+
+The Runtime starts one `ChannelDecisionOutboxConsumer` for each active Twitch chat session. It drains fresh chat events from the PostgreSQL application outbox, assembles bounded session context, runs the durable decision/generation pipeline and creates at most one response send intent per source event. Runtime shutdown cancels and drains this consumer before closing chat transport.
+
+Automation requires both `AI_APPLICATION_ENABLED=true` (Runtime-wide kill switch) and `channel_settings.ai_config.enabled=true` (explicit per-channel opt-in). Both default to off. With either gate disabled, incoming events are durably recorded as suppressed and acknowledged instead of accumulating for a future surprise run. AI provider credentials are passed only to Runtime; never to the Dashboard/API or migration container.
+
+The consumer accepts events no older than 120 seconds, claims one event at a time, and uses the existing outbox delivery lease/retry/dead-letter mechanism. A unique `channel_decisions.outbox_event_id` claim prevents provider work from repeating after redelivery; an expired in-progress evaluation is marked indeterminate. The AI-call budget is 20 evaluations per channel per 10 minutes and 60 per channel per hour, shared across Runtime session generations and serialized on the channel row. This is separate from the response-send pacing limits.
+
+CI covers the consumer with a mocked provider and PostgreSQL/Redis integration fixtures. No live AI provider request or Twitch message is part of CI. Keep `AI_APPLICATION_ENABLED=false` in production until a deliberate rollout enables a configured provider and the channel owner separately opts in.
