@@ -85,6 +85,22 @@ function isAllowedOrigin(origin: string, allowedOrigins: readonly string[]): boo
   return allowedOrigins.includes(origin);
 }
 
+function isDashboardBrowserRequest(
+  req: Request,
+  dashboardOrigin: string,
+): boolean {
+  const origin = req.header('origin');
+  if (origin) return origin === dashboardOrigin;
+
+  const referer = req.header('referer');
+  if (!referer) return false;
+  try {
+    return new URL(referer).origin === dashboardOrigin;
+  } catch {
+    return false;
+  }
+}
+
 export function createTwitchAuthRouter(options: TwitchAuthRouterOptions) {
   const dashboardUrl = new URL(options.dashboardOrigin);
   if (
@@ -97,8 +113,12 @@ export function createTwitchAuthRouter(options: TwitchAuthRouterOptions) {
 
   const router = express.Router();
 
-  router.get('/api/auth/twitch/start', async (_req: Request, res: Response) => {
+  router.get('/api/auth/twitch/start', async (req: Request, res: Response) => {
     setNoStoreHeaders(res);
+    if (!isDashboardBrowserRequest(req, options.dashboardOrigin)) {
+      res.status(403).json({ error: { code: 'origin_not_allowed', message: 'Origin не разрешён.' } });
+      return;
+    }
     if (!options.oauthClient || !options.accountRepository) {
       res.status(503).json({
         error: {
@@ -254,7 +274,7 @@ export function createTwitchAuthRouter(options: TwitchAuthRouterOptions) {
   router.post('/api/auth/logout', async (req: Request, res: Response) => {
     setNoStoreHeaders(res);
     const origin = req.header('origin');
-    if (!origin || !isAllowedOrigin(origin, options.allowedOrigins)) {
+    if (!origin || origin !== options.dashboardOrigin) {
       res.status(403).json({ error: { code: 'origin_not_allowed', message: 'Origin не разрешён.' } });
       return;
     }
