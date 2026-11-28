@@ -1,6 +1,6 @@
-# MADchatter Server — Foundation
+# MADchatter Server — server-side Twitch and Application Runtime
 
-Отдельный Node.js backend package для серверной переработки MADchatter. Он намеренно расположен в `server/` и не заменяет существующий корневой `server.ts` или браузерный `tsconfig.json`.
+Отдельный Node.js backend package для server-side Twitch OAuth, EventSub/chat transport и application pipeline MADchatter. Он расположен в `server/` и не заменяет legacy корневой `server.ts` или браузерный `tsconfig.json`. Текущая граница разработки и следующий slice описаны в [серверном roadmap](../docs/SERVER_ROADMAP_RU.md).
 
 ## Требования
 
@@ -94,15 +94,15 @@ The Runtime Worker owns validation and token refresh; the Dashboard never handle
 
 Apply all SQL migrations through the existing migration runner. The second migration adds `twitch_accounts.auth_status` and `reauth_required_at`; it does not recreate or rewrite encrypted token values.
 
-The existing browser Implicit Grant and browser-side tmi.js connection remain legacy until the subsequent server-side Twitch Chat migration. Do not remove the legacy token consumer or switch the Dashboard to the new callback alone; move chat read/send to the server in the same cutover so the browser no longer needs Twitch tokens.
+Historical note: at the Stage 4.5 checkpoint, browser Implicit Grant and tmi.js were still active and the OAuth UI was intentionally not switched alone. Stage 5.5 subsequently completed the coordinated cutover. The current Twitch MVP uses server-owned Authorization Code OAuth, HttpOnly browser session, authenticated SSE and API-backed Helix sends; the browser does not receive Twitch access/refresh tokens or open a Twitch chat socket.
 
 
 Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including real PostgreSQL/Redis integration and Runtime container health checks.
 
 
-## Next stage
+## Current status and roadmap
 
-Stage 5 design is documented in [docs/STAGE5_TWITCH_CHAT_RU.md](../docs/STAGE5_TWITCH_CHAT_RU.md). The planned path is EventSub WebSocket for reading and Helix Send Chat Message for sending. It requires the user:read:chat and user:write:chat scopes; existing browser chat remains active until the complete server-side cutover is accepted.
+Stages 3–6.7 are implemented and accepted in `feature/server-foundation`. Stage 5.5's one-channel live Twitch chat operation was manually confirmed by the operator. Stage 6.7 connects the durable application consumer to the active Runtime session, but automated AI response delivery remains behind the global default-off kill switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) for accepted stages, known limits and the next Stage 6.8 scope.
 
 ## EventSub receiver — Stage 5.1
 
@@ -247,10 +247,10 @@ const result = await gateway.generate({
 }, abortSignal);
 \`\`\`
 
-Set \`AI_PROVIDER=disabled\` unless an application worker is deployed and explicitly configured. Cloud providers require \`AI_MODEL\` and \`AI_API_KEY\`; OpenAI-compatible endpoints require \`AI_BASE_URL\` and may omit a key for trusted local services; Ollama uses \`OLLAMA_BASE_URL\` by default. AI credentials are intentionally not passed to the current API, Runtime or migration containers. Grant them only to the future application worker. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the provider and deployment boundary.
+Provider configuration remains disabled by default. When Stage 6.7 application evaluation is deliberately enabled, provider settings are consumed only by Runtime: cloud providers require `AI_MODEL` and `AI_API_KEY`; OpenAI-compatible endpoints require `AI_BASE_URL` and may omit a key for trusted local services; Ollama uses `OLLAMA_BASE_URL` by default. Never pass AI credentials to Dashboard/API or migration containers. `AI_APPLICATION_ENABLED=false` remains the global kill switch; the channel owner must also explicitly enable the channel. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` for the exact gate and credential boundary.
 
 
-Stage 6.2 provider gateway implementation and CI acceptance: GitHub Actions run [46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541) passed with 149 server unit tests, 9 PostgreSQL/Redis integration tests, 76 Dashboard regression suites, production builds, Docker/Compose checks and API/Runtime readiness. The gateway is not yet attached to a production application worker. Keep \`AI_PROVIDER=disabled\` and do not inject \`AI_API_KEY\` into API/Runtime/migration containers. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the acceptance record and Stage 6.3 plan.
+Historical Stage 6.2 acceptance: GitHub Actions run [46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541) verified the provider gateway before it was connected to Runtime. Slice 6.7 later attached it to the Runtime application consumer. Current safety rule: the global application switch defaults off; when deliberately configured, AI credentials go only to Runtime, never API or migration containers. Full history and current evidence are in `docs/STAGE6_APPLICATION_PIPELINE_RU.md`.
 
 
 ## Runtime application consumer — Stage 6.7
@@ -264,4 +264,4 @@ The consumer accepts events no older than 120 seconds, claims one event at a tim
 CI covers the consumer with a mocked provider and PostgreSQL/Redis integration fixtures. No live AI provider request or Twitch message is part of CI. Keep `AI_APPLICATION_ENABLED=false` in production until a deliberate rollout enables a configured provider and the channel owner separately opts in.
 
 
-Stage 6.7 implementation and CI acceptance: GitHub Actions run [46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630) passed on commit `0326a389d952bda30c444ec4539c3d583bafbcd6`. The run passed 77 Dashboard regression suites, 181 server unit tests, 13 PostgreSQL/Redis integration tests, both typechecks and production builds, Docker/Compose validation, five idempotent migrations, and API/Runtime readiness checks. The application consumer is implemented, but production automation remains opt-in and disabled by default. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` for the acceptance record and safety boundary.
+Stage 6.7 implementation passed GitHub Actions [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630) on code commit `0326a389d952bda30c444ec4539c3d583bafbcd6`. The documentation-only follow-up was also CI-verified at HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e` by [run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451). Verified totals: 77 Dashboard suites, 181 server unit tests, 13 PostgreSQL/Redis integration tests, both typechecks and production builds, Docker/Compose, five idempotent migrations, API/Runtime readiness. Production automation remains opt-in and disabled by default. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` and `docs/SERVER_ROADMAP_RU.md`.

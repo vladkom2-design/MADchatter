@@ -23,6 +23,10 @@ Known non-fatal Vite build warnings (safe to ignore):
 - Dynamic/static import chunking warnings for store.ts, ai.ts, tts.ts, notifications.ts
 - Chunks > 500 kB (large single-page bundle)
 
+## Separate server package
+
+The root React app and legacy `server.ts` are not the Stage 4–6 server Runtime. The server-side Twitch OAuth/chat and application pipeline live in `server/`; use `server/README.md` and `docs/SERVER_ROADMAP_RU.md` for their architecture and stage status. For server changes, run `cd server && npm ci && npm run typecheck && npm test && npm run build` in addition to the root checks when the changed files affect both packages. The root `npm run lint/build/test` commands do not validate the separate server package.
+
 ## Architecture Overview
 
 ### State (`src/store.ts`)

@@ -185,5 +185,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the source map, contribution conventi
 - [Setup and troubleshooting](docs/SETUP.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
+- [Server architecture and current roadmap](docs/SERVER_ROADMAP_RU.md)
+- [Server package and deployment](server/README.md)
 
 **License:** this project is licensed under the [MIT License](LICENSE). See the `LICENSE` file for details. Created by **Deffy Urz**.

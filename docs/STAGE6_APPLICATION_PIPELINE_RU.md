@@ -4,7 +4,7 @@
 
 Stage 5 перенёс Twitch OAuth, чтение чата и отправку сообщений на сервер. Runtime принимает Twitch EventSub, а PostgreSQL \`outbox_events\` служит долговременной границей между транспортом и прикладной логикой. Dashboard читает тот же outbox через owner-scoped SSE replay.
 
-Stage 6 перенёс прикладной контур MADchatter на сервер. Runtime consumer собирает контекст канала, выполняет AI-решения и передаёт только разрешённые ответы в существующую Runtime Helix send queue. Slices 6.1–6.7 реализованы и приняты; браузер остаётся интерфейсом управления и отображения, а не владельцем AI pipeline или платформенных credentials.
+Stage 6 начинает перенос прикладного контура MADchatter на сервер. Источник входных событий — PostgreSQL outbox; server-side application workers будут собирать контекст канала, выполнять AI-решения и передавать разрешённые ответы в существующий Runtime Helix send queue. Браузер остаётся интерфейсом управления и отображения, а не владельцем AI pipeline или платформенных credentials.
 
 ## 2. Архитектурные ограничения
 
@@ -14,20 +14,18 @@ Stage 6 перенёс прикладной контур MADchatter на сер�
 - Доставка — **at-least-once**, а не exactly-once. Handler получает стабильный \`event.id\` как idempotency key и обязан защищать собственные durable side effects от повторов.
 - Lease fencing не позволяет worker подтвердить или отложить событие после истечения lease или после передачи lease другому worker.
 - Ошибки сохраняются только как ограниченный машинный \`last_error_code\`; произвольный текст исключения, provider response, prompt и секреты в delivery state не записываются.
-- В Slice 6.1 (outbox infrastructure) AI calls, response policy, memory и media acquisition ещё не включались. AI decision/generation и guarded response delivery были добавлены последующими slices 6.2–6.7; memory и media acquisition остаются за пределами Stage 6.
+- AI calls, response policy, memory, media acquisition и autonomous sends не включаются в этот первый infrastructure slice. Они будут добавляться отдельными этапами поверх подтверждённой доставки.
 
 ## 3. Разбиение Stage 6
 
 | Slice | Область | Результат |
 | --- | --- | --- |
-| 6.1 | Durable application outbox dispatcher | Consumer-scoped delivery rows, SKIP LOCKED claim, lease recovery, retry/backoff, dead-letter и PostgreSQL integration tests |
+| 6.1 | Durable application outbox dispatcher | Consumer-scoped delivery rows, SKIP LOCKED claim, lease recovery, retry/backoff, dead-letter и интеграционные тесты на PostgreSQL |
 | 6.2 | Server provider gateway | Серверные адаптеры AI providers, timeouts/cancellation, structured outputs и server-only credential boundary |
-| 6.3 | Channel context assembly | Persona, participation limits и bounded recent chat собираются из проверенных server-side источников |
-| 6.4 | Decision/generation pipeline | Входное событие приводит к ограниченному AI decision; generation и decision отделены от транспорта |
-| 6.5 | Response policy and delivery | Guardrails, pacing, duplicate prevention, durable send intent и handoff в Runtime send queue |
-| 6.6 | Dashboard control/read models | Owner-scoped settings, runtime state и decision/delivery log; браузер не запускает AI loops |
-| 6.7 | Runtime application outbox consumer | Consumer подключён к активной Runtime session; durable evaluation, channel budget, safe suppression и guarded send path |
-| 6.8 | Operational readiness and shadow mode — следующий slice | Shadow evaluations без отправки, безопасный учёт token usage, диагностируемость consumer и явная граница между shadow/active rollout |
+| 6.3 | Channel context assembly | Persona, participation limits, recent chat, metadata и конфигурация канала собираются на сервере из проверенных источников |
+| 6.4 | Decision/generation pipeline | Входное событие приводит к ограниченному AI decision; генерация и решения отделены от транспортного consumer |
+| 6.5 | Response policy and delivery | Guardrails, pacing, duplicate/annoyance prevention, durable send intent и handoff в Runtime send queue |
+| 6.6 | Dashboard control/read models | Настройки, статусы и decision log читаются/меняются через owner-scoped API; браузер не запускает AI loops |
 
 ## 4. Slice 6.1 — Durable application outbox dispatcher
 
@@ -126,7 +124,7 @@ Live Twitch traffic не требуется для проверки dispatcher: 
 
 Cloud API keys остаются в environment только server-side. Не создавайте \`VITE_AI_API_KEY\`, не включайте эти значения в client config/API response и не храните их в localStorage/Zustand. Pino redaction включает \`AI_API_KEY\` и \`apiKey\`. Gateway не логирует prompt, completion, provider response body, URL query или credentials.
 
-**Deployment boundary на момент Slice 6.2:** provider gateway тогда был библиотечным компонентом, а Compose не передавал \`AI_API_KEY\` ни в один контейнер. После Slice 6.7 gateway используется Runtime application consumer: AI key и provider configuration получает только Runtime, но не API, Dashboard или migration container. Это service-specific правило подтверждается актуальным CI.
+**Deployment boundary:** текущий Compose намеренно не передаёт \`AI_API_KEY\` в API, Runtime или migration container. Переменные зарезервированы в env example, но application worker пока не развёрнут. Когда worker будет добавлен, grant credentials только ему и отдельно проверяйте конфигурацию Compose; не расширяйте общий base environment для всех контейнеров.
 
 ### Common request/response
 
@@ -451,9 +449,9 @@ Persona и participation JSONB повторно нормализуются по 
 
 ### Automation gate
 
-На момент приёмки Slice 6.6 automation read model возвращал `enabled: false` и `application_worker_not_connected`: production outbox consumer тогда ещё не был подключён к `ResponsePolicyApplicationService`. Это историческое состояние изменилось в Slice 6.7, который запустил `ChannelDecisionOutboxConsumer` внутри активной Runtime session. Текущие gates и rollout boundary описаны в §16.
+В Stage 6.6 automation read model явно возвращает `enabled: false` и `application_worker_not_connected`. Production outbox consumer всё ещё не подключён к `ResponsePolicyApplicationService`; новые входящие live chat messages не запускают AI pipeline. Уже существующий Runtime dispatcher продолжает обслуживать только те durable send intents, которые реально созданы предыдущим application flow, и повторно проверяет STOP/manual mode до передачи в Helix queue.
 
-Таким образом, изменение серверного STOP или direct-only/quiet mode сразу влияет на последующие policy/dispatch checks. На момент приёмки Slice 6.6 consumer ещё не запускался. Slice 6.7 подключил его, но автоматизация остаётся выключенной global default-off switch до отдельного решения оператора; AI key передаётся только Runtime, не API или migration containers.
+Таким образом, изменение серверного STOP или direct-only/quiet mode сразу влияет на последующие policy/dispatch checks, но само по себе **не активирует автоматическую генерацию**. AI/provider credentials по-прежнему не передаются в API/Runtime/migration containers. Включение production consumer остаётся отдельной осознанной задачей после выбора server-side AI provider configuration и дополнительной проверки rollout/kill switch.
 
 ### Проверки Slice 6.6
 
@@ -541,7 +539,7 @@ Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment exam
 - policy, authorization, generation/session, STOP, self-message и manual-mode проверки выполняются до provider call, а response policy и Runtime dispatcher повторно проверяют актуальные ограничения перед отправкой.
 
 **Кодовый commit:** `0326a389d952bda30c444ec4539c3d583bafbcd6`.
-**GitHub Actions — code:** [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630), завершён с результатом **success** на кодовом commit. После обновления документации полный workflow повторно прошёл на HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e`: [run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451), **success**.
+**GitHub Actions:** [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630), завершён с результатом **success** на кодовом commit.
 
 Подтверждённые результаты CI:
 - Dashboard regression suites: **77/77**;
@@ -553,5 +551,3 @@ Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment exam
 - CI проверил OAuth environment boundary и то, что AI credentials не передаются в API/migration containers, а глобальная AI activation остаётся выключенной.
 
 В CI использовался mocked AI provider и временные PostgreSQL/Redis. Реальные AI API requests и Twitch chat messages не отправлялись. **Приёмка Slice 6.7 не означает production rollout:** `AI_APPLICATION_ENABLED=false` остаётся безопасным default; запуск автоматизации требует отдельной конфигурации Runtime provider и явного channel opt-in.
-
-Текущий следующий шаг после Stage 6 — Slice 6.8: shadow-mode execution и эксплуатационная наблюдаемость. Его границы и acceptance criteria вынесены в [STAGE6_8_OPERATIONAL_READINESS_RU.md](STAGE6_8_OPERATIONAL_READINESS_RU.md).

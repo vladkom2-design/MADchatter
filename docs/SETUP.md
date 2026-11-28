@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-This guide distinguishes the browser app, the optional Express backend, and the external services used by the current integrations. It describes the source in this checkout; live platform login and provider availability require separate verification.
+This guide distinguishes the browser app, the legacy root Express backend (`server.ts`), and the separate server package (`server/`) used by the current server-managed Twitch OAuth/chat and Stage 6 application pipeline. The backend paths are not interchangeable. Live platform login and provider availability still require verification on the deployed environment.
 
 ## Local browser app
 
@@ -15,7 +15,7 @@ npm run dev
 
 Open the exact URL Vite prints. Its normal port is **5173**, but it may choose another if that port is occupied. Changing between `localhost`, `127.0.0.1`, or ports changes the browser origin and therefore the saved settings and sessions you see.
 
-The frontend loads AI credentials from **Settings → API Config**. Its normal generation path calls provider SDKs from the browser. A server environment key does not automatically configure this path.
+The legacy/browser generation path loads AI credentials from **Settings → API Config** and calls provider SDKs from the browser. This does not configure the separate Stage 6 server-side Twitch application pipeline: its provider is configured through `deploy/.env` and consumed only by the Runtime, behind `AI_APPLICATION_ENABLED` plus a per-channel opt-in. See [Server README](../server/README.md).
 
 ### First-session checklist
 
@@ -69,6 +69,14 @@ Choose a model that can return the structured output MADchatter expects. Vision 
 
 Local inference does not make the whole app offline. Platform chat, emotes, model downloads, cloud transcription or speech, and fallback providers can still use the network. In fallback-enabled paths, configured cloud keys can allow a request to leave the local endpoint.
 
+## Server-managed Twitch Runtime (Stages 4–6)
+
+The current Twitch chat MVP uses the separate package under `server/`, not the legacy root `server.ts` process described below. The API owns Twitch Authorization Code OAuth and the HttpOnly browser session; Runtime owns the Twitch user token, EventSub WebSocket, Helix send queue and application consumer. The browser receives safe account metadata and chat through authenticated SSE/API routes, never Twitch access or refresh tokens.
+
+For a local or self-hosted server stack, follow [server/README.md](../server/README.md) and [Stage 5 Twitch Chat](STAGE5_TWITCH_CHAT_RU.md). A same-origin reverse proxy must route `/api/auth/*`, `/api/me`, `/auth/twitch/callback` and `/api/chat/*` to the new API service. In local Vite development these server-owned paths are proxied to API port 8080; unrelated legacy `/api/*` routes can still target the root Express backend on port 3000.
+
+The server-side application/AI pipeline is implemented through Stage 6.7, but its global AI activation is off by default. Configure a Runtime provider deliberately and retain both the global kill switch and per-channel opt-in; browser Settings API keys are not inherited by Runtime.
+
 ## Optional Express backend
 
 `server.ts` contains OAuth/session, token-exchange, generation, vision, and send routes. It uses `dotenv/config`, which loads **`.env` by default**, and listens on `PORT` or **3000**.
@@ -101,17 +109,17 @@ If you run `npm run dev` separately, its `/api` proxy targets `http://localhost:
 
 ## Authentication and hosting
 
-The current browser integrations have deployment-specific dependencies:
+Twitch uses the server-managed OAuth/session path described above. Kick and Joystick still use their existing browser/proxy integrations. These deployment paths have different credential ownership:
 
 | Integration | Current browser flow |
 | --- | --- |
-| Twitch | Login redirects to the project-hosted `https://madchatter.fun/auth-callback.html` page. Settings can change the client ID, but the hook's callback URL is fixed. |
+| Twitch | Server Authorization Code flow through `/auth/twitch/callback`; browser receives only the HttpOnly application session and safe account metadata. The public reverse proxy must route the callback and `/api/auth/*` to the new API. |
 | Kick | Login redirects to `https://madchatter.fun/kick-auth-callback.html`. Token operations use an external proxy by default. |
 | Joystick | Uses its callback and external proxy flow. Its send path currently uses one platform identity. |
 
-Public frontend configuration includes `VITE_TWITCH_CLIENT_ID`, `VITE_KICK_CLIENT_ID`, `VITE_JOYSTICK_CLIENT_ID`, `VITE_KICK_TOKEN_PROXY`, and `VITE_JOYSTICK_TOKEN_PROXY`. Client IDs can also be supplied in Settings. Changing proxy variables requires restarting Vite or rebuilding the frontend.
+Public frontend configuration for the remaining browser-managed integrations includes `VITE_KICK_CLIENT_ID`, `VITE_JOYSTICK_CLIENT_ID`, `VITE_KICK_TOKEN_PROXY`, and `VITE_JOYSTICK_TOKEN_PROXY`. Twitch Client ID/secret and callback configuration for the server-managed Twitch path belong in the private server environment, not in `VITE_*` variables. Changing public Kick/Joystick proxy variables requires restarting Vite or rebuilding the frontend.
 
-**Values prefixed with `VITE_` are browser configuration, not secret storage.** The current source also contains client-secret defaults and browser-side token-exchange handling. An independent deployment needs those credentials and exchange paths reviewed and moved behind an appropriate server boundary; do not put fresh private secrets in frontend variables.
+**Values prefixed with `VITE_` are browser configuration, not secret storage.** Kick/Joystick browser integrations retain legacy proxy/token paths; review those separately before independent deployment. The Twitch server-managed path must keep client secrets and user tokens on the server. Never put private credentials in frontend variables.
 
 For independent hosting, review callback URLs, provider app registrations, callback message handling, proxy endpoints, credential handling, and token refresh together. Setting `APP_URL` or backend client IDs alone does not reconfigure the frontend. The included Express routes and proxy implementations are source material for that work, not proof that a new deployment is ready.
 
