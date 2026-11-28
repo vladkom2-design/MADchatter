@@ -309,7 +309,7 @@ async function loadReadModel(pool: Pool, ownerId: string, applicationEnabled: bo
       `SELECT
          COUNT(*)::text AS evaluations,
          COUNT(*) FILTER (WHERE decision.reason_code = 'shadow_mode' AND decision.decision_payload->>'wouldSend' = 'true')::text AS shadow_would_send,
-         COUNT(*) FILTER (WHERE decision.status = 'suppressed')::text AS suppressed,
+         COUNT(*) FILTER (WHERE decision.status = 'suppressed' AND decision.reason_code <> 'shadow_mode')::text AS suppressed,
          COALESCE(SUM(CASE WHEN decision.decision_payload #>> '{usage,inputTokens}' ~ '^[0-9]{1,15}$'
            THEN (decision.decision_payload #>> '{usage,inputTokens}')::bigint ELSE 0::bigint END), 0)::text AS input_tokens,
          COALESCE(SUM(CASE WHEN decision.decision_payload #>> '{usage,outputTokens}' ~ '^[0-9]{1,15}$'

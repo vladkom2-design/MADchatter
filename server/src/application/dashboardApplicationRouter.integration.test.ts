@@ -38,6 +38,8 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
   const channelId = randomUUID();
   const sessionId = randomUUID();
   const eventId = randomUUID();
+  const malformedEventId = randomUUID();
+  let malformedDecisionId: string | null = null;
   let browserSessionId: string | null = null;
   let otherBrowserSessionId: string | null = null;
   let secret = '';
@@ -215,6 +217,72 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(serialized.includes('decisionPayload'), false);
     assert.equal(serialized.includes('private shadow draft'), false);
 
+    // One invalid usage record must not poison valid token aggregates.
+    await db.insert(outboxEvents).values({
+      id: malformedEventId,
+      aggregateType: 'channel_session',
+      aggregateId: sessionId,
+      eventType: 'twitch.chat.message.received',
+      payload: { sessionId, generation: 7, message: { messageId: 'malformed-usage-message' } },
+    });
+    const [malformedDecision] = await db.insert(channelDecisions).values({
+      outboxEventId: malformedEventId,
+      channelSessionId: sessionId,
+      sessionGeneration: 7,
+      status: 'indeterminate',
+      action: 'deliberate_silence',
+      confidence: '0.500',
+      reasonCode: 'usage_fixture',
+      decisionPayload: {
+        provider: { name: 'openai', model: 'gpt-test' },
+        usage: { inputTokens: 12.5, outputTokens: 'unknown', totalTokens: -1 },
+        wouldSend: false,
+      },
+    }).returning({ id: channelDecisions.id });
+    assert.ok(malformedDecision);
+    malformedDecisionId = malformedDecision.id;
+
+    const mixedUsageResponse = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: origin, Cookie: cookie },
+    });
+    assert.equal(mixedUsageResponse.status, 200);
+    const mixedUsageState = await mixedUsageResponse.json() as Record<string, any>;
+    assert.equal(mixedUsageState.usageSummary.evaluations, 2);
+    assert.equal(mixedUsageState.usageSummary.suppressed, 1,
+      'indeterminate and shadow records are not counted as policy suppressions');
+    assert.equal(mixedUsageState.usageSummary.inputTokens, 123,
+      'malformed input usage is ignored while a valid sample remains');
+    assert.equal(mixedUsageState.usageSummary.outputTokens, 45);
+    assert.equal(mixedUsageState.usageSummary.totalTokens, 168);
+    const malformedProjection = mixedUsageState.decisions.find(
+      (row: Record<string, unknown>) => row.id === malformedDecisionId,
+    );
+    assert.deepEqual(malformedProjection.usage, {
+      inputTokens: null, outputTokens: null, totalTokens: null,
+    });
+
+    // If no valid sample remains, totals are unknown (null), never fabricated zeroes.
+    await pool.query(
+      'UPDATE channel_decisions SET decision_payload = $2::jsonb WHERE id = $1',
+      [decision.id, JSON.stringify({
+        provider: { name: 'openai', model: 'gpt-test' },
+        usage: null,
+        wouldSend: true,
+      })],
+    );
+    const nullUsageResponse = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: origin, Cookie: cookie },
+    });
+    assert.equal(nullUsageResponse.status, 200);
+    const nullUsageState = await nullUsageResponse.json() as Record<string, any>;
+    assert.equal(nullUsageState.usageSummary.inputTokens, null);
+    assert.equal(nullUsageState.usageSummary.outputTokens, null);
+    assert.equal(nullUsageState.usageSummary.totalTokens, null);
+    const nullUsageProjection = nullUsageState.decisions.find(
+      (row: Record<string, unknown>) => row.id === decision.id,
+    );
+    assert.equal(nullUsageProjection.usage, null);
+
     const saved = await fetch(baseUrl + '/api/application/settings', {
       method: 'PUT',
       headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
@@ -276,6 +344,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     await db.delete(channelDecisions).where(eq(channelDecisions.channelSessionId, sessionId)).catch(() => undefined);
     await db.delete(channelSettings).where(eq(channelSettings.channelId, channelId)).catch(() => undefined);
     await db.delete(channelSessions).where(eq(channelSessions.id, sessionId)).catch(() => undefined);
+    await db.delete(outboxEvents).where(eq(outboxEvents.id, malformedEventId)).catch(() => undefined);
     await db.delete(outboxEvents).where(eq(outboxEvents.id, eventId)).catch(() => undefined);
     await db.delete(channels).where(eq(channels.id, channelId)).catch(() => undefined);
     if (browserSessionId) await db.delete(webSessions).where(eq(webSessions.id, browserSessionId)).catch(() => undefined);

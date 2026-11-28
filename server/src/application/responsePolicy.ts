@@ -215,9 +215,6 @@ function decisionPayload(
   return JSON.stringify({
     action: result.decision.action,
     confidence: result.decision.confidence,
-    rationale: result.decision.reason.slice(0, 500),
-    responseIntent: result.decision.responseIntent,
-    evidenceMessageIds: result.decision.evidenceMessageIds.slice(0, 5),
     skipReason: result.skipReason,
     providerCalled: result.source === 'model' && result.provider !== null,
     provider: result.provider ? {
@@ -228,8 +225,6 @@ function decisionPayload(
     wouldSend: evaluation.status === 'approved',
     contentHash: evaluation.status === 'approved' ? evaluation.contentHash : null,
     policyReason: evaluation.reasonCode,
-    directlyAddressed: evaluation.status === 'approved' && evaluation.directlyAddressed,
-    currentMessageId: context.event.currentMessage.messageId,
   });
 }
 

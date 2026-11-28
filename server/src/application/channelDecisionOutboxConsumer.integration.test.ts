@@ -242,6 +242,18 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   assert.equal(pendingIntentAfterModeChange.rows[0]?.last_error_code, 'policy_or_session_changed');
   assert.equal(shadowQueueCalls, 0, 'shadow/off dispatcher cancels pending intents without calling Helix queue');
 
+  const reenabledDispatcher = new PostgresResponseIntentDispatcher(
+    pool, workerId + '-active-after-shadow', 600_000, true,
+  );
+  await reenabledDispatcher.dispatchOne(identity(), noSendQueue);
+  const afterReenable = await pool.query<{ status: string }>(
+    'SELECT status FROM response_send_intents WHERE outbox_event_id = $1',
+    [currentEventId],
+  );
+  assert.equal(afterReenable.rows[0]?.status, 'cancelled',
+    'switching back to active never revives a cancelled intent');
+  assert.equal(shadowQueueCalls, 0, 'a previous pending response is never sent after re-enabling active mode');
+
   const otherAggregate = await pool.query<{ status: string }>(
     `SELECT status FROM outbox_consumer_deliveries
       WHERE consumer_name = $1 AND outbox_event_id = $2`,
@@ -328,6 +340,12 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   assert.equal(String(shadowPayload?.contentHash).length, 64);
   assert.equal(JSON.stringify(shadowPayload).includes('Shadow response candidate.'), false,
     'candidate text is never persisted in the decision payload');
+  assert.equal('rationale' in (shadowPayload ?? {}), false,
+    'free-form model rationale is not persisted as operational telemetry');
+  assert.equal('responseIntent' in (shadowPayload ?? {}), false,
+    'free-form semantic intent is not persisted as operational telemetry');
+  assert.equal('evidenceMessageIds' in (shadowPayload ?? {}), false,
+    'chat message identifiers are not copied into operational telemetry');
   const shadowIntents = await pool.query<{ count: string }>(
     'SELECT COUNT(*)::text AS count FROM response_send_intents WHERE outbox_event_id = $1',
     [shadowEventId],
