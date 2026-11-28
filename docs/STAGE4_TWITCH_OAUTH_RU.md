@@ -401,3 +401,50 @@ GitHub Actions run 46088058718:
 Текущий API routes пока не монтирует новые OAuth modules. Старый frontend Implicit Grant, browser localStorage token и browser TMI send/read consumers не тронуты; не отключать их до согласованного server Chat cutover.
 
 Следующий шаг: 4.6 — mount server-side OAuth routes, callback с Redis state + HttpOnly browser-binding cookie, encrypted account save, session cookie, /api/me с metadata-only response и logout.
+
+
+## 18. Реализация 4.6 — Server-side OAuth Routes
+
+**Статус: код и интеграционный тест добавлены; итоговый CI этого среза ещё требуется подтвердить.**
+
+Добавлены:
+
+- server/src/auth/oauthStateCookie.ts
+- server/src/auth/oauthStateCookie.test.ts
+- server/src/auth/router.ts
+- server/src/auth/twitchAuthRouter.integration.test.ts
+
+API routes нового сервера:
+
+- GET /api/auth/twitch/start — проверяет Dashboard Origin/Referer, создаёт одноразовый Redis state + browser binding cookie и redirect-ит на Twitch Authorization Code Grant.
+- GET /auth/twitch/callback — проверяет browser binding и одноразовый state, обменивает code, валидирует access token и scopes, загружает Twitch profile, сохраняет encrypted account и выдаёт browser session cookie.
+- GET /api/me — возвращает только user metadata, безопасные bot account metadata и expiry browser session.
+- POST /api/auth/logout — требует точный Dashboard Origin, отзывает browser session и очищает cookie.
+
+Callback popup отправляет только фиксированное сообщение OAUTH_AUTH_SUCCESS/OAUTH_ERROR на точный Dashboard origin. Не передаются access token, refresh token, OAuth code, session id или browser session secret. После callback query string очищается через history.replaceState. Error page не отражает OAuth error_description.
+
+Production cookie policy:
+
+- session cookie: __Host-madchatter_session;
+- state cookie: __Host-madchatter_oauth_binding;
+- оба: Secure, HttpOnly, SameSite=Lax, Path=/, без Domain;
+- state cookie TTL: 600 секунд;
+- browser session TTL управляется SESSION_TTL_DAYS.
+
+Start и logout routes проверяют Origin; start допускает также точный Referer Dashboard origin для top-level popup navigation. Callback защищается Redis state + HttpOnly browser-binding cookie.
+
+В server/src/api/app.ts подключён router и реальные server-side dependencies. Если Twitch Client ID/Secret или TOKEN_ENCRYPTION_KEY отсутствуют, OAuth start безопасно возвращает 503 и не выдаёт незашифрованные credentials. Production config теперь требует TOKEN_ENCRYPTION_KEY и поддерживает TOKEN_ENCRYPTION_KEY_VERSION (default v1). Key + version пробрасываются через общий Docker Compose environment anchor, включая migration container.
+
+Integration test использует fake Twitch HTTP transport, но настоящие Redis и PostgreSQL. Проверяет:
+- отказ OAuth start при чужом Origin;
+- redirect на Twitch authorization URL;
+- одноразовый state/browser binding;
+- успешный callback и запись account/session;
+- session cookie flags;
+- отсутствие access/refresh token, code и session secret в HTML/JSON;
+- metadata-only /api/me;
+- logout, revoke и последующий 401;
+- отказ logout при чужом Origin.
+
+Frontend пока не переключён: старый Implicit Grant/localStorage/TMI.js сохраняется как legacy до одновременного переноса Twitch Chat на сервер (Stage 5). Новые endpoints готовы для будущего тонкого UI, но не должны считаться production cutover до успешного CI и последующего Stage 5.
+
