@@ -295,7 +295,8 @@ async function startRuntimeSession(): Promise<void> {
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
       const sendQueue = createChatSendQueue(tokenServices!);
       const responseIntentDispatcher = new PostgresResponseIntentDispatcher(
-        pool, 'runtime-response-' + workerId, 600_000, env.AI_APPLICATION_ENABLED,
+        pool, 'runtime-response-' + workerId, 600_000,
+        env.AI_APPLICATION_ENABLED && env.AI_APPLICATION_MODE === 'active',
       );
       const applicationOutboxConsumer = new ChannelDecisionOutboxConsumer({
         pool,
@@ -305,6 +306,7 @@ async function startRuntimeSession(): Promise<void> {
         maxEventAgeMs: 120_000,
         batchSize: 1,
         leaseMs: 240_000,
+        deliveryMode: env.AI_APPLICATION_MODE,
       });
       const applicationAbortController = new AbortController();
       const publisher = createStreamPublisher();
@@ -620,8 +622,12 @@ const healthServer = createServer(async (req, res) => {
         },
         {
           name: 'channelDecisionOutboxConsumer',
+          mode: !env.AI_APPLICATION_ENABLED ? 'disabled' : env.AI_APPLICATION_MODE,
           ...(session ? session.applicationOutboxConsumer.getSnapshot() : {
-            inFlight: false, lastBatch: null, lastErrorCode: null,
+            inFlight: false, lastBatch: null, lastBatchCompletedAt: null,
+            lastSuccessfulBatchAt: null,
+            counters: { claimed: 0, delivered: 0, retried: 0, deadLettered: 0, leaseLost: 0 },
+            lastErrorCode: null,
           }),
         },
         {

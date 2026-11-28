@@ -140,10 +140,19 @@ test('production API and Runtime require a dedicated internal control token', ()
 test('AI provider defaults to disabled and does not require credentials', () => {
   const config = parseEnv(base);
   assert.equal(config.AI_APPLICATION_ENABLED, false);
+  assert.equal(config.AI_APPLICATION_MODE, 'shadow');
   assert.equal(config.AI_PROVIDER, 'disabled');
   assert.equal(config.AI_MODEL, '');
   assert.equal(config.AI_API_KEY, '');
   assert.equal(config.AI_TIMEOUT_MS, 45_000);
+});
+
+
+test('AI application mode accepts shadow/active and defaults to shadow', () => {
+  assert.equal(parseEnv(base).AI_APPLICATION_MODE, 'shadow');
+  assert.equal(parseEnv({ ...base, AI_APPLICATION_MODE: 'active' }).AI_APPLICATION_MODE, 'active');
+  assert.equal(parseEnv({ ...base, AI_APPLICATION_MODE: 'shadow' }).AI_APPLICATION_MODE, 'shadow');
+  assert.throws(() => parseEnv({ ...base, AI_APPLICATION_MODE: 'disabled' }), /AI_APPLICATION_MODE/);
 });
 
 test('cloud AI providers require a model and a server-side API key', () => {

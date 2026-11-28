@@ -29,6 +29,7 @@ const envSchema = z.object({
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
   OLLAMA_BASE_URL: z.string().url().default('http://localhost:11434'),
   AI_APPLICATION_ENABLED: booleanFromEnv,
+  AI_APPLICATION_MODE: z.enum(['shadow', 'active']).default('shadow'),
   AI_PROVIDER: z.enum(['disabled', 'openai', 'openai-compatible', 'gemini', 'anthropic', 'ollama']).default('disabled'),
   AI_MODEL: z.string().trim().max(200).default(''),
   AI_API_KEY: z.string().max(4096).default(''),

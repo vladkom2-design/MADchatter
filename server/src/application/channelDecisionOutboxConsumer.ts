@@ -19,11 +19,21 @@ export interface ChannelDecisionOutboxConsumerOptions {
   maxEventAgeMs?: number;
   batchSize?: number;
   leaseMs?: number;
+  deliveryMode?: 'shadow' | 'active';
 }
 
 export interface ChannelDecisionOutboxConsumerSnapshot {
   inFlight: boolean;
   lastBatch: OutboxDispatchBatchResult | null;
+  lastBatchCompletedAt: string | null;
+  lastSuccessfulBatchAt: string | null;
+  counters: {
+    claimed: number;
+    delivered: number;
+    retried: number;
+    deadLettered: number;
+    leaseLost: number;
+  };
   lastErrorCode: string | null;
 }
 
@@ -56,6 +66,9 @@ export class ChannelDecisionOutboxConsumer {
   private readonly maxEventAgeMs: number;
   private inFlight: Promise<OutboxDispatchBatchResult> | null = null;
   private lastBatch: OutboxDispatchBatchResult | null = null;
+  private lastBatchCompletedAt: string | null = null;
+  private lastSuccessfulBatchAt: string | null = null;
+  private readonly counters = { claimed: 0, delivered: 0, retried: 0, deadLettered: 0, leaseLost: 0 };
   private lastErrorCode: string | null = null;
 
   constructor(private readonly options: ChannelDecisionOutboxConsumerOptions) {
@@ -84,6 +97,7 @@ export class ChannelDecisionOutboxConsumer {
       evaluationLeaseMs: 300_000,
       evaluationsPerTenMinutes: 20,
       evaluationsPerHour: 60,
+      deliveryMode: options.deliveryMode ?? 'active',
     });
     const pipeline = new ChannelDecisionGenerationPipeline(options.gateway, {
       decisionMaxOutputTokens: 512,
@@ -100,6 +114,12 @@ export class ChannelDecisionOutboxConsumer {
     ).then((result) => {
       this.lastBatch = result;
       this.lastErrorCode = null;
+      this.lastSuccessfulBatchAt = new Date().toISOString();
+      this.counters.claimed += result.claimed;
+      this.counters.delivered += result.delivered;
+      this.counters.retried += result.retried;
+      this.counters.deadLettered += result.deadLettered;
+      this.counters.leaseLost += result.leaseLost;
       return result;
     }).catch((error: unknown) => {
       this.lastErrorCode = error instanceof Error && 'code' in error &&
@@ -108,6 +128,7 @@ export class ChannelDecisionOutboxConsumer {
         : 'dispatch_failed';
       throw error;
     }).finally(() => {
+      this.lastBatchCompletedAt = new Date().toISOString();
       if (this.inFlight === task) this.inFlight = null;
     });
     this.inFlight = task;
@@ -122,6 +143,9 @@ export class ChannelDecisionOutboxConsumer {
     return {
       inFlight: this.inFlight !== null,
       lastBatch: this.lastBatch,
+      lastBatchCompletedAt: this.lastBatchCompletedAt,
+      lastSuccessfulBatchAt: this.lastSuccessfulBatchAt,
+      counters: { ...this.counters },
       lastErrorCode: this.lastErrorCode,
     };
   }

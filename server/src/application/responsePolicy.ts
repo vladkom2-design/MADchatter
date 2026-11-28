@@ -12,7 +12,7 @@ export type ResponsePolicyReason =
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
   | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost'
-  | 'channel_ai_disabled' | 'provider_disabled' | 'evaluation_rate_limit';
+  | 'channel_ai_disabled' | 'provider_disabled' | 'evaluation_rate_limit' | 'shadow_mode';
 
 export type ResponsePolicyEvaluation =
   | { status: 'suppressed'; reasonCode: ResponsePolicyReason; action: string; confidence: number }
@@ -31,6 +31,7 @@ export interface ResponsePolicyConfig {
   evaluationLeaseMs?: number;
   evaluationsPerTenMinutes?: number;
   evaluationsPerHour?: number;
+  deliveryMode?: 'shadow' | 'active';
 }
 
 export interface BeginResponseEvaluationInput {
@@ -191,11 +192,26 @@ function manualMode(config: Record<string, unknown>): string {
   return value === 'quiet' || value === 'direct_only' ? value : 'auto';
 }
 
+function safeTokenCount(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function safeModelIdentifier(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const model = value.trim();
+  return model.length > 0 && model.length <= 200 && /^[a-z0-9._:/-]+$/i.test(model) ? model : null;
+}
+
 function decisionPayload(
   context: ChannelContext,
   result: ChannelDecisionPipelineResult,
   evaluation: ResponsePolicyEvaluation,
 ): string {
+  const usage = result.usage ? {
+    inputTokens: safeTokenCount(result.usage.inputTokens),
+    outputTokens: safeTokenCount(result.usage.outputTokens),
+    totalTokens: safeTokenCount(result.usage.totalTokens),
+  } : null;
   return JSON.stringify({
     action: result.decision.action,
     confidence: result.decision.confidence,
@@ -204,6 +220,13 @@ function decisionPayload(
     evidenceMessageIds: result.decision.evidenceMessageIds.slice(0, 5),
     skipReason: result.skipReason,
     providerCalled: result.source === 'model' && result.provider !== null,
+    provider: result.provider ? {
+      name: result.provider.name,
+      model: safeModelIdentifier(result.provider.model),
+    } : null,
+    usage,
+    wouldSend: evaluation.status === 'approved',
+    contentHash: evaluation.status === 'approved' ? evaluation.contentHash : null,
     policyReason: evaluation.reasonCode,
     directlyAddressed: evaluation.status === 'approved' && evaluation.directlyAddressed,
     currentMessageId: context.event.currentMessage.messageId,
@@ -224,6 +247,7 @@ export class ResponseDecisionRepository {
   private readonly messagesPerHour: number;
   private readonly evaluationsPerTenMinutes: number;
   private readonly evaluationsPerHour: number;
+  private readonly deliveryMode: 'shadow' | 'active';
 
   constructor(private readonly pool: Pool, config: ResponsePolicyConfig) {
     this.workerId = safeWorkerId(config.workerId);
@@ -235,8 +259,10 @@ export class ResponseDecisionRepository {
     this.messagesPerHour = config.messagesPerHour ?? 30;
     this.evaluationsPerTenMinutes = config.evaluationsPerTenMinutes ?? 20;
     this.evaluationsPerHour = config.evaluationsPerHour ?? 60;
+    this.deliveryMode = config.deliveryMode ?? 'active';
 
-    if (!Number.isSafeInteger(this.evaluationLeaseMs) || this.evaluationLeaseMs < 30_000 ||
+    if ((this.deliveryMode !== 'shadow' && this.deliveryMode !== 'active') ||
+        !Number.isSafeInteger(this.evaluationLeaseMs) || this.evaluationLeaseMs < 30_000 ||
         this.evaluationLeaseMs > 900_000 ||
         !Number.isFinite(this.minimumConfidence) || this.minimumConfidence < 0 || this.minimumConfidence > 1 ||
         !Number.isSafeInteger(this.minimumIntervalMs) || this.minimumIntervalMs < 1_000 ||
@@ -490,26 +516,33 @@ export class ResponseDecisionRepository {
 
       const approved = evaluation as Extract<ResponsePolicyEvaluation, { status: 'approved' }>;
       const rate = await client.query<RateRow>(
-        `SELECT
-           COUNT(*) FILTER (WHERE intent.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
-           COUNT(*) FILTER (WHERE intent.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
+        `WITH response_activity AS (
+           SELECT intent.created_at, decision.action
+             FROM response_send_intents AS intent
+             JOIN channel_decisions AS decision ON decision.id = intent.decision_id
+            WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
+              AND intent.status <> 'cancelled'
+           UNION ALL
+           SELECT shadow_decision.created_at, shadow_decision.action
+             FROM channel_decisions AS shadow_decision
+            WHERE shadow_decision.channel_session_id = $1
+              AND shadow_decision.session_generation = $2
+              AND shadow_decision.reason_code = 'shadow_mode'
+              AND shadow_decision.decision_payload->>'wouldSend' = 'true'
+         )
+         SELECT
+           COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+           COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
            COUNT(*) FILTER (
-             WHERE decision.action = 'quick_followup'
-               AND intent.created_at > COALESCE((
+             WHERE activity.action = 'quick_followup'
+               AND activity.created_at > COALESCE((
                  SELECT MAX(opener.created_at)
-                   FROM response_send_intents AS opener
-                   JOIN channel_decisions AS opener_decision ON opener_decision.id = opener.decision_id
-                  WHERE opener.channel_session_id = $1
-                    AND opener.session_generation = $2
-                    AND opener.status <> 'cancelled'
-                    AND opener_decision.action <> 'quick_followup'
+                   FROM response_activity AS opener
+                  WHERE opener.action <> 'quick_followup'
                ), '-infinity'::timestamptz)
            ) AS followups_since_latest_opener,
-           EXTRACT(EPOCH FROM (NOW() - MAX(intent.created_at))) * 1000 AS milliseconds_since_latest
-           FROM response_send_intents AS intent
-           JOIN channel_decisions AS decision ON decision.id = intent.decision_id
-          WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
-            AND intent.status <> 'cancelled'`,
+           EXTRACT(EPOCH FROM (NOW() - MAX(activity.created_at))) * 1000 AS milliseconds_since_latest
+           FROM response_activity AS activity`,
         [context.session.id, context.session.generation],
       );
       const counts = rate.rows[0];
@@ -544,7 +577,13 @@ export class ResponseDecisionRepository {
         `SELECT 1 FROM response_send_intents
           WHERE channel_session_id = $1 AND session_generation = $2
             AND content_hash = $3 AND status <> 'cancelled'
-          LIMIT 1`,
+         UNION ALL
+         SELECT 1 FROM channel_decisions
+          WHERE channel_session_id = $1 AND session_generation = $2
+            AND reason_code = 'shadow_mode'
+            AND decision_payload->>'wouldSend' = 'true'
+            AND decision_payload->>'contentHash' = $3
+         LIMIT 1`,
         [context.session.id, context.session.generation, approved.contentHash],
       );
       if (duplicate.rowCount) {
@@ -562,6 +601,22 @@ export class ResponseDecisionRepository {
         );
         await client.query('COMMIT');
         return { status: 'suppressed', reasonCode: 'duplicate_content', decisionId: decision.id };
+      }
+
+      if (this.deliveryMode === 'shadow') {
+        // A shadow decision is durable and rate-limited, but its candidate text is never persisted
+        // and no response_send_intent is created. Store only a one-way content hash for dedupe.
+        await client.query(
+          `UPDATE channel_decisions
+              SET status = 'suppressed', action = $3, confidence = $4,
+                  reason_code = 'shadow_mode', decision_payload = $5::jsonb,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND lease_owner = $2`,
+          [decision.id, workerId, approved.action, approved.confidence,
+            decisionPayload(context, result, evaluation)],
+        );
+        await client.query('COMMIT');
+        return { status: 'suppressed', reasonCode: 'shadow_mode', decisionId: decision.id };
       }
 
       const insertedIntent = await client.query<{ id: string }>(

@@ -110,7 +110,9 @@ jobs:
                 (.services.runtime.environment.AI_APPLICATION_ENABLED == "false") and
                 (.services.api.environment | has("AI_API_KEY") | not) and
                 (.services.api.environment | has("AI_PROVIDER") | not) and
-                (.services.runtime.environment | has("AI_API_KEY") and has("AI_PROVIDER") and has("AI_MODEL")) and
+                (.services.runtime.environment | has("AI_API_KEY") and has("AI_PROVIDER") and has("AI_MODEL") and .AI_APPLICATION_MODE == "shadow") and
+                (.services.api.environment | has("AI_APPLICATION_MODE") | not) and
+                (.services.migrate.environment | has("AI_APPLICATION_MODE") | not) and
                 (.services.migrate.environment | has("AI_API_KEY") | not) and
                 (.services.migrate.environment | has("AI_PROVIDER") | not)
               '
