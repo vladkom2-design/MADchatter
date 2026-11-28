@@ -1,6 +1,6 @@
 # MADchatter Server — Этап 3 / Foundation
 
-Статус: **Foundation scaffold добавлен в отдельную ветку `feature/server-foundation` форка `vladkom2-design/MADchatter`; интеграционные проверки ещё не завершены.**
+Статус: **Foundation завершён и принят.** Этот документ сохраняет исходный план и исторические результаты Stage 3; актуальный статус серверной ветки и следующий этап собраны в [SERVER_ROADMAP_RU.md](SERVER_ROADMAP_RU.md).
 
 ## Состав
 
@@ -181,7 +181,7 @@ CI временно использует `npm install`, потому что `ser
 - master и upstream Defients/MADchatter не изменялись.
 - CI permissions: contents: read.
 
-### Что Foundation ещё не включает
+### Что не входило в первоначальный Foundation slice (историческая граница)
 
 - Twitch OAuth migration.
 - Подключение tmi.js/IRC.
@@ -193,7 +193,7 @@ CI временно использует `npm install`, потому что `ser
 
 Это следующие этапы, а не незавершённые функции Foundation.
 
-**Статус:** Foundation — завершён и принят. Следующий запланированный этап — Этап 4: перенос существующей Twitch OAuth Authorization Code Flow на сервер с encrypted token storage, refresh и HttpOnly browser session.
+**Историческая запись:** на момент приёмки Stage 3 следующим был запланирован Stage 4. OAuth, Twitch Chat и server-side Application Pipeline впоследствии реализованы; см. [актуальный roadmap](SERVER_ROADMAP_RU.md).
 
 
 ## Дополнение по итогам pre-Stage 5.3 audit

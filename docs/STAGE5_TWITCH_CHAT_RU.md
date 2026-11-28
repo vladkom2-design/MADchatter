@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stages 5.1–5.4 completed and CI-verified; Stage 5.4 accepted by GitHub Actions run 46146621745; the thin adapter is ready, but the live chat UI remains on the legacy path until Stage 5.5.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stages 5.1–5.5 are implemented; Stage 5.5 code is CI-accepted and its live single-channel operation was manually confirmed by the operator on 2026-11-28.** Twitch OAuth, chat receive and chat send are server-owned. The Dashboard uses the server session/SSE/API adapter; the legacy browser TMI/Implicit Grant path is no longer the Twitch chat path. MVP remains one owner channel and one already-authorized bot account; multi-tenant onboarding and multi-Runtime scaling are not part of this acceptance. Historical rollout gates below are kept as records of the state at the time each slice was developed.
 
 ## Transport decision
 
@@ -269,14 +269,14 @@ The PostgreSQL outbox is a durable acceptance boundary, not the AI/decision engi
 ### Remaining work intentionally assigned to later stages
 
 - **Stage 5.4 — accepted:** authenticated server-to-Dashboard SSE with sanitized chat/status events, replay cursor and thin server-side send command. The browser remains a panel and does not own Twitch transport.
-- **Stage 5.5 — implementation in progress:** coordinated frontend cutover replaces Twitch TMI/IRC with authenticated server SSE and server-side Helix sends. Browser Implicit Grant, Dev Token Bypass, Twitch Client ID settings and Twitch token persistence are removed. Twitch MVP uses one server-managed bot identity; Kick multi-bot and Kick/Joystick transports remain separate.
+- **Stage 5.5 — accepted:** coordinated frontend cutover replaced Twitch TMI/IRC with authenticated server SSE and server-side Helix sends. Browser Implicit Grant, Dev Token Bypass, Twitch Client ID settings and browser Twitch token persistence were removed from the Twitch path. Twitch MVP uses one server-managed bot identity; Kick multi-bot and Kick/Joystick transports remain separate.
 - **Shared scaling:** Helix send rate coordination is process-local. Do not run multiple Runtime replicas for the same bot identity until shared Redis rate limiting and explicit replica rollout are implemented.
 - **Media/AI stages:** Streamlink/FFmpeg, audio/STT/video frames, AI orchestration, context/memory and response guard remain server-side future workloads. They must not be moved into browser execution.
-- **Live provider smoke test:** all current Twitch HTTP/WebSocket interactions are mocked in CI. A live one-channel smoke test is still required after Stage 5.4 rollout.
+- **Operational evidence:** operator-reported live one-channel login/chat receive/send acceptance is recorded in the Stage 5.5 operational section below. CI continues to mock Twitch HTTP/WebSocket interactions and does not send production chat messages.
 
 ### Operational safety boundary
 
-Keep TWITCH_EVENTSUB_ENABLED=false in the live deployment until the Stage 5.5 Dashboard cutover is deployed and the live one-channel smoke test is complete. CI validates mocked provider traffic only; it does not authorize enabling EventSub or sending live chat messages.
+The example configuration keeps `TWITCH_EVENTSUB_ENABLED=false` as a safe default. The operator recorded successful single-channel live operation after the Stage 5.5 cutover on 2026-11-28; enabling EventSub in any deployment remains an explicit operator action after verifying that deployment's credentials, callback/origin routing and Runtime readiness. CI still mocks Twitch provider traffic.
 
 Do not run multiple Runtime replicas for the same bot identity before shared Redis send rate limiting is implemented. Redis pending records are intentionally not trimmed; monitor Redis disk usage and consumer recovery status during prolonged PostgreSQL outages.
 
