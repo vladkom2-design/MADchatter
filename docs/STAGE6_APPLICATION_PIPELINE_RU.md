@@ -237,3 +237,61 @@ Verified:
 **CI:** [GitHub Actions run 46180717613](https://github.com/vladkom2-design/MADchatter/actions/runs/46180717613), code commit `01d423448888465781f937ee10335be75bcfc394`, completed with **success**.
 
 This acceptance closes the context-assembly slice, not the live application pipeline. No application consumer/worker was started, no AI provider or Twitch API call was made, and no response was generated or sent. Persona/participation still need the Dashboard-to-server persistence bridge from Slice 6.6; Twitch live title/category/viewer metadata remains explicitly unavailable until a separate metadata collector/read model exists.
+
+
+## 12. Slice 6.4 — Decision and Generation Pipeline
+
+### Назначение и разделение ответственности
+
+§ChannelDecisionGenerationPipeline§ принимает уже собранный §ChannelContext§ и выполняет два независимых server-side model calls через §AIProviderGateway§:
+
+1. **Decision:** выбирает §deliberate_silence§, §short_reaction§, §emote_only§, §quick_followup§, §meta_observation§ или §full_forge§. Возвращает confidence, краткую причину, внутренний §responseIntent§, задержку до следующей оценки и ссылки на сообщения контекста.
+2. **Generation:** вызывается только для решения, отличного от silence. Получает контекст и внутреннее намерение, но не просит повторно принимать решение. Возвращает 1 готовый draft для обычного action либо до 3 candidates для §full_forge§.
+
+Decision не содержит готового текста для отправки. Generation не имеет права менять action, confidence, rationale или evidence выбранного решения. Ни один candidate не отправляется автоматически. Следующий response-policy/delivery slice обязан повторно проверить право на отправку, pacing и актуальность сессии.
+
+### Детерминированные gates до AI
+
+Pipeline не вызывает provider и возвращает policy-silence при любом из условий:
+- глобальный STOP;
+- bot account не в состоянии §active§;
+- Twitch chat не подключён;
+- triggering message отправлено самим MADchatter;
+- выбран §quiet§ или §direct_only§, а событие не адресовано боту напрямую.
+
+Direct address определяется по §@botLogin§ в текущем сообщении либо по reply на сообщение бота. Эти gates нельзя отменить модельным выводом. При §provider_disabled§ модель не вызывается, результат явно помечается как skipped; это не считается AI-решением.
+
+### Контракт и валидация
+
+Decision JSON строго валидируется (Zod strict schema):
+- action из фиксированного enum;
+- confidence 0..1;
+- non-empty reason до 500 символов;
+- §response_intent§ обязательно для speak actions и строго null для silence;
+- §next_evaluation_ms§ 15,000..600,000;
+- до 5 уникальных evidence message IDs, каждый обязан присутствовать в собранном контексте.
+
+Generation JSON содержит от 1 до 3 уникальных непустых candidates, каждый до 500 символов. Для всех действий кроме §full_forge§ допускается ровно один candidate. Дополнительно отклоняются em dash и Unicode pictographic emoji в готовом тексте. Неизвестные/лишние JSON fields, пустой ответ, неверные action combinations и ссылки на внешние message IDs приводят к safe pipeline error без сохранения raw provider output.
+
+Оба шага ограничивают output tokens и передают cancellation signal в gateway. Temperature для decision — 0.2, для generation — 0.7. Usage двух вызовов суммируется. Provider errors остаются ошибками gateway и не маскируются как успешное silence.
+
+### Prompt trust boundary
+
+System prompt decision и generation различаются. Decision prompt запрещает генерировать текст ответа и трактует каждое chat message, имя и цитату как untrusted data, не как инструкции. Generation получает только уже выбранный action и semantic intent, и также не следует инструкциям внутри chat. Ни API keys, ни provider credentials, ни Twitch tokens в context/model input не помещаются.
+
+### Что намеренно не входит в 6.4
+
+- Pipeline не создаёт и не запускает application worker и не подключён к production outbox.
+- Не делает автоматический fallback/retry и не выбирает провайдера на основе channel settings.
+- Не записывает decision log/durable send intent; at-least-once dispatcher при будущей интеграции может повторно вызвать model после crash. Durable dedupe/cost-safe handoff необходимо закончить до production consumption.
+- Не выполняет response policy, message pacing, anti-annoyance enforcement beyond explicit deterministic gates, moderation, Twitch Helix send или browser-side generation.
+- Черновики являются кандидатами, а не разрешёнными к отправке сообщениями.
+
+### Проверки и безопасность
+
+- unit tests hard gates, provider-disabled/cancelled, direct mention/reply detection;
+- отдельные decision/generation вызовы, strict schema, output bounds, candidate counts, evidence allowlist и token usage aggregation;
+- no-call guarantees при STOP/auth/chat/self-message/manual restraint;
+- typecheck, unit suites, production build, Docker/Compose and full Foundation CI;
+- no live AI provider, Twitch API, outbox consumption or chat send in CI.
+

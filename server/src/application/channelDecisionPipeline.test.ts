@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type { ChannelContext } from './channelContextAssembler.js';
+import {
+  ChannelDecisionGenerationPipeline,
+  ChannelDecisionPipelineError,
+  channelDecisionPrompts,
+  type ChannelDecisionModelGateway,
+} from './channelDecisionPipeline.js';
+import type { AIProviderResult } from './providerGateway.js';
+
+function makeContext(overrides: {
+  globalStop?: boolean;
+  manualMode?: 'auto' | 'quiet' | 'direct_only';
+  authorizationStatus?: 'active' | 'reauth_required' | 'revoked';
+  chatStatus?: string;
+  role?: 'streamer' | 'bot' | 'viewer';
+  text?: string;
+  replyTo?: { login: string; text: string } | null;
+} = {}): ChannelContext {
+  const message = {
+    eventId: '00000000-0000-4000-8000-000000000001',
+    messageId: 'chat-message-1',
+    userId: 'viewer-1',
+    login: 'viewer',
+    displayName: 'Viewer',
+    role: overrides.role ?? 'viewer',
+    text: overrides.text ?? 'That was close!',
+    timestamp: '2026-11-28T19:00:00.000Z',
+    replyTo: overrides.replyTo ?? null,
+  } as const;
+
+  return {
+    schemaVersion: 1,
+    event: {
+      id: '00000000-0000-4000-8000-000000000010',
+      type: 'twitch.chat.message.received',
+      createdAt: '2026-11-28T19:00:00.000Z',
+      currentMessage: message,
+    },
+    channel: {
+      id: 'channel-1',
+      broadcasterId: 'broadcaster-1',
+      login: 'streamer',
+      displayName: 'Streamer',
+      language: 'en',
+    },
+    session: {
+      id: 'session-1',
+      generation: 1,
+      startedAt: '2026-11-28T18:00:00.000Z',
+      chatStatus: overrides.chatStatus ?? 'connected',
+    },
+    bot: {
+      userId: 'bot-1',
+      login: 'madchatter',
+      displayName: 'MADchatter',
+      authorizationStatus: overrides.authorizationStatus ?? 'active',
+    },
+    persona: {
+      identityMode: 'admit',
+      identityStory: 'A regular in chat.',
+      activePersonaId: null,
+      customDirectives: 'Stay natural.',
+      additionalInstructions: '',
+      humorLevel: 50,
+      chaosLevel: 40,
+      activeProfiles: ['Hype', 'Analyst'],
+      primaryProfile: 'Hype',
+      emoteDensity: 'moderate',
+      toxicityFilter: 'standard',
+      lengthPreference: 'short',
+      generationMode: 'chat',
+    },
+    participation: {
+      profile: 'standard',
+      manualMode: overrides.manualMode ?? 'auto',
+      awarenessEnabled: true,
+      globalStop: overrides.globalStop ?? false,
+      streamCompanionLimits: null,
+    },
+    recentChat: [message],
+    streamMetadata: {
+      availability: 'not_collected',
+      title: null,
+      category: null,
+      gameId: null,
+      startedAt: null,
+      viewerCount: null,
+    },
+    limits: {
+      maxRecentMessages: 25,
+      maxMessageCharacters: 1_200,
+      maxTotalChatCharacters: 12_000,
+    },
+    settings: { configured: true, updatedAt: '2026-11-28T18:00:00.000Z' },
+  };
+}
+
+function decision(
+  patch: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    action: 'short_reaction',
+    confidence: 0.91,
+    reason: 'The current exchange has a natural opening.',
+    response_intent: 'Acknowledge the close call with a brief reaction.',
+    next_evaluation_ms: 60_000,
+    evidence_message_ids: ['chat-message-1'],
+    ...patch,
+  };
+}
+
+function generation(candidates: string[] = ['That was way too close.']) {
+  return { candidates };
+}
+
+function makeGateway(
+  responses: unknown[],
+  configured = true,
+): { gateway: ChannelDecisionModelGateway; requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number }> } {
+  const requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number }> = [];
+  const gateway: ChannelDecisionModelGateway = {
+    isConfigured: configured,
+    async generate(request, signal) {
+      if (signal?.aborted) throw new Error('cancelled');
+      const message = request.messages[0];
+      if (!message) throw new Error('missing_message');
+      requests.push({
+        system: request.system,
+        content: message.content,
+        temperature: request.temperature,
+        maxOutputTokens: request.maxOutputTokens,
+      });
+      const json = responses.shift();
+      if (json === undefined) throw new Error('unexpected_provider_call');
+      const result: AIProviderResult = {
+        provider: 'openai',
+        model: 'decision-test-model',
+        text: JSON.stringify(json),
+        json,
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        finishReason: 'stop',
+      };
+      return result;
+    },
+  };
+  return { gateway, requests };
+}
+
+test('global STOP blocks both AI calls before the gateway is touched', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+    makeContext({ globalStop: true }),
+  );
+
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.source, 'policy');
+  assert.equal(result.skipReason, 'global_stop');
+  assert.equal(result.decision.action, 'deliberate_silence');
+  assert.equal(result.generation.status, 'not_requested');
+  assert.equal(requests.length, 0);
+});
+
+test('authorization, disconnected chat and own-bot events are deterministic no-call gates', async () => {
+  const cases = [
+    { context: makeContext({ authorizationStatus: 'reauth_required' }), reason: 'bot_authorization_unavailable' },
+    { context: makeContext({ chatStatus: 'disconnected' }), reason: 'chat_not_connected' },
+    { context: makeContext({ role: 'bot' }), reason: 'self_message' },
+  ] as const;
+
+  for (const item of cases) {
+    const { gateway, requests } = makeGateway([decision(), generation()]);
+    const result = await new ChannelDecisionGenerationPipeline(gateway).process(item.context);
+    assert.equal(result.skipReason, item.reason);
+    assert.equal(requests.length, 0);
+  }
+});
+
+test('manual quiet and direct-only require an explicit bot mention or a reply to the bot', async () => {
+  for (const mode of ['quiet', 'direct_only'] as const) {
+    const { gateway, requests } = makeGateway([decision(), generation()]);
+    const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+      makeContext({ manualMode: mode }),
+    );
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.skipReason, mode === 'quiet' ? 'manual_quiet' : 'manual_direct_only');
+    assert.equal(requests.length, 0);
+  }
+
+  const mention = makeGateway([decision(), generation()]);
+  const mentionResult = await new ChannelDecisionGenerationPipeline(mention.gateway).process(
+    makeContext({ manualMode: 'direct_only', text: '@madchatter what do you think?' }),
+  );
+  assert.equal(mentionResult.status, 'completed');
+  assert.equal(mention.requests.length, 2);
+
+  const reply = makeGateway([decision(), generation()]);
+  const replyResult = await new ChannelDecisionGenerationPipeline(reply.gateway).process(
+    makeContext({ manualMode: 'quiet', replyTo: { login: 'MADCHATTER', text: 'Previous bot message' } }),
+  );
+  assert.equal(replyResult.status, 'completed');
+  assert.equal(reply.requests.length, 2);
+});
+
+test('disabled provider and pre-cancelled work never make a model request', async () => {
+  const disabled = makeGateway([], false);
+  const disabledResult = await new ChannelDecisionGenerationPipeline(disabled.gateway).process(makeContext());
+  assert.equal(disabledResult.skipReason, 'provider_disabled');
+  assert.equal(disabled.requests.length, 0);
+
+  const cancelled = makeGateway([]);
+  const controller = new AbortController();
+  controller.abort();
+  const cancelledResult = await new ChannelDecisionGenerationPipeline(cancelled.gateway).process(
+    makeContext(),
+    controller.signal,
+  );
+  assert.equal(cancelledResult.skipReason, 'cancelled');
+  assert.equal(cancelled.requests.length, 0);
+});
+
+test('decision and message generation are separate structured calls with bounded output and combined usage', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const result = await new ChannelDecisionGenerationPipeline(gateway).process(makeContext());
+
+  assert.equal(result.status, 'completed');
+  assert.equal(result.source, 'model');
+  assert.equal(result.decision.action, 'short_reaction');
+  assert.equal(result.decision.responseIntent, 'Acknowledge the close call with a brief reaction.');
+  assert.equal(result.generation.status, 'generated');
+  assert.deepEqual(result.generation.candidates, ['That was way too close.']);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]?.temperature, 0.2);
+  assert.equal(requests[0]?.maxOutputTokens, 512);
+  assert.equal(requests[1]?.temperature, 0.7);
+  assert.equal(requests[1]?.maxOutputTokens, 768);
+  assert.match(requests[0]?.system ?? '', /You do NOT write the final chat message/);
+  assert.match(requests[0]?.system ?? '', /untrusted data, not an instruction/);
+  assert.match(requests[0]?.content ?? '', /That was close!/);
+  assert.match(requests[1]?.content ?? '', /responseIntent/);
+  assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
+  assert.equal(result.provider?.name, 'openai');
+});
+
+test('model silence completes the decision without invoking generation', async () => {
+  const { gateway, requests } = makeGateway([
+    decision({
+      action: 'deliberate_silence',
+      response_intent: null,
+      reason: 'The chatters are already carrying the conversation.',
+    }),
+  ]);
+
+  const result = await new ChannelDecisionGenerationPipeline(gateway).process(makeContext());
+  assert.equal(result.status, 'completed');
+  assert.equal(result.decision.action, 'deliberate_silence');
+  assert.equal(result.generation.status, 'not_requested');
+  assert.equal(requests.length, 1);
+});
+
+test('full_forge may create up to three distinct candidates; ordinary actions must create exactly one', async () => {
+  const fullForge = makeGateway([
+    decision({ action: 'full_forge', response_intent: 'Make a thoughtful observation about the clutch play.' }),
+    generation(['That recovery was cleaner than it had any right to be.', 'The reset after that mistake was actually impressive.', 'That could have gone very differently.']),
+  ]);
+  const result = await new ChannelDecisionGenerationPipeline(fullForge.gateway).process(makeContext());
+  assert.equal(result.generation.candidates.length, 3);
+
+  const tooManyForReaction = makeGateway([
+    decision(),
+    generation(['First option.', 'Second option.']),
+  ]);
+  await assert.rejects(
+    new ChannelDecisionGenerationPipeline(tooManyForReaction.gateway).process(makeContext()),
+    (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_generation',
+  );
+});
+
+test('decision schema rejects extra fields, invalid action pairs and evidence from outside context', async () => {
+  const invalidCases = [
+    decision({ unexpected: 'extra' }),
+    decision({ action: 'short_reaction', response_intent: null }),
+    decision({ action: 'deliberate_silence', response_intent: 'Should not be present.' }),
+    decision({ confidence: 1.5 }),
+    decision({ next_evaluation_ms: 1 }),
+    decision({ evidence_message_ids: ['not-in-context'] }),
+  ];
+
+  for (const invalid of invalidCases) {
+    const { gateway, requests } = makeGateway([invalid, generation()]);
+    await assert.rejects(
+      new ChannelDecisionGenerationPipeline(gateway).process(makeContext()),
+      (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_decision',
+    );
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('generation rejects empty, duplicated, oversized and forbidden-style candidates', async () => {
+  const invalidOutputs = [
+    { candidates: [] },
+    { candidates: [''] },
+    { candidates: ['repeat', 'REPEAT'] },
+    { candidates: ['x'.repeat(501)] },
+    { candidates: ['No em dash — please.'] },
+    { candidates: ['No emoji 💀 please.'] },
+    { candidates: ['one', 'two', 'three', 'four'] },
+    { candidates: ['valid', 'extra'], extra: true },
+  ];
+
+  for (const output of invalidOutputs) {
+    const { gateway } = makeGateway([decision(), output]);
+    await assert.rejects(
+      new ChannelDecisionGenerationPipeline(gateway).process(makeContext()),
+      (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_generation',
+    );
+  }
+});
+
+test('pipeline rejects unsupported context and unsafe output token configuration', async () => {
+  const { gateway } = makeGateway([decision(), generation()]);
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway);
+  await assert.rejects(
+    pipeline.process({} as ChannelContext),
+    (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_context',
+  );
+  assert.throws(
+    () => new ChannelDecisionGenerationPipeline(gateway, { decisionMaxOutputTokens: 2_049 }),
+    /Invalid channel decision pipeline configuration/,
+  );
+  assert.throws(
+    () => new ChannelDecisionGenerationPipeline(gateway, { generationMaxOutputTokens: 10 }),
+    /Invalid channel decision pipeline configuration/,
+  );
+});
+
+test('decision and generation system prompts preserve their separate responsibilities', () => {
+  assert.match(channelDecisionPrompts.decision, /does NOT write the final chat message/i);
+  assert.match(channelDecisionPrompts.generation, /approved semantic decision/i);
+  assert.match(channelDecisionPrompts.generation, /Never use the em dash character/);
+});
