@@ -95,3 +95,6 @@ The Runtime Worker owns validation and token refresh; the Dashboard never handle
 Apply both SQL migrations through the existing migration runner. The second migration adds `twitch_accounts.auth_status` and `reauth_required_at`; it does not recreate or rewrite encrypted token values.
 
 The existing browser Implicit Grant and browser-side tmi.js connection remain legacy until the subsequent server-side Twitch Chat migration. Do not remove the legacy token consumer or switch the Dashboard to the new callback alone; move chat read/send to the server in the same cutover so the browser no longer needs Twitch tokens.
+
+
+Stage 4.7 validation note: the lifecycle implementation is under CI verification; do not treat it as accepted until the workflow run for the latest branch commit succeeds.
