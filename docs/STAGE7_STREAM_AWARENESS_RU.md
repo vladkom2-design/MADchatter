@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1 в реализации.** Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling сам по себе не является захватом stream media.
+Статус: **Stage 7.1 принят (2026-11-29).** Code checkpoint: `70cc916d18a7104c8ab8d2bd9bc64b5d8e2cd22d`; [полный CI #164](https://github.com/vladkom2-design/MADchatter/actions/runs/46203147529) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling сам по себе не является захватом stream media.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -40,6 +40,25 @@
 - Runtime: poller tied to Runtime session start/stop/lease lifecycle and health exposes only safe timestamps/counters/error code.
 - Context: snapshot freshness bounded and channel fallback distinct from current live data.
 - CI: Dashboard suites, server typecheck/unit/build, PostgreSQL/Redis integration, Docker/Compose, migration/idempotency and API/Runtime readiness. Only mocked Twitch responses; no real Helix calls or media capture.
+
+### Подтверждение приёмки
+
+Проверенный code checkpoint: `70cc916d18a7104c8ab8d2bd9bc64b5d8e2cd22d`  
+Результат: [GitHub Actions run #164 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46203147529).
+
+| Проверка | Результат |
+| --- | ---: |
+| Dashboard regression suites | 77/77 |
+| Server unit tests | 194/194 |
+| PostgreSQL/Redis integration tests | 13/13 |
+| TypeScript typechecks и production builds | Успешно |
+| Docker image и Docker Compose validation | Успешно |
+| PostgreSQL migrations | 6 применено; повторный запуск идемпотентен |
+| Foundation schema | 13 таблиц обнаружены |
+| API / Runtime container readiness | Успешно |
+
+PostgreSQL integration подтверждает отказ от записи устаревшего snapshot, валидацию размера metadata и изоляцию контекста между Runtime generations. Helix-клиент проверяется на mocked responses, включая несовпадающий broadcaster identity, 401 retry, 429, timeout и caller abort. Реальные Twitch API и AI provider не вызывались; сообщения в Twitch не отправлялись.
+
 
 ### Out of scope
 

@@ -15,7 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1 в реализации**; public Twitch metadata only, no media capture |
+| 7 | Server-side Stream Awareness and Media Context | **7.1 принят**; public Twitch metadata only, no media capture; 7.2 planned |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -26,9 +26,17 @@
 - [Stage 7 — Stream Awareness](STAGE7_STREAM_AWARENESS_RU.md)
 - [Server package README](../server/README.md)
 
-## Текущая работа — Stage 7.1
+## Принятая часть — Stage 7.1
 
-Первая часть Stage 7 описана в [STAGE7_STREAM_AWARENESS_RU.md](STAGE7_STREAM_AWARENESS_RU.md). Она добавляет только bounded Helix metadata snapshot и freshness-aware server context; аудио/видео acquisition и EventSub stream notifications остаются отдельными future slices.
+[Stage 7.1 — Twitch channel and live stream metadata snapshot](STAGE7_STREAM_AWARENESS_RU.md) принят на code checkpoint `70cc916d18a7104c8ab8d2bd9bc64b5d8e2cd22d`; [полный CI #164](https://github.com/vladkom2-design/MADchatter/actions/runs/46203147529) завершился успешно.
+
+Подтверждённые результаты: Dashboard 77/77, Server unit 194/194, PostgreSQL/Redis integration 13/13; typechecks, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness прошли. Миграционный baseline — 6 migrations и 13 Foundation tables.
+
+Stage 7.1 добавляет только bounded Helix metadata snapshot и freshness-aware server context. Аудио/видео acquisition, EventSub stream notifications и media retention не входят в принятый scope.
+
+## Следующая работа — Stage 7.2
+
+Планируется EventSub-driven refresh для `stream.online`, `stream.offline` и `channel.update`. События будут запускать ту же fenced metadata reconciliation; EventSub payload не заменяет authoritative Helix snapshot. Перед включением потребуются проверки dedupe/replay и reconnect recovery.
 
 ## Принятый архитектурный baseline
 
@@ -71,7 +79,7 @@
 - typecheck, unit/regression suites, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness CI;
 - реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
 
-После приёмки 6.8 следующий крупный этап — **Stage 7: Server-side Stream Awareness and Media Context**. Первый кандидатный slice — сбор и хранение Twitch channel/stream metadata, затем bounded audio/STT и video-frame ingestion. До отдельного проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
+После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Первый slice Stage 7.1 с публичными Twitch metadata уже принят. Bounded audio/STT и video-frame ingestion остаются отдельными будущими задачами; до их проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
 
 ## Проверенный baseline
 
