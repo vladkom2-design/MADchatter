@@ -45,6 +45,9 @@ function statusLabel(value: string): string {
   };
   return labels[value] ?? value;
 }
+function countLabel(value: number | null): string {
+  return value === null ? '—' : value.toLocaleString('ru-RU');
+}
 function reasonLabel(value: string | null): string {
   const labels: Record<string, string> = {
     deliberate_silence: "Модель решила промолчать",
@@ -58,6 +61,7 @@ function reasonLabel(value: string | null): string {
     channel_ai_disabled: "AI выключен для этого канала",
     provider_disabled: "Глобальный AI kill switch выключен",
     evaluation_rate_limit: "Лимит AI-оценок на канал исчерпан",
+    shadow_mode: "Shadow: policy разрешила бы ответ, но сообщение не отправлялось",
     candidate_too_long: "Ответ превышает лимит длины",
     bot_authorization_unavailable: "Недоступна авторизация бота",
     chat_not_connected: "Чат не подключён",
@@ -349,6 +353,32 @@ export function ServerApplicationPanel() {
                     </p>
                   </section>
 
+                  <section className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.08] p-3">
+                    <div className="space-y-1">
+                      <p className="text-[9px] uppercase tracking-wide text-gray-500">Оценки · 24 часа</p>
+                      <p className="text-sm font-bold text-gray-100">{countLabel(state.usageSummary.evaluations)}</p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[9px] uppercase tracking-wide text-gray-500">Shadow · могли бы ответить</p>
+                      <p className="text-sm font-bold text-cyan-200">{countLabel(state.usageSummary.shadowWouldSend)}</p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[9px] uppercase tracking-wide text-gray-500">Input / output tokens</p>
+                      <p className="text-xs font-semibold text-gray-200">
+                        {countLabel(state.usageSummary.inputTokens)} / {countLabel(state.usageSummary.outputTokens)}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-[9px] uppercase tracking-wide text-gray-500">Отправлено · dropped · unknown</p>
+                      <p className="text-xs font-semibold text-gray-200">
+                        {countLabel(state.usageSummary.sent)} / {countLabel(state.usageSummary.dropped)} / {countLabel(state.usageSummary.unknown)}
+                      </p>
+                    </div>
+                    <div className="col-span-2 text-[9px] text-gray-600">
+                      Всего tokens: {countLabel(state.usageSummary.totalTokens)} · подавлено решений: {countLabel(state.usageSummary.suppressed)}. Стоимость не рассчитывается без подтверждённых тарифов модели.
+                    </div>
+                  </section>
+
                   <section className="overflow-hidden rounded-xl border border-white/[0.08]">
                     <button type="button" onClick={() => setExpandedLog((value) => !value)}
                       className="flex min-h-11 w-full items-center gap-2 px-3 text-left hover:bg-white/[0.025]">
@@ -360,7 +390,7 @@ export function ServerApplicationPanel() {
                     {expandedLog && (
                       <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
                         {state.decisions.length === 0 && state.sendIntents.length === 0 && (
-                          <p className="p-3 text-[10px] text-gray-500">В этой сессии пока нет записей. Это нормально, пока application worker выключен.</p>
+                          <p className="p-3 text-[10px] text-gray-500">В этой сессии пока нет записей. При выключенной AI-автоматизации события не оцениваются.</p>
                         )}
                         {state.decisions.map((decision) => (
                           <div key={decision.id} className="space-y-1 px-3 py-2.5">
@@ -371,6 +401,9 @@ export function ServerApplicationPanel() {
                             <div className="flex flex-wrap gap-x-3 text-[9px] text-gray-500">
                               <span>{reasonLabel(decision.reasonCode)}</span>
                               {decision.confidence !== null && <span>confidence {(decision.confidence * 100).toFixed(0)}%</span>}
+                              {decision.providerName && <span>{decision.providerName}{decision.model ? ` · ${decision.model}` : ""}</span>}
+                              {decision.usage && <span>tokens {countLabel(decision.usage.totalTokens)}</span>}
+                              {decision.reasonCode === "shadow_mode" && decision.wouldSend && <span className="text-cyan-300">would send · not sent</span>}
                               <span>{dateLabel(decision.createdAt)}</span>
                             </div>
                           </div>

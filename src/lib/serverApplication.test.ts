@@ -11,7 +11,8 @@ const state = {
   available: true,
   session: null,
   settings: { persona: {}, participation: {}, aiEnabled: false, updatedAt: null },
-  automation: { enabled: false, state: "disabled", reason: "application_worker_not_connected" },
+  automation: { enabled: false, state: "disabled", reason: "global_kill_switch" },
+  usageSummary: { windowHours: 24, evaluations: 0, shadowWouldSend: 0, suppressed: 0, inputTokens: null, outputTokens: null, totalTokens: null, sent: 0, dropped: 0, unknown: 0 },
   decisions: [],
   sendIntents: [],
 };

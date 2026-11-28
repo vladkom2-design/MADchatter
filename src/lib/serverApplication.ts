@@ -7,6 +7,22 @@ export interface ServerApplicationDecision {
   confidence: number | null;
   reasonCode: string | null;
   createdAt: string | null;
+  providerName: string | null;
+  model: string | null;
+  usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null;
+  wouldSend: boolean;
+}
+export interface ServerApplicationUsageSummary {
+  windowHours: 24;
+  evaluations: number;
+  shadowWouldSend: number;
+  suppressed: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  sent: number;
+  dropped: number;
+  unknown: number;
 }
 export interface ServerApplicationSendIntent {
   id: string;
@@ -39,6 +55,7 @@ export interface ServerApplicationState {
     updatedAt: string | null;
   };
   automation: { enabled: boolean; state: string; reason: string };
+  usageSummary: ServerApplicationUsageSummary;
   decisions: ServerApplicationDecision[];
   sendIntents: ServerApplicationSendIntent[];
 }
@@ -119,7 +136,7 @@ async function request(
   }
   if (!isRecord(payload) || typeof payload.available !== "boolean" ||
       !isRecord(payload.settings) || typeof payload.settings.aiEnabled !== 'boolean' || !isRecord(payload.automation) ||
-      !Array.isArray(payload.decisions) || !Array.isArray(payload.sendIntents)) {
+      !isRecord(payload.usageSummary) || !Array.isArray(payload.decisions) || !Array.isArray(payload.sendIntents)) {
     throw new ServerApplicationRequestError("invalid_response", "Сервер вернул некорректное состояние приложения.", response.status);
   }
   return payload as unknown as ServerApplicationState;

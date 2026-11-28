@@ -80,7 +80,7 @@ function safeCode(value: string | null): string | null {
   return value && /^[a-z0-9_]{1,80}$/i.test(value) ? value : null;
 }
 function safeTokenCount(value: unknown): number | null {
-  const count = typeof value === 'string' && /^\\d{1,15}$/.test(value) ? Number(value) : value;
+  const count = typeof value === 'string' && /^[0-9]{1,15}$/.test(value) ? Number(value) : value;
   return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 function safeDecisionTelemetry(value: unknown): {
