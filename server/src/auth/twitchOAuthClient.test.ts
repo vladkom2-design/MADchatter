@@ -294,3 +294,33 @@ test('validate classifies HTTP 401 as an invalid access token for reactive refre
       error.code === 'invalid_access_token' &&
       error.status === 401);
 });
+
+
+test('Helix broadcaster lookup is constrained to the configured Twitch user id', async () => {
+  let capturedUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const client = new TwitchOAuthClient(
+    config,
+    createFetch(jsonResponse({
+      data: [{
+        id: 'broadcaster-123',
+        login: 'streamer',
+        display_name: 'Streamer',
+        profile_image_url: 'https://cdn.example.test/streamer.png',
+      }],
+    }), (url, init) => {
+      capturedUrl = url;
+      capturedInit = init;
+    }),
+  );
+
+  const user = await client.getUserById('access-token-secret-value', 'broadcaster-123');
+  assert.equal(new URL(capturedUrl).searchParams.get('id'), 'broadcaster-123');
+  assert.equal(new Headers(capturedInit?.headers).get('authorization'), 'Bearer access-token-secret-value');
+  assert.deepEqual(user, {
+    id: 'broadcaster-123',
+    login: 'streamer',
+    displayName: 'Streamer',
+    profileImageUrl: 'https://cdn.example.test/streamer.png',
+  });
+});

@@ -341,6 +341,49 @@ export class TwitchOAuthClient {
     };
   }
 
+  async getUserById(accessToken: string, twitchUserId: string): Promise<TwitchUserProfile> {
+    if (!isNonEmptyString(accessToken) || !isNonEmptyString(twitchUserId)) {
+      throw new TwitchOAuthError('invalid_argument', 'get_user_by_id');
+    }
+
+    const url = new URL(TWITCH_HELIX_USERS_ENDPOINT);
+    url.searchParams.set('id', twitchUserId);
+    const value = await this.requestJson(
+      url.toString(),
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: 'Bearer ' + accessToken,
+          'Client-Id': this.clientId,
+        },
+      },
+      'get_user_by_id',
+    );
+
+    if (!isRecord(value) || !Array.isArray(value.data) || value.data.length !== 1) {
+      throw new TwitchOAuthError('invalid_response', 'get_user_by_id');
+    }
+    const user = value.data[0] as unknown;
+    if (
+      !isRecord(user) ||
+      user.id !== twitchUserId ||
+      !isNonEmptyString(user.login) ||
+      !isNonEmptyString(user.display_name)
+    ) {
+      throw new TwitchOAuthError('invalid_response', 'get_user_by_id');
+    }
+
+    return {
+      id: twitchUserId,
+      login: user.login,
+      displayName: user.display_name,
+      profileImageUrl: isNonEmptyString(user.profile_image_url)
+        ? user.profile_image_url
+        : null,
+    };
+  }
+
   async revokeAccessToken(accessToken: string): Promise<void> {
     if (!isNonEmptyString(accessToken)) {
       throw new TwitchOAuthError('invalid_argument', 'revoke');

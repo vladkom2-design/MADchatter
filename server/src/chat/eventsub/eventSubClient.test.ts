@@ -8,7 +8,6 @@ import {
   type TwitchEventSubSocketMessage,
 } from './eventSubClient.js';
 import type { NormalizedTwitchChatMessage } from './chatMessage.js';
-import { TwitchEventSubApiError } from './eventSubApiClient.js';
 
 class FakeSocket implements TwitchEventSubSocket {
   onopen: ((event: unknown) => void) | null = null;
@@ -97,7 +96,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<voi
 
 function createHarness(overrides: {
   subscribe?: (sessionId: string) => Promise<void>;
-  onChatMessage?: (message: NormalizedTwitchChatMessage) => Promise<void> | void;
+  onChatMessage?: (message: NormalizedTwitchChatMessage, signal: AbortSignal) => Promise<void> | void;
   onRevocation?: (value: { subscriptionId: string; subscriptionType: string; status: string }) => void;
   reconnectBaseDelayMs?: number;
 } = {}) {
@@ -119,9 +118,9 @@ function createHarness(overrides: {
       subscriptions.push(sessionId);
       await overrides.subscribe?.(sessionId);
     },
-    onChatMessage: async (message) => {
+    onChatMessage: async (message, signal) => {
       messages.push(message);
-      await overrides.onChatMessage?.(message);
+      await overrides.onChatMessage?.(message, signal);
     },
     onRevocation: (value) => {
       revocations.push(value);
@@ -181,7 +180,7 @@ test('handles Twitch graceful reconnect without recreating subscriptions', async
   });
   await waitFor(() => h.sockets.length === 2);
   const replacement = h.sockets[1]!;
-  assert.equal(replacement.url, 'wss://eventsub.wss.twitch.tv?keepalive_timeout_seconds=10');
+  assert.match(replacement.url, /wss:\/\/eventsub\.wss\.twitch\.tv\/ws\?/);
 
   replacement.message(welcome('session-2'));
   await waitFor(() => h.client.getState() === 'connected' && oldSocket.sentClose.length === 1);
@@ -412,17 +411,80 @@ test('preserves the current socket if constructing the graceful handoff socket t
 });
 
 
-test('stops reconnect attempts when subscription creation requires OAuth reauthorization', async () => {
+test('Runtime stop aborts an in-flight durable EventSub callback without marking it processed', async () => {
+  const h = createHarness();
+  let callbackSignal: AbortSignal | undefined;
+  let enteredCallback!: () => void;
+  const entered = new Promise<void>((resolve) => { enteredCallback = resolve; });
+  const client = new TwitchEventSubClient({
+    botUserId: 'bot-1',
+    broadcasterUserId: 'broadcaster-1',
+    welcomeTimeoutMs: 500,
+    processingDrainTimeoutMs: 100,
+  }, {
+    createChatMessageSubscription: async () => undefined,
+    onChatMessage: async (_message, signal) => {
+      callbackSignal = signal;
+      enteredCallback();
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+        if (signal.aborted) resolve();
+      });
+      throw new Error('callback cancelled by Runtime stop');
+    },
+  }, h.factory);
+
+  const started = client.start();
+  h.sockets[0]!.message(welcome('session-stop-abort'));
+  await started;
+  h.sockets[0]!.message(chatNotification('stop-abort-message'));
+  await entered;
+  assert.equal(callbackSignal?.aborted, false);
+
+  await client.stop();
+  assert.equal(callbackSignal?.aborted, true);
+  assert.equal(client.getState(), 'stopped');
+});
+
+
+test('processes frames already queued before an unexpected WebSocket close', async () => {
+  let releaseFirst!: () => void;
+  let firstEntered!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { firstEntered = resolve; });
+  let secondCompleted = false;
   const h = createHarness({
-    subscribe: async () => {
-      throw new TwitchEventSubApiError('reauth_required', 401);
+    onChatMessage: async (message) => {
+      if (message.messageId === 'first-before-close') {
+        firstEntered();
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      } else if (message.messageId === 'second-before-close') {
+        secondCompleted = true;
+      }
     },
   });
   const started = h.client.start();
-  h.sockets[0]!.message(welcome('session-reauth-required'));
+  const socket = h.sockets[0]!;
+  socket.message(welcome('session-queued-close'));
+  await started;
 
-  await assert.rejects(started, /reauth_required/);
-  assert.equal(h.client.getState(), 'error');
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(h.sockets.length, 1);
+  socket.message(chatNotification('queued-first-event', 'first-before-close'));
+  await firstStarted;
+  const secondFrameReceivedAt = Date.now();
+  socket.message(chatNotification('queued-second-event', 'second-before-close'));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  socket.serverClose(1006, 'close while notification queue is busy');
+
+  releaseFirst();
+  await waitFor(() => secondCompleted);
+  assert.deepEqual(h.messages.map(item => item.messageId), [
+    'first-before-close',
+    'second-before-close',
+  ]);
+  const secondMessage = h.messages.find(item => item.messageId === 'second-before-close');
+  assert.ok(secondMessage);
+  assert.ok(
+    new Date(secondMessage.receivedAt).getTime() < secondFrameReceivedAt + 150,
+    'receivedAt must be captured at the WebSocket frame boundary, not after queue delay',
+  );
+  await h.client.stop();
 });

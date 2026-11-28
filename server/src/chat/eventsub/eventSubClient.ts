@@ -57,11 +57,12 @@ export interface TwitchEventSubClientConfig {
   reconnectMaxDelayMs?: number;
   dedupeTtlMs?: number;
   dedupeMaxEntries?: number;
+  processingDrainTimeoutMs?: number;
 }
 
 export interface TwitchEventSubClientCallbacks {
   createChatMessageSubscription(sessionId: string): Promise<void>;
-  onChatMessage(message: NormalizedTwitchChatMessage): Promise<void> | void;
+  onChatMessage(message: NormalizedTwitchChatMessage, signal: AbortSignal): Promise<void> | void;
   onRevocation?(revocation: TwitchEventSubRevocation): Promise<void> | void;
   onStateChange?(state: TwitchEventSubConnectionState): void;
 }
@@ -172,7 +173,9 @@ export class TwitchEventSubClient {
   private stopping = false;
   private state: TwitchEventSubConnectionState = 'idle';
   private readonly inFlightMessageIds = new Set<string>();
+  private readonly processingDrainTimeoutMs: number;
   private processingQueue: Promise<void> = Promise.resolve();
+  private processingAbortController = new AbortController();
 
   constructor(
     config: TwitchEventSubClientConfig,
@@ -191,6 +194,7 @@ export class TwitchEventSubClient {
       reconnectMaxDelayMs: config.reconnectMaxDelayMs ?? 30_000,
       dedupeTtlMs: config.dedupeTtlMs ?? 10 * 60 * 1_000,
       dedupeMaxEntries: config.dedupeMaxEntries ?? 10_000,
+      processingDrainTimeoutMs: config.processingDrainTimeoutMs ?? 15_000,
     };
 
     if (
@@ -200,7 +204,8 @@ export class TwitchEventSubClient {
       !Number.isSafeInteger(normalized.welcomeTimeoutMs) || normalized.welcomeTimeoutMs < 500 ||
       !Number.isSafeInteger(normalized.subscriptionTimeoutMs) || normalized.subscriptionTimeoutMs < 500 ||
       !Number.isSafeInteger(normalized.reconnectBaseDelayMs) || normalized.reconnectBaseDelayMs < 1 ||
-      !Number.isSafeInteger(normalized.reconnectMaxDelayMs) || normalized.reconnectMaxDelayMs < normalized.reconnectBaseDelayMs
+      !Number.isSafeInteger(normalized.reconnectMaxDelayMs) || normalized.reconnectMaxDelayMs < normalized.reconnectBaseDelayMs ||
+      !Number.isSafeInteger(normalized.processingDrainTimeoutMs) || normalized.processingDrainTimeoutMs < 100 || normalized.processingDrainTimeoutMs > 60_000
     ) {
       throw new Error('Invalid Twitch EventSub client configuration');
     }
@@ -211,6 +216,7 @@ export class TwitchEventSubClient {
       normalized.dedupeMaxEntries,
     );
     this.logger = logger;
+    this.processingDrainTimeoutMs = normalized.processingDrainTimeoutMs;
   }
 
   getState(): TwitchEventSubConnectionState {
@@ -224,6 +230,7 @@ export class TwitchEventSubClient {
     }
     this.started = true;
     this.stopping = false;
+    this.processingAbortController = new AbortController();
     this.setState('connecting');
 
     let connection: EventSubConnection;
@@ -255,14 +262,51 @@ export class TwitchEventSubClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+
     const active = this.activeConnection;
     const pending = this.pendingConnection;
+    this.pendingConnection = null;
+
+    // Stop accepting new frames and send a close frame immediately, but keep
+    // the existing connection object attached until queued frames drain.
+    if (active) {
+      active.socket.onmessage = null;
+      try { active.socket.close(1000, 'Runtime draining queued chat events'); } catch { /* already closing */ }
+    }
+    if (pending && pending !== active) this.disposeConnection(pending, 1000, 'Runtime stopping');
+
+    let drainTimer: NodeJS.Timeout | null = null;
+    let drainTimedOut = false;
+    await Promise.race([
+      this.processingQueue.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        drainTimer = setTimeout(() => {
+          drainTimedOut = true;
+          resolve();
+        }, this.processingDrainTimeoutMs);
+      }),
+    ]);
+    if (drainTimer) clearTimeout(drainTimer);
+
+    if (drainTimedOut) {
+      this.logger.warn(
+        { drainTimeoutMs: this.processingDrainTimeoutMs },
+        'Runtime EventSub processing drain timed out; cancelling remaining callbacks',
+      );
+      this.processingAbortController.abort();
+      await this.processingQueue.catch(() => undefined);
+    }
+
     this.activeConnection = null;
     this.pendingConnection = null;
-    if (active) this.disposeConnection(active, 1000, 'Runtime stopping');
-    if (pending && pending !== active) this.disposeConnection(pending, 1000, 'Runtime stopping');
+    if (active) {
+      this.settleReady(active, new Error('Twitch EventSub client stopped'));
+      this.disposeConnection(active, 1000, 'Runtime stopping');
+    }
+    if (pending && pending !== active) {
+      this.settleReady(pending, new Error('Twitch EventSub client stopped'));
+    }
     this.inFlightMessageIds.clear();
-    await this.processingQueue.catch(() => undefined);
     this.setState('stopped');
   }
 
@@ -309,8 +353,11 @@ export class TwitchEventSubClient {
     connection.welcomeTimer.unref();
 
     socket.onmessage = (event) => {
+      const wasActiveAtReceipt = connection === this.activeConnection;
+      const receivedAt = new Date();
+      if (this.stopping) return;
       this.processingQueue = this.processingQueue
-        .then(() => this.handleSocketMessage(connection, event.data))
+        .then(() => this.handleSocketMessage(connection, event.data, wasActiveAtReceipt, receivedAt))
         .catch(() => {
           this.logger.error({}, 'Unhandled Twitch EventSub frame processing error');
         });
@@ -324,8 +371,12 @@ export class TwitchEventSubClient {
     return connection;
   }
 
-  private async handleSocketMessage(connection: EventSubConnection, data: unknown): Promise<void> {
-    if (connection.closed || this.stopping) return;
+  private async handleSocketMessage(
+    connection: EventSubConnection,
+    data: unknown,
+    wasActiveAtReceipt: boolean,
+    receivedAt: Date,
+  ): Promise<void> {
     let envelope: EventSubEnvelope | null;
     try {
       envelope = await safeJson(data);
@@ -343,20 +394,20 @@ export class TwitchEventSubClient {
         await this.handleWelcome(connection, envelope.payload);
         return;
       case 'session_keepalive':
-        if (connection === this.activeConnection) this.resetKeepalive(connection);
+        if (!connection.closed && (connection === this.activeConnection || wasActiveAtReceipt)) this.resetKeepalive(connection);
         return;
       case 'session_reconnect':
-        this.handleReconnect(connection, envelope.payload);
+        if (wasActiveAtReceipt || connection === this.activeConnection) this.handleReconnect(connection, envelope.payload);
         return;
       case 'notification':
-        if (connection === this.activeConnection) {
-          this.resetKeepalive(connection);
-          await this.handleNotification(envelope);
+        if (wasActiveAtReceipt || connection === this.activeConnection) {
+          if (!connection.closed) this.resetKeepalive(connection);
+          await this.handleNotification(envelope, receivedAt);
         }
         return;
       case 'revocation':
-        if (connection === this.activeConnection) {
-          this.resetKeepalive(connection);
+        if (wasActiveAtReceipt || connection === this.activeConnection) {
+          if (!connection.closed) this.resetKeepalive(connection);
           await this.handleRevocation(envelope);
         }
         return;
@@ -369,7 +420,7 @@ export class TwitchEventSubClient {
     connection: EventSubConnection,
     payload: Record<string, unknown> | undefined,
   ): Promise<void> {
-    if (connection.ready || connection.closed || !isRecord(payload) || !isRecord(payload.session)) {
+    if (this.stopping || connection.ready || connection.closed || !isRecord(payload) || !isRecord(payload.session)) {
       return;
     }
     const session = payload.session;
@@ -446,6 +497,7 @@ export class TwitchEventSubClient {
     payload: Record<string, unknown> | undefined,
   ): void {
     if (
+      this.stopping ||
       connection !== this.activeConnection ||
       this.pendingConnection ||
       !isRecord(payload) ||
@@ -478,7 +530,7 @@ export class TwitchEventSubClient {
     }
   }
 
-  private async handleNotification(envelope: EventSubEnvelope): Promise<void> {
+  private async handleNotification(envelope: EventSubEnvelope, receivedAt: Date): Promise<void> {
     const metadata = envelope.metadata;
     const payload = envelope.payload;
     if (!metadata || !payload || !isRecord(payload)) return;
@@ -501,18 +553,21 @@ export class TwitchEventSubClient {
         eventSubMessageId,
         expectedBroadcasterUserId: this.config.broadcasterUserId,
         expectedBotUserId: this.config.botUserId,
+        receivedAt,
       });
-      await this.callbacks.onChatMessage(message);
+      await this.callbacks.onChatMessage(message, this.processingAbortController.signal);
       this.deduplicator.add(eventSubMessageId);
     } catch (error) {
-      this.logger.error(
-        {
-          errorCode: error instanceof Error && 'code' in error
-            ? String((error as { code: unknown }).code)
-            : 'chat_event_handler_failed',
-        },
-        'Twitch EventSub chat notification could not be dispatched',
-      );
+      if (!this.processingAbortController.signal.aborted) {
+        this.logger.error(
+          {
+            errorCode: error instanceof Error && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : 'chat_event_handler_failed',
+          },
+          'Twitch EventSub chat notification could not be dispatched',
+        );
+      }
       // Do not poison the dedupe cache when the downstream callback fails.
     } finally {
       this.inFlightMessageIds.delete(eventSubMessageId);
@@ -540,6 +595,7 @@ export class TwitchEventSubClient {
     }
     this.started = false;
     this.stopping = true;
+    this.processingAbortController.abort();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

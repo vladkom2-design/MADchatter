@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+
 import { env } from '../config/env.js';
-import { checkDatabase, closeDatabase, db } from '../db/client.js';
+import { checkDatabase, closeDatabase, db, pool } from '../db/client.js';
 import { connectRedis, closeRedis, redis } from '../redis/client.js';
 import { logger } from '../observability/logger.js';
 import { getReadiness } from '../health/probes.js';
@@ -9,26 +11,52 @@ import { TwitchAccountRepository, TwitchAccountRepositoryError } from '../auth/t
 import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import {
   TwitchTokenLifecycleService,
+  TwitchTokenLifecycleError,
   type TwitchTokenLockRedisClient,
 } from '../auth/tokenLifecycleService.js';
 import { TwitchHelixChatSender } from '../chat/helixChatSender.js';
 import { TwitchChatSendQueue } from '../chat/twitchChatSendQueue.js';
 import {
+  TWITCH_CHAT_EVENT_STREAM_KEY,
+  TwitchChatEventStreamPublisher,
   TwitchEventSubApiClient,
   TwitchEventSubClient,
-  TwitchChatEventStreamPublisher,
-  type TwitchChatEventStreamRedisClient,
-} from '../chat/eventsub/index.js';
+  TwitchChatEventPublishError,
+  TwitchChatStreamConsumer,
+  PostgresTwitchChatEventPipeline,
+  RuntimeSessionRepository,
+  type TwitchEventSubConnectionState,
+  type RuntimeSessionIdentity,
+} from '../chat/index.js';
+import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 
 interface RuntimeTokenServices {
   lifecycle: TwitchTokenLifecycleService;
   accountRepository: TwitchAccountRepository;
+  oauth: TwitchOAuthClient;
+}
+
+interface ActiveRuntimeSession {
+  identity: RuntimeSessionIdentity;
+  repository: RuntimeSessionRepository;
+  eventSub: TwitchEventSubClient;
+  consumer: TwitchChatStreamConsumer;
+  sendQueue: TwitchChatSendQueue;
+  heartbeatTimer: NodeJS.Timeout;
 }
 
 let shuttingDown = false;
 let tokenServices: RuntimeTokenServices | null = null;
-let eventSubClient: TwitchEventSubClient | null = null;
-let chatSendQueue: TwitchChatSendQueue | null = null;
+let activeSession: ActiveRuntimeSession | null = null;
+let sessionStartTask: Promise<void> | null = null;
+let sessionStopTask: Promise<void> | null = null;
+let sessionPollTimer: NodeJS.Timeout | null = null;
+let runtimeSessionStatus = env.TWITCH_EVENTSUB_ENABLED ? 'waiting_for_oauth' : 'disabled';
+
+const workerId = randomUUID();
+const SESSION_LEASE_TTL_MS = 30_000;
+const SESSION_HEARTBEAT_MS = 10_000;
+const SESSION_RETRY_MS = 15_000;
 
 function createTokenServices(): RuntimeTokenServices | null {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET || !env.TOKEN_ENCRYPTION_KEY) {
@@ -65,12 +93,10 @@ function createTokenServices(): RuntimeTokenServices | null {
     error: (fields, message) => logger.error({ ...fields }, message),
   });
 
-  return { lifecycle, accountRepository };
+  return { lifecycle, accountRepository, oauth };
 }
 
-function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueue | null {
-  if (!env.TWITCH_EVENTSUB_ENABLED) return null;
-
+function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueue {
   const sender = new TwitchHelixChatSender({
     clientId: env.TWITCH_CLIENT_ID,
     broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
@@ -88,13 +114,7 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
   );
 }
 
-function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubClient | null {
-  if (!env.TWITCH_EVENTSUB_ENABLED) return null;
-
-  const api = new TwitchEventSubApiClient({
-    clientId: env.TWITCH_CLIENT_ID,
-  }, services.lifecycle);
-
+function createStreamPublisher(): TwitchChatEventStreamPublisher {
   const streamRedis: TwitchChatEventStreamRedisClient = {
     eval: async (
       script,
@@ -102,9 +122,11 @@ function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubCli
       streamKey,
       dedupeKey,
       payloadJson,
-      maxLength,
       eventSubMessageId,
       chatMessageId,
+      sessionId,
+      generation,
+      leaseOwner,
       dedupeTtlSeconds,
     ) => {
       const result = await redis.eval(
@@ -113,65 +135,366 @@ function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubCli
         streamKey,
         dedupeKey,
         payloadJson,
-        maxLength,
         eventSubMessageId,
         chatMessageId,
+        sessionId,
+        generation,
+        leaseOwner,
         dedupeTtlSeconds,
       );
       return typeof result === 'number' || typeof result === 'string' ? result : 0;
     },
   };
-  const publisher = new TwitchChatEventStreamPublisher(streamRedis);
+  return new TwitchChatEventStreamPublisher(streamRedis);
+}
 
-  return new TwitchEventSubClient({
-    botUserId: env.TWITCH_BOT_USER_ID,
-    broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+function createStreamConsumer(
+  pipeline: PostgresTwitchChatEventPipeline,
+  consumerName: string,
+): TwitchChatStreamConsumer {
+  return new TwitchChatStreamConsumer({
+    call: async (command, ...args) => redis.call(command, ...args.map(String)),
+  }, pipeline, {
+    streamKey: TWITCH_CHAT_EVENT_STREAM_KEY,
+    groupName: 'madchatter:twitch:chat:runtime-v1',
+    consumerName,
+    deadLetterStreamKey: TWITCH_CHAT_EVENT_STREAM_KEY + ':dead-letter',
+    batchSize: 10,
+    blockMs: 1_000,
+    claimMinIdleMs: 30_000,
+    retryDelayMs: 1_000,
   }, {
-    createChatMessageSubscription: async (sessionId) => {
-      await api.createChatMessageSubscription({
-        sessionId,
-        broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
-        botUserId: env.TWITCH_BOT_USER_ID,
-      });
-    },
-    onChatMessage: async (message) => {
-      const result = await publisher.publish(message);
-      if (!result.published) {
-        logger.warn(
-          { messageId: message.messageId },
-          'Повторное Twitch EventSub сообщение отброшено по Redis dedupe',
-        );
-      }
-    },
-    onRevocation: async (revocation) => {
-      if (revocation.status === 'authorization_revoked') {
-        try {
-          await services.accountRepository.markReauthRequired(env.TWITCH_BOT_USER_ID);
-        } catch (error) {
-          // A deliberate /api/auth/twitch/disconnect marks the account revoked
-          // and clears its credentials before Twitch closes the subscription.
-          if (
-            error instanceof TwitchAccountRepositoryError &&
-            error.code === 'account_not_found'
-          ) {
-            logger.info(
-              { status: revocation.status },
-              'EventSub revoked after the bot account was already disconnected locally',
-            );
-            return;
-          }
-          throw error;
-        }
-      }
-    },
-    onStateChange: (state) => {
-      logger.info({ state }, 'Изменилось состояние Twitch EventSub');
-    },
-  }, undefined, {
     info: (fields, message) => logger.info({ ...fields }, message),
     warn: (fields, message) => logger.warn({ ...fields }, message),
     error: (fields, message) => logger.error({ ...fields }, message),
   });
+}
+
+function mapChatState(state: TwitchEventSubConnectionState): string {
+  switch (state) {
+    case 'connected': return 'connected';
+    case 'connecting':
+    case 'subscribing': return 'connecting';
+    case 'reconnecting': return 'reconnecting';
+    case 'revoked': return 'reauth_required';
+    case 'error': return 'error';
+    case 'stopped':
+    case 'idle': return 'disconnected';
+  }
+}
+
+async function stopActiveSession(reason: string, releaseLease: boolean): Promise<void> {
+  if (sessionStopTask) return sessionStopTask;
+  const session = activeSession;
+  if (!session) return;
+  activeSession = null;
+  runtimeSessionStatus = 'stopping';
+  const leaseWasLost = reason.includes('lease_lost') || reason.includes('heartbeat_unavailable');
+  if (leaseWasLost) clearInterval(session.heartbeatTimer);
+
+  const task = (async () => {
+    logger.info(
+      { sessionId: session.identity.id, generation: session.identity.generation, reason },
+      'Остановка Twitch Runtime Chat Session',
+    );
+    await session.sendQueue.close().catch(() => undefined);
+    await session.eventSub.stop().catch(() => undefined);
+    await session.consumer.stop().catch(() => undefined);
+    clearInterval(session.heartbeatTimer);
+    if (releaseLease) {
+      await session.repository.release(session.identity, reason).catch((error: unknown) => {
+        logger.error(
+          { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'release_failed' },
+          'Не удалось освободить Runtime session lease',
+        );
+      });
+    }
+  })();
+  sessionStopTask = task;
+  try {
+    await task;
+  } finally {
+    if (sessionStopTask === task) sessionStopTask = null;
+    if (!shuttingDown) {
+      runtimeSessionStatus = env.TWITCH_EVENTSUB_ENABLED ? 'waiting_for_oauth' : 'disabled';
+    }
+  }
+}
+
+async function startRuntimeSession(): Promise<void> {
+  if (activeSession || sessionStopTask || !env.TWITCH_EVENTSUB_ENABLED || !tokenServices || shuttingDown) return;
+  if (sessionStartTask) return sessionStartTask;
+
+  const task = (async () => {
+    runtimeSessionStatus = 'starting';
+    let claimedIdentity: RuntimeSessionIdentity | null = null;
+    let claimedRepository: RuntimeSessionRepository | null = null;
+    try {
+      const accessToken = await tokenServices!.lifecycle.getAccessToken(env.TWITCH_BOT_USER_ID);
+      const broadcaster = await tokenServices!.oauth.getUserById(
+        accessToken,
+        env.TWITCH_BROADCASTER_USER_ID,
+      );
+      const accountResult = await pool.query<{ id: string }>(
+        `SELECT id FROM twitch_accounts
+          WHERE twitch_user_id = $1 AND revoked_at IS NULL AND auth_status = 'active'
+          LIMIT 1`,
+        [env.TWITCH_BOT_USER_ID],
+      );
+      const twitchAccountId = accountResult.rows[0]?.id;
+      if (!twitchAccountId) {
+        runtimeSessionStatus = 'waiting_for_oauth';
+        return;
+      }
+
+      const repository = new RuntimeSessionRepository(pool);
+      claimedRepository = repository;
+      const identity = await repository.claim({
+        botUserId: env.TWITCH_BOT_USER_ID,
+        broadcasterUserId: broadcaster.id,
+        twitchAccountId,
+        workerId,
+        channelLogin: broadcaster.login,
+        channelDisplayName: broadcaster.displayName,
+        leaseTtlMs: SESSION_LEASE_TTL_MS,
+      });
+      if (!identity) {
+        runtimeSessionStatus = 'lease_conflict';
+        logger.warn(
+          { broadcasterUserId: broadcaster.id },
+          'У канала уже есть активный Runtime session lease; второй EventSub listener не запускается',
+        );
+        return;
+      }
+
+      claimedIdentity = identity;
+      const pipeline = new PostgresTwitchChatEventPipeline(pool);
+      const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
+      const sendQueue = createChatSendQueue(tokenServices!);
+      const publisher = createStreamPublisher();
+
+      const api = new TwitchEventSubApiClient({
+        clientId: env.TWITCH_CLIENT_ID,
+      }, tokenServices!.lifecycle);
+
+      const eventSub = new TwitchEventSubClient({
+        botUserId: env.TWITCH_BOT_USER_ID,
+        broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+      }, {
+        createChatMessageSubscription: async (sessionId) => {
+          await api.createChatMessageSubscription({
+            sessionId,
+            broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+            botUserId: env.TWITCH_BOT_USER_ID,
+          });
+        },
+        onChatMessage: async (message, signal) => {
+          const context = {
+            sessionId: identity.id,
+            generation: identity.generation,
+            leaseOwner: identity.leaseOwner,
+          };
+          let attempt = 0;
+          let lastStorageError: unknown = null;
+
+          while (!signal.aborted) {
+            let durableInPostgres = false;
+            try {
+              const accepted = await pipeline.accept(message, context);
+              if (accepted === 'stale_generation') {
+                logger.warn(
+                  { messageId: message.messageId, generation: identity.generation },
+                  'Stale EventSub generation was fenced before dispatch',
+                );
+                return;
+              }
+              durableInPostgres = true;
+            } catch (error) {
+              lastStorageError = error;
+            }
+
+            try {
+              const result = await publisher.publish(message, context);
+              if (!result.published) {
+                logger.debug(
+                  { messageId: message.messageId },
+                  'Повторное Twitch EventSub сообщение отброшено по Redis dedupe',
+                );
+              }
+              return;
+            } catch (error) {
+              lastStorageError = error;
+              if (durableInPostgres) {
+                logger.warn(
+                  { messageId: message.messageId },
+                  'Сообщение уже надёжно сохранено в PostgreSQL outbox; Redis Stream wake-up будет пропущен',
+                );
+                return;
+              }
+            }
+
+            // Do not return from the EventSub callback until at least one
+            // durable store accepts this message. Backoff is capped, but the
+            // retries continue until storage recovers or Runtime is stopping.
+            const delayMs = Math.min(250 * (2 ** Math.min(attempt, 7)), 30_000);
+            attempt += 1;
+            await new Promise<void>((resolve) => {
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                signal.removeEventListener('abort', onAbort);
+                resolve();
+              };
+              const onAbort = () => finish();
+              const timer = setTimeout(finish, delayMs);
+              signal.addEventListener('abort', onAbort, { once: true });
+              if (signal.aborted) onAbort();
+            });
+          }
+
+          const abortError = new Error('Runtime session stopped before the Twitch chat event was persisted');
+          abortError.name = 'AbortError';
+          if (lastStorageError instanceof Error) {
+            logger.error(
+              { messageId: message.messageId, errorCode: lastStorageError instanceof Error && 'code' in lastStorageError
+                ? String((lastStorageError as { code: unknown }).code)
+                : 'storage_unavailable' },
+              'Runtime stopped while both durable chat stores were unavailable',
+            );
+          }
+          throw abortError;
+        },
+        onRevocation: async (revocation) => {
+          if (revocation.status === 'authorization_revoked') {
+            try {
+              await tokenServices!.accountRepository.markReauthRequired(env.TWITCH_BOT_USER_ID);
+            } catch (error) {
+              if (
+                error instanceof TwitchAccountRepositoryError &&
+                error.code === 'account_not_found'
+              ) {
+                logger.info(
+                  { status: revocation.status },
+                  'EventSub revoked after the bot account was already disconnected locally',
+                );
+                return;
+              }
+              throw error;
+            }
+          }
+        },
+        onStateChange: (state) => {
+          const current = activeSession;
+          if (!current || current.identity.id !== identity.id) return;
+          const chatStatus = mapChatState(state);
+          const runtimeStatus = state === 'error' || state === 'revoked' ? 'error' : 'running';
+          runtimeSessionStatus =
+            state === 'connected' ? 'running'
+              : state === 'reconnecting' ? 'reconnecting'
+                : state === 'revoked' ? 'reauth_required'
+                  : state === 'error' ? 'error'
+                    : 'starting';
+          void repository.setStatus(
+            identity,
+            runtimeStatus,
+            chatStatus,
+            state === 'error' ? 'eventsub_error' : state === 'revoked' ? 'authorization_revoked' : null,
+          ).catch(() => {
+            logger.warn({ generation: identity.generation }, 'Не удалось обновить Runtime session status');
+          });
+        },
+      }, undefined, {
+        info: (fields, message) => logger.info({ ...fields }, message),
+        warn: (fields, message) => logger.warn({ ...fields }, message),
+        error: (fields, message) => logger.error({ ...fields }, message),
+      });
+
+      const heartbeatTimer = setInterval(() => {
+        void repository.heartbeat(identity, SESSION_LEASE_TTL_MS).then((alive) => {
+          if (alive) identity.leaseUntil = new Date(Date.now() + SESSION_LEASE_TTL_MS);
+          if (!alive) {
+            logger.error(
+              { sessionId: identity.id, generation: identity.generation },
+              'Runtime session lease lost or Twitch account is no longer active; fencing local chat workloads',
+            );
+            void stopActiveSession('lease_lost_or_account_inactive', true);
+          }
+        }).catch((error: unknown) => {
+          logger.error(
+            { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'heartbeat_failed' },
+            'Не удалось подтвердить Runtime session lease; локальные chat workloads будут остановлены',
+          );
+          void stopActiveSession('lease_heartbeat_unavailable', true);
+        });
+      }, SESSION_HEARTBEAT_MS);
+      heartbeatTimer.unref();
+
+      activeSession = {
+        identity,
+        repository,
+        eventSub,
+        consumer,
+        sendQueue,
+        heartbeatTimer,
+      };
+      runtimeSessionStatus = 'starting';
+
+      try {
+        await consumer.start();
+        await eventSub.start();
+      } catch (error) {
+        logger.warn(
+          { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'eventsub_start_failed' },
+          'Twitch EventSub не установил начальное соединение; Runtime продолжит reconnect по backoff',
+        );
+      }
+
+      await repository.setStatus(
+        identity,
+        'running',
+        mapChatState(eventSub.getState()),
+        eventSub.getState() === 'error' ? 'eventsub_error' : null,
+      );
+      runtimeSessionStatus =
+        eventSub.getState() === 'connected' ? 'running'
+          : eventSub.getState() === 'revoked' ? 'reauth_required'
+            : eventSub.getState() === 'error' ? 'error'
+              : 'reconnecting';
+
+      logger.info(
+        {
+          sessionId: identity.id,
+          generation: identity.generation,
+          broadcasterUserId: broadcaster.id,
+          consumerGroup: 'madchatter:twitch:chat:runtime-v1',
+        },
+        'Twitch Runtime Chat Session запущена',
+      );
+    } catch (error) {
+      if (claimedIdentity && activeSession?.identity.id === claimedIdentity.id) {
+        await stopActiveSession('runtime_session_start_failed', true);
+      } else if (claimedIdentity && claimedRepository) {
+        await claimedRepository.release(claimedIdentity, 'runtime_session_start_failed').catch(() => undefined);
+      }
+      runtimeSessionStatus =
+        error instanceof TwitchTokenLifecycleError && error.code === 'reauth_required'
+          ? 'waiting_for_oauth'
+          : 'error';
+      logger.error(
+        { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'runtime_session_start_failed' },
+        'Не удалось запустить Twitch Runtime Chat Session',
+      );
+    }
+  })();
+
+  sessionStartTask = task;
+  try {
+    await task;
+  } finally {
+    if (sessionStartTask === task) sessionStartTask = null;
+  }
 }
 
 const healthServer = createServer(async (req, res) => {
@@ -182,19 +505,33 @@ const healthServer = createServer(async (req, res) => {
   }
   if (req.url === '/health/ready') {
     const health = await getReadiness();
+    const session = activeSession;
     res.writeHead(health.ready ? 200 : 503, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       status: health.ready ? 'ready' : 'not_ready',
       service: 'runtime',
-      phase: 'foundation',
+      phase: 'chat-session',
+      session: session ? {
+        status: runtimeSessionStatus,
+        sessionId: session.identity.id,
+        generation: session.identity.generation,
+        broadcasterUserId: session.identity.broadcasterUserId,
+        leaseUntil: session.identity.leaseUntil,
+      } : {
+        status: runtimeSessionStatus,
+      },
       workloads: [
         {
           name: 'twitchEventSub',
-          status: eventSubClient?.getState() ?? 'disabled',
+          status: session?.eventSub.getState() ?? 'disabled',
+        },
+        {
+          name: 'twitchChatStreamConsumer',
+          ...(session?.consumer.getSnapshot() ?? { state: 'disabled' }),
         },
         {
           name: 'twitchChatSendQueue',
-          status: chatSendQueue ? (chatSendQueue.getSnapshot().closed ? 'stopped' : 'ready') : 'disabled',
+          ...(session ? session.sendQueue.getSnapshot() : { pending: 0, active: false, closed: true }),
         },
       ],
       checks: health.checks,
@@ -209,8 +546,9 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'Остановка Runtime Worker');
-  await chatSendQueue?.close();
-  await eventSubClient?.stop();
+  if (sessionPollTimer) clearInterval(sessionPollTimer);
+  await sessionStartTask?.catch(() => undefined);
+  await stopActiveSession('runtime_shutdown', true);
   await tokenServices?.lifecycle.stop();
   const closeHttp = new Promise<void>((resolve) => healthServer.close(() => resolve()));
   await closeHttp;
@@ -225,18 +563,14 @@ async function main(): Promise<void> {
   tokenServices = createTokenServices();
   if (tokenServices) {
     await tokenServices.lifecycle.start();
-    chatSendQueue = createChatSendQueue(tokenServices);
-    eventSubClient = createEventSubClient(tokenServices);
-    if (eventSubClient) {
-      try {
-        await eventSubClient.start();
-      } catch {
-        logger.error(
-          {},
-          'Не удалось запустить Twitch EventSub; Runtime остаётся доступен, повторите запуск после устранения причины',
-        );
-      }
-    }
+  }
+
+  if (env.TWITCH_EVENTSUB_ENABLED) {
+    await startRuntimeSession();
+    sessionPollTimer = setInterval(() => {
+      if (!activeSession && !shuttingDown) void startRuntimeSession();
+    }, SESSION_RETRY_MS);
+    sessionPollTimer.unref();
   }
 
   await new Promise<void>((resolve, reject) => {
@@ -245,7 +579,7 @@ async function main(): Promise<void> {
       healthServer.off('error', reject);
       logger.info(
         { host: env.HOST, port: env.RUNTIME_HEALTH_PORT },
-        'Runtime Worker Foundation запущен; Twitch OAuth и EventSub выполняются на сервере',
+        'Runtime Worker запущен; Twitch transport, Stream consumer, PostgreSQL outbox и Send Queue выполняются на сервере',
       );
       resolve();
     });
@@ -256,8 +590,8 @@ process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
 main().catch(async (error: unknown) => {
   logger.fatal({ err: error }, 'Не удалось запустить Runtime Worker');
-  await chatSendQueue?.close();
-  await eventSubClient?.stop();
+  if (sessionPollTimer) clearInterval(sessionPollTimer);
+  await stopActiveSession('runtime_startup_failed', true);
   await tokenServices?.lifecycle.stop();
   await Promise.allSettled([closeRedis(), closeDatabase()]);
   process.exit(1);

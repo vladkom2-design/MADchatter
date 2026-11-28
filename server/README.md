@@ -106,7 +106,7 @@ Stage 5 design is documented in [docs/STAGE5_TWITCH_CHAT_RU.md](../docs/STAGE5_T
 
 ## EventSub receiver — Stage 5.1
 
-The Runtime can be configured to receive chat using Twitch EventSub WebSocket and enqueue normalized events into Redis Stream. These are deployment settings for the upcoming integration only. **Keep `TWITCH_EVENTSUB_ENABLED=false` in production until Stage 5.3 implements a durable Runtime consumer and Stage 5.4 exposes authenticated Dashboard event delivery.** OAuth reauthorization alone is not enough: Stage 5.1 currently ends at the bounded Redis Stream and does not yet dispatch events into the application/AI pipeline.
+The Runtime can be configured to receive chat using Twitch EventSub WebSocket and enqueue normalized events into Redis Stream. These settings are for deployment preparation. **Keep `TWITCH_EVENTSUB_ENABLED=false` in production until Stage 5.4 exposes authenticated Dashboard event delivery and the complete server rollout is tested.** Stage 5.3 now supplies a leased Runtime Chat Session, Redis consumer group and durable PostgreSQL inbox/outbox handoff.
 
 - `TWITCH_EVENTSUB_ENABLED=true`
 - `TWITCH_BOT_USER_ID` — exact Twitch user ID represented by the server-side user access token
@@ -114,10 +114,10 @@ The Runtime can be configured to receive chat using Twitch EventSub WebSocket an
 
 These values are Runtime-only. The bot account must be able to join the target channel. EventSub uses a user access token with `user:read:chat`; the same OAuth grant also requests `user:write:chat` for the upcoming Helix sender. Old `chat:read` / `chat:edit` tokens must be reauthorized before enabling EventSub.
 
-The WebSocket connection and subscription are created by Runtime. Events are normalized and atomically appended with message-ID dedupe to Redis Stream `madchatter:twitch:chat:events`. The stream is bounded to approximately 10,000 entries and EventSub dedupe markers expire after 24 hours. Stage 5.3 will add the Runtime consumer group and application pipeline. The frontend remains disconnected from Twitch transport.
+The WebSocket connection and subscription are created by Runtime. Events are normalized and published with session/generation metadata to Redis Stream `madchatter:twitch:chat:events`. The stream is not trimmed on append: entries remain until the Runtime consumer commits the PostgreSQL inbox/outbox transaction, then XACK + XDEL execute atomically. EventSub dedupe markers expire after 24 hours; PostgreSQL inbox provides durable idempotency. The frontend remains disconnected from Twitch transport.
 
 
-Stage 5.1 EventSub receiver was accepted by GitHub Actions run 46092656388 (success). The run passed all 76 unit tests, six database/Redis integration tests, Compose validation, Docker build and API/Runtime readiness checks. Reconnect URLs are restricted to the official Twitch EventSub WSS host and standard port, accepting the documented root path or initial /ws path. The receiver writes normalized chat messages to Redis Stream; Stage 5.3 will add the Runtime consumer group. Browser TMI and browser OAuth remain unchanged until the coordinated server-side chat cutover.
+Stage 5.1 EventSub receiver was accepted by GitHub Actions run 46092656388 (success). The current Stage 5.3 implementation adds the Runtime consumer group, pending recovery, PostgreSQL inbox/outbox, generation fencing and graceful drain. Browser TMI and browser OAuth remain unchanged until the coordinated server-side chat cutover.
 
 
 ## Helix chat sender — Stage 5.2
@@ -126,7 +126,7 @@ The Runtime contains a server-only `TwitchHelixChatSender` and bounded `TwitchCh
 
 The sender posts to Helix `/chat/messages`, supports `reply_parent_message_id`, validates the 500 Unicode-code-point limit, and returns either sent metadata or Twitch's `drop_reason`. It refreshes and retries exactly once on HTTP 401 only. Drop responses, network errors, 403 and 429 are not retried.
 
-The Runtime FIFO queue has up to 500 pending items, one active send, a conservative one-message-per-second pace and a 20-per-30-second rolling cap. An `AbortSignal` can cancel waiting work or abort an active HTTP request; the queue closes before the token lifecycle during shutdown. The current limiter is process-local for the single-Runtime MVP and is not a durable queue. Multiple Runtime replicas for the same bot identity require shared Redis limiter coordination before use. Stage 5.3 will connect this queue to the Runtime chat session/command pipeline; no frontend send endpoint is exposed yet.
+The Runtime FIFO queue has up to 500 pending items, one active send, a conservative one-message-per-second pace and a 20-per-30-second rolling cap. An `AbortSignal` can cancel waiting work or abort an active HTTP request; the queue closes before the token lifecycle during shutdown. The current limiter is process-local for the single-Runtime MVP and is not a durable queue. Multiple Runtime replicas for the same bot identity require shared Redis limiter coordination before use. The queue is now session-bound and is closed/cancelled as part of Runtime session stop. No frontend send endpoint is exposed yet; Stage 5.4 will add an authenticated thin Dashboard command.
 
 
 ## Account disconnection and production origins
@@ -137,7 +137,7 @@ Production configuration requires HTTPS for Dashboard CORS origins and `TWITCH_R
 
 
 
-The EventSub switch must remain false on the live deployment until Stage 5.3/5.4 is accepted. With no consumer group yet, incoming events only reach the bounded Redis Stream; a Redis outage or stream trimming can still lose an unconsumed notification. Do not run multiple Runtime replicas for the same bot user before the sender rate limiter and session ownership become shared/distributed.
+The EventSub switch must remain false on the live deployment until Stage 5.4 Dashboard delivery and end-to-end rollout are accepted. Stage 5.3 now has the consumer group and PostgreSQL handoff; pending Redis entries are retained until durable commit and atomic ACK/DEL. Do not run multiple Runtime replicas for the same bot user before shared Redis send rate limiting is implemented.
 
 
 Compose wiring audit: Twitch Client ID and Client Secret are passed to API and Runtime only. Twitch Redirect URI is passed to API and Runtime and also to the migration service because the shared production environment parser validates it. The migration service also receives the non-secret CORS origin required by that parser, but receives no Twitch app secret. CI checks the rendered Compose configuration using docker compose --profile tools config --format json. Production examples use HTTPS for Dashboard origin and Twitch callback.
@@ -146,3 +146,16 @@ Compose wiring audit: Twitch Client ID and Client Secret are passed to API and R
 ## Pre-Stage 5.3 audit acceptance
 
 The completed cross-stage audit was accepted by GitHub Actions run 46095541848 (success; commit c8105ff8b8fa9a5a25ea6a6f21a2d514790063de). CI passed 104 unit tests and six PostgreSQL/Redis integration tests, plus typecheck/build, Docker/Compose, migration application and idempotent rerun, and API/Runtime readiness. See docs/STAGE5_TWITCH_CHAT_RU.md for the detailed audit fixes and explicit Stage 5.3 backlog.
+
+
+## Runtime Chat Session — Stage 5.3
+
+Runtime starts a session only after it obtains the server-side bot access token and resolves the configured broadcaster via Helix. PostgreSQL claim serializes on the Twitch account and channel rows and creates a distinct channel_sessions row for each generation. The Runtime holds a 30-second lease and refreshes it every 10 seconds. A second worker cannot claim the same bot/channel while the lease is active; a single bot account cannot own a second live channel in the MVP.
+
+Incoming EventSub notifications are normalized on the server. Runtime writes them first to PostgreSQL runtime_inbox + outbox_events in one transaction. If PostgreSQL is unavailable, the normalized event is published to Redis Stream as a fallback and remains pending until PostgreSQL recovers. Redis consumer group uses XREADGROUP and XAUTOCLAIM; it acknowledges and deletes a source record only after the durable PostgreSQL handoff commits. The inbox key makes replays idempotent, including the crash window after PG commit but before Redis ACK. Events from an old generation are accepted only when their receivedAt is at/before that generation's stop boundary; later events are fenced.
+
+Redis source records are not trimmed automatically because trimming can delete pending messages. Monitor Redis storage and Runtime consumer health during prolonged database outages. Malformed envelopes are sent to a dead-letter stream before source ACK/DEL.
+
+On Runtime stop, the Helix send queue is closed first, the EventSub socket stops accepting new frames and drains queued callbacks for up to 15 seconds, then the consumer is stopped and the lease is released. Runtime Docker stop grace is 45 seconds. If both PostgreSQL and Redis are unavailable until the drain deadline, in-memory retry work is cancelled and cannot be guaranteed durable; at least one durable store must recover to preserve the event.
+
+The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 will add authenticated Dashboard delivery and the thin chat send endpoint. Do not move Twitch transport, capture or AI work into the browser.

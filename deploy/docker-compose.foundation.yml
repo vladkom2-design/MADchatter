@@ -88,6 +88,7 @@ services:
       context: ..
       dockerfile: server/Dockerfile
     restart: unless-stopped
+    stop_grace_period: 45s
     command: ["node", "dist/runtime/main.js"]
     environment:
       <<: *base_environment
