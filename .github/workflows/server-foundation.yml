@@ -1,5 +1,5 @@
 name: Server Foundation CI
-run-name: Foundation and Twitch OAuth client tests (${{ github.ref_name }})
+run-name: Foundation and server-side Twitch OAuth tests (${{ github.ref_name }})
 
 on:
   push:
