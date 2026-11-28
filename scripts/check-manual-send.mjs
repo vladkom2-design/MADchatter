@@ -22,7 +22,7 @@ function reset(overrides = {}) {
   for (const method of methods) fixture.state[method] = (...args) => calls.push([method, ...args]);
   fixture.delivery = async (value) => { deliveries.push(value); };
 }
-const bot = (id, platform = 'twitch', active = true) => ({ id, platform, active, session: { username: id } });
+const bot = (id, platform = 'kick', active = true) => ({ id, platform, active, session: { username: id } });
 const send = (extra = {}) => sendManualMessage({ message: ' hello ', channel: ' channel ', ...extra });
 
 reset();
@@ -30,7 +30,7 @@ await send();
 assert.deepEqual(deliveries, [{ platform: 'twitch', botId: undefined, channel: 'channel', message: 'hello' }]);
 assert.deepEqual(calls.map(([name]) => name), ['setLastManualSendMs', 'addSentMessage', 'incrementMessagesSent', 'incrementStat', 'addAutoForgeEvent']);
 
-reset({ multiBotEnabled: true, bots: [bot('first'), bot('chosen')], manualSendBotId: 'chosen' });
+reset({ multiBotEnabled: true, platform: 'kick', bots: [bot('first'), bot('chosen')], manualSendBotId: 'chosen' });
 await send({ source: 'smart_reply' });
 assert.equal(deliveries[0].botId, 'chosen');
 assert.deepEqual(calls.filter(([name]) => name === 'incrementBotStat').map((call) => call.slice(1)), [['chosen', 'messagesSent'], ['chosen', 'manualActions']]);
@@ -38,13 +38,13 @@ assert.equal(calls.at(-1)[2].details.source, 'smart_reply');
 assert.equal(calls.find(([name]) => name === 'addBotSentMessage')[2].source, 'smart_reply');
 assert.ok(!calls.some(([name]) => name === 'addSentMessage'));
 
-reset({ multiBotEnabled: true, bots: [bot('wrong', 'kick'), bot('inactive', 'twitch', false), bot('valid')] });
+reset({ multiBotEnabled: true, platform: 'kick', bots: [bot('wrong', 'kick'), bot('inactive', 'kick', false), bot('valid')] });
 await send();
 assert.equal(deliveries[0].botId, 'valid');
 await assert.rejects(send({ botId: 'wrong' }), /active, signed-in bot/);
 assert.equal(deliveries.length, 1);
 
-reset({ multiBotEnabled: true, bots: [] });
+reset({ multiBotEnabled: true, platform: 'kick', bots: [] });
 await assert.rejects(send(), /active, signed-in bot/);
 assert.equal(deliveries.length, 0);
 
@@ -103,7 +103,7 @@ for (const change of [
   () => { fixture.state.bots = [bot('chosen', 'twitch', false)]; },
   () => { fixture.state.bots = [{ ...bot('chosen'), session: { username: 'replacement' } }]; },
 ]) {
-  reset({ multiBotEnabled: true, bots: [bot('chosen')] });
+  reset({ multiBotEnabled: true, platform: 'kick', bots: [bot('chosen')] });
   fixture.delivery = () => new Promise((resolve) => { finish = resolve; });
   const oldSend = send();
   change();

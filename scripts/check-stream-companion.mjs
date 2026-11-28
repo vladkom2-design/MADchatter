@@ -44,8 +44,20 @@ const mocks = {
     export function isOpenAICompatibleProvider() { return false; } export function openAiCompatEndpoint() { throw new Error('Unexpected real provider'); }
   `,
   sonner: `export const toast = { error() {}, success() {}, info() {}, warning() {} };`,
+  serverTwitchAuth: `export function getServerTwitchIdentity() { return globalThis.__companionFixture.session; } export async function refreshServerTwitchAuth() {}`,
+  serverChat: `export class ServerChatRequestError extends Error {}
+    export async function sendServerChatMessage(_input, options = {}) {
+      const f = globalThis.__companionFixture; const signal = options.signal;
+      if (signal?.aborted) throw new f.Cancelled();
+      f.deliveryStarts++;
+      if (f.failDelivery) { f.failDelivery = false; throw new Error('Local delivery failure fixture'); }
+      if (f.holdDelivery) await Promise.race([f.holdDelivery.promise, new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new f.Cancelled()), { once: true }))]);
+      if (signal?.aborted) throw new f.Cancelled();
+      f.writes.push(['twitch-server', _input.message]);
+      return { status: 'sent', messageId: 'fixture-server-message' };
+    }`,
 };
-for (const name of ['twitch', 'kick', 'joystick', 'tts', 'sound', 'sfx', 'notifications']) {
+for (const name of ['kick', 'joystick', 'tts', 'sound', 'sfx', 'notifications']) {
   const source = await readFile(`src/lib/${name}.ts`, 'utf8');
   const names = [...source.matchAll(/^export (?:async )?function (\w+)/gm)].map(m => m[1]);
   const exports = names.map(n => {
@@ -81,7 +93,7 @@ try {
     `, resolveDir: workspace }, bundle: true, write: false, platform: 'node', format: 'esm', packages: 'external', define: { 'import.meta.env': '{}' },
     plugins: [{ name: 'local-companion-fixtures', setup(builder) {
       builder.onResolve({ filter: /^zustand(\/(middleware|react|vanilla))?$/ }, ({ path }) => ({ path: resolve('node_modules/zustand/esm', path.includes('/') ? path.split('/').at(-1) + '.mjs' : 'index.mjs') }));
-      builder.onResolve({ filter: /^(react|sonner|\.?\.\/lib\/(ai|keys|twitch|kick|joystick|tts|sound|sfx|notifications)|\.\/(ai|keys|twitch|kick|joystick|tts|sound|sfx|notifications))$/ }, ({ path }) => {
+      builder.onResolve({ filter: /^(react|sonner|\.?\.\/lib\/(ai|keys|serverTwitchAuth|serverChat|kick|joystick|tts|sound|sfx|notifications)|\.\/(ai|keys|serverTwitchAuth|serverChat|kick|joystick|tts|sound|sfx|notifications))$/ }, ({ path }) => {
         const name = path.split('/').at(-1); return { path: name, namespace: 'fixture' };
       });
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: mocks[path] }));
@@ -122,16 +134,18 @@ function reset(multi = false) {
   timers.clear(); fx.refs.clear(); fx.effects.clear(); fx.calls = []; fx.writes = []; fx.mode = 'short_reaction'; fx.holdDecision = fx.holdForge = fx.holdDelivery = null;
   fx.failForge = fx.failDelivery = false;
   fx.deliveryStarts = 0;
-  store.setState(initial, true); policy.reset(); coordinator.setChannel('alpha'); coordinator.reset();
+  store.setState(initial, true);
+  store.getState().setPlatform(multi ? 'kick' : 'twitch');
+  policy.reset(); coordinator.setChannel('alpha'); coordinator.reset();
   api.actionRateLimiter.reset();
-  fx.session = { username: 'fixturebot', userId: 'local1', accessToken: 'fixture-only' };
-  window.__twitchSession = fx.session;
+  fx.session = { username: 'fixturebot', userId: 'local1' };
+  window.__serverTwitchIdentity = fx.session;
   store.getState().updateStreamMetadata({ channelName: 'alpha', viewerCount: 0 });
   store.setState({ autoForgeEnabled: true, autoForgeAutoCheckEnabled: true, autoForgeDryRun: false, tmiReadState: 'connected', isForging: false, firstMessageModeEnabled: false, autoForgeNextActionMs: clock + 300_000 });
   store.getState().setParticipationProfile('stream_companion');
   ids = [];
   if (multi) {
-    for (let i = 0; i < 2; i++) ids.push(store.getState().addBot({ label: `Local bot ${i}`, platform: 'twitch', active: true, session: { ...fx.session, username: `fixture${i}`, userId: `id${i}` } }));
+    for (let i = 0; i < 2; i++) ids.push(store.getState().addBot({ label: `Local bot ${i}`, platform: 'kick', active: true, session: { ...fx.session, username: `fixture${i}`, userId: `id${i}` } }));
     store.setState({ multiBotEnabled: true });
     for (const id of ids) { api.removeBotRateLimiter(id); store.getState().setBotAutoForgeNextActionMs(id, clock + 300_000); }
   }

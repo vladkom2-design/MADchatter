@@ -126,9 +126,8 @@ const SETTINGS_VERSION = 37;
  * to a BotSessionPayload. Used by enableMultiBot() to seed bots[0].session so
  * the primary bot shows as authenticated without a second OAuth round-trip.
  *
- * Reads localStorage directly (rather than importing twitch.ts/kick.ts) to
- * avoid a runtime circular import: twitch.ts and kick.ts both import this
- * store for their per-bot session accessors.
+ * Reads localStorage directly rather than importing platform modules, which
+ * import this store for their session accessors.
  */
 function readLegacySession(platform: BotPlatform): BotSessionPayload | null {
   // Twitch credentials are now server-owned and must never be copied into a bot slot.
@@ -3470,9 +3469,8 @@ export const useAppStore = create<AppState>()(
             autoForgeFollowup: primary.runtime.autoForgeFollowup,
           });
           // Sync the primary bot's session back into the legacy localStorage
-          // key so the legacy single-bot login uses the (possibly re-authed)
-          // token rather than a stale one. Direct localStorage write avoids a
-          // circular import with twitch.ts/kick.ts.
+          // Twitch credentials are server-owned now, so never restore a browser token.
+          // Direct localStorage access avoids a circular import with Kick.
           if (primary.platform === "twitch") {
             try { localStorage.removeItem("twitch_session"); } catch { /* private mode */ }
           } else if (primary.session) {

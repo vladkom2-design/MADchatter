@@ -154,6 +154,7 @@ await runTest("guard trips on dry-run flip", () => {
 
 await runTest("guard trips on multi-bot mode flip", () => {
   reset();
+  useAppStore.getState().setPlatform("kick");
   useAppStore.getState().setAutoForgeEnabled(true);
   const guard = createAutoForgeExecutionGuard(() => true);
   useAppStore.getState().enableMultiBot();

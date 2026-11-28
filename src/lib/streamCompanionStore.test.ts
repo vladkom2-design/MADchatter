@@ -14,7 +14,7 @@ function scenario(name: string, run: () => void) { run(); passed++; console.log(
 
 scenario("v35 migration defaults Standard even if an older payload spoofed this new field", () => {
   assert.equal(store.getState().participationProfile, "standard");
-  assert.equal(JSON.parse(storage.get("madchatter-storage")!).version, 36);
+  assert.equal(JSON.parse(storage.get("madchatter-storage")!).version, 37);
 });
 scenario("One setting preserves provider, persona, density, cadence, pause, AutoForge and limits", () => {
   const before = store.getState(); store.getState().setParticipationProfile("stream_companion");
@@ -138,7 +138,7 @@ scenario("Sensor stages veto stale output while the surviving lane stays useful"
 scenario("Uncertain mixed audio cannot train spoken engagement; attributable source can", () => {
   streamCompanion.reset(); spokenCallouts.reset("alpha");
   store.setState({ multiBotEnabled: false, bots: [], chatLog: [], perceptionSummary: null });
-  (window as any).__twitchSession = { username: "fixturebot" };
+  (window as any).__serverTwitchIdentity = { username: "fixturebot", userId: "local1" };
   const sentAt = Date.now() - 1000;
   streamCompanion.note({ kind: "speech", text: "The shortcut keeps throwing me into the lava", at: sentAt, attribution: "streamer" });
   const controls = { enabled: true, paused: false, stopped: false, quiet: false, offline: false, eventFloor: false, humanConversation: false, minCooldownMs: 15_000 };
@@ -152,6 +152,7 @@ scenario("Uncertain mixed audio cannot train spoken engagement; attributable sou
   assert.equal(streamCompanion.getSpokenEngagement(sentAt, "legacy")?.provenance, "confirmed_spoken_response");
 });
 scenario("UI's direct roster actions invalidate permission while retaining real usage", () => {
+  store.getState().setPlatform("kick");
   store.getState().enableMultiBot();
   assert.equal(getCompanionReceipt().eligible, false);
   const controls = { enabled: true, paused: false, stopped: false, quiet: false, offline: false, eventFloor: false, humanConversation: false, minCooldownMs: 15_000 };

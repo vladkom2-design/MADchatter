@@ -145,7 +145,8 @@ function testMultiBotSurvivesModeSwitch() {
   storageMap.clear();
   const s = useAppStore.getState();
 
-  // Enable multi-bot
+  // Multi-bot remains supported on Kick; Twitch uses one server identity.
+  s.setPlatform("kick");
   s.setMultiBotEnabled(true);
   s.setManualSendBotId("test-bot-id");
 

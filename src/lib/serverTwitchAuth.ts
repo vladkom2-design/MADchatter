@@ -100,7 +100,8 @@ function parseAccount(value: unknown): ServerTwitchAccount | null {
   const displayName = asString(value.displayName);
   if (!id || !twitchUserId || !login || !displayName) return null;
 
-  const authStatus = value.authStatus === "reauth_required" ? "reauth_required" : "active";
+  if (value.authStatus !== "active" && value.authStatus !== "reauth_required") return null;
+  const authStatus = value.authStatus;
   return {
     id,
     twitchUserId,
@@ -321,11 +322,12 @@ export async function logoutServerTwitchAuth(
     setSnapshot({ user: null, account: null, loading: false, loginInProgress: false, loginError: null });
     bumpAuthTick();
   } catch (error) {
+    // Surface the failure in the auth snapshot for the UI. Do not rethrow from
+    // a button callback, which would otherwise create an unhandled rejection.
     setSnapshot({
       loading: false,
       loginError: error instanceof Error ? error.message : "Не удалось отключить Twitch.",
     });
-    throw error;
   }
 }
 

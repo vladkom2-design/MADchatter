@@ -87,3 +87,23 @@ test("logout revokes the linked Twitch account and drops the browser session", a
   assert.equal(getServerTwitchAccount(), null);
   assert.equal(getServerTwitchAuthSnapshot().loading, false);
 });
+
+
+test("unknown auth status fails closed instead of creating an active identity", async () => {
+  resetServerTwitchAuthForTests();
+  await refreshServerTwitchAuth(async () => meResponse({ ...account, authStatus: "unknown" }));
+  assert.equal(getServerTwitchAccount(), null);
+  assert.equal(getServerTwitchAuthSnapshot().user, null);
+  assert.equal(getServerTwitchIdentity(), null);
+});
+
+test("logout failures remain visible without an unhandled rejection", async () => {
+  resetServerTwitchAuthForTests();
+  await refreshServerTwitchAuth(async () => meResponse(account));
+  await logoutServerTwitchAuth(async () => Response.json({
+    error: { code: "disconnect_failed", message: "Disconnect failed" },
+  }, { status: 503 }));
+  assert.equal(getServerTwitchAuthSnapshot().loading, false);
+  assert.match(getServerTwitchAuthSnapshot().loginError ?? "", /Disconnect failed/);
+  assert.ok(getServerTwitchAccount());
+});
