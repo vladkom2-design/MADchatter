@@ -550,11 +550,12 @@ export class TwitchEventSubClient {
     this.inFlightMessageIds.add(eventSubMessageId);
 
     try {
+      const messageTimestamp = asString(metadata.message_timestamp);
       const message = normalizeChannelChatMessage(payload.event, {
         eventSubMessageId,
         expectedBroadcasterUserId: this.config.broadcasterUserId,
         expectedBotUserId: this.config.botUserId,
-        messageTimestamp: asString(metadata.message_timestamp) ?? undefined,
+        ...(messageTimestamp ? { messageTimestamp } : {}),
         receivedAt,
       });
       await this.callbacks.onChatMessage(message, this.processingAbortController.signal);
