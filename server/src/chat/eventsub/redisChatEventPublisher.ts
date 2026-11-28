@@ -15,7 +15,7 @@ const PUBLISH_ONCE_SCRIPT = [
   "  'generation', ARGV[5],",
   "  'lease_owner', ARGV[6],",
   "  'payload', ARGV[1])",
-  "redis.call('SET', KEYS[2], stream_id, 'EX', ARGV[7])"
+  "redis.call('SET', KEYS[2], stream_id, 'EX', ARGV[7])",
   "return 1",
 ].join('\n');
 
