@@ -220,6 +220,7 @@ test('AI provider timeout is bounded and provider secrets never appear in valida
     AI_PROVIDER: 'openai',
     AI_MODEL: 'gpt-test',
     AI_API_KEY: secret,
+    AI_TIMEOUT_MS: '500',
   }), (error: unknown) => error instanceof Error && !error.message.includes(secret));
 });
 

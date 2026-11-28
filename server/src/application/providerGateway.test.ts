@@ -88,7 +88,7 @@ test('Gemini requests use the API-key header and normalize candidates and token 
   }, {
     fetchImpl: createCaptureFetch({
       candidates: [{
-        content: { parts: [{ text: 'Gemini response.' }] },
+        content: { parts: [{ text: '{"message":"Gemini response."}' }] },
         finishReason: 'STOP',
       }],
       usageMetadata: {
@@ -106,7 +106,8 @@ test('Gemini requests use the API-key header and normalize candidates and token 
   });
 
   assert.equal(result.provider, 'gemini');
-  assert.equal(result.text, 'Gemini response.');
+  assert.equal(result.text, '{"message":"Gemini response."}');
+  assert.deepEqual(result.json, { message: 'Gemini response.' });
   assert.equal(result.finishReason, 'STOP');
   assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
   assert.equal(new Headers(capture.init?.headers).get('x-goog-api-key'), 'secret-gemini-key');
