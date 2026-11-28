@@ -220,3 +220,20 @@ Persona читается из `channel_settings.persona_config`, участие 
 - typecheck, unit suites, production build, Docker/Compose and full Foundation CI;
 - application worker остаётся незапущенным, provider gateway не вызывается, Twitch/AI/network calls не добавляются.
 
+## 11. Slice 6.3 acceptance
+
+**Slice 6.3 accepted by code and CI — 2026-11-28.**
+
+Implemented `ChannelContextAssembler` and the versioned `ChannelContext` contract. The assembler validates canonical Twitch chat outbox events, resolves session/channel/bot/owner identity with generation and broadcaster fencing, reads server-side persona and participation settings, and returns bounded chronological chat context. It rejects unsupported or mismatched envelopes, drops historical messages from another broadcaster, limits persona/history payload size, and surfaces bot authorization state without selecting encrypted credentials.
+
+Verified:
+- Server unit tests: **155 passed, 0 failed**;
+- PostgreSQL/Redis integration batch: **10 passed, 0 failed**, including the new real PostgreSQL channel-context assembly test;
+- Dashboard regression suites and typecheck/build;
+- Server typecheck, production build and Docker image build;
+- Compose validation and AI credential boundary assertions;
+- PostgreSQL migrations **4/4**, idempotent rerun, OAuth Redis state/replay and API/Runtime readiness.
+
+**CI:** [GitHub Actions run 46180717613](https://github.com/vladkom2-design/MADchatter/actions/runs/46180717613), code commit `01d423448888465781f937ee10335be75bcfc394`, completed with **success**.
+
+This acceptance closes the context-assembly slice, not the live application pipeline. No application consumer/worker was started, no AI provider or Twitch API call was made, and no response was generated or sent. Persona/participation still need the Dashboard-to-server persistence bridge from Slice 6.6; Twitch live title/category/viewer metadata remains explicitly unavailable until a separate metadata collector/read model exists.
