@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: server-foundation-${{ github.ref }}
@@ -46,7 +46,7 @@ jobs:
 
       - name: Install server dependencies
         working-directory: server
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: TypeScript typecheck
         working-directory: server
@@ -66,29 +66,88 @@ jobs:
       - name: Build server image
         run: docker build --file server/Dockerfile --tag madchatter-server:ci .
 
-      - name: Upload generated server lockfile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: server-package-lock-${{ github.sha }}
-          path: server/package-lock.json
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Commit generated lockfile once
-        if: success() && github.ref == 'refs/heads/feature/server-foundation'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          BRANCH_NAME: ${{ github.ref_name }}
+      - name: Create temporary integration environment
+        shell: bash
         run: |
-          if git cat-file -e HEAD:server/package-lock.json 2>/dev/null; then
-            echo "server/package-lock.json is already tracked; skipping."
-            exit 0
+          umask 077
+          cat > deploy/.env <<EOF
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+          CORS_ORIGINS=http://localhost:5173
+          API_PORT=8080
+          LOG_LEVEL=debug
+          TWITCH_CLIENT_ID=
+          TWITCH_CLIENT_SECRET=
+          TWITCH_REDIRECT_URI=https://example.invalid/auth/twitch/callback
+          EOF
+
+      - name: Start PostgreSQL and Redis
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d postgres redis
+
+      - name: Wait for PostgreSQL and Redis
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres pg_isready -U madchatter -d madchatter >/dev/null 2>&1 \
+              && docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T redis redis-cli ping 2>/dev/null | grep -q PONG; then
+              echo "PostgreSQL and Redis are ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color postgres redis
+          exit 1
+
+      - name: Apply PostgreSQL migrations
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
+
+      - name: Start API and Runtime containers
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime
+
+      - name: Verify API, Runtime and database
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          api_ready=0
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:8080/health/ready >/tmp/madchatter-api-health.json 2>/dev/null; then
+              api_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$api_ready" -ne 1 ]; then
+            docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color api runtime
+            exit 1
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add server/package-lock.json
-          git commit -m "Add pinned server package lockfile"
-          AUTH_HEADER="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH_HEADER" push "https://github.com/$REPOSITORY.git" "HEAD:$BRANCH_NAME"
+
+          curl --fail --silent http://127.0.0.1:8080/health/live >/dev/null
+          curl --fail --silent http://127.0.0.1:8080/api/foundation | grep -q '"phase":"foundation"'
+
+          runtime_ready=0
+          for attempt in $(seq 1 30); do
+            if docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T runtime node -e "fetch('http://127.0.0.1:8081/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"; then
+              runtime_ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$runtime_ready" -eq 1
+
+          migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
+          table_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('app_users','twitch_accounts','web_sessions','channels','channel_settings','channel_sessions','session_events','outbox_events','runtime_inbox');")"
+          test "$migration_count" = "1"
+          test "$table_count" = "9"
+          echo "API and Runtime are ready; one migration created all nine Foundation tables."
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color postgres redis api runtime || true
+
+      - name: Stop integration environment
+        if: always()
+        run: |
+          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml down --volumes --remove-orphans || true
+          rm -f deploy/.env
