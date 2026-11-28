@@ -38,18 +38,20 @@ const mocks = {
       return new Promise((resolve, reject) => {
         let settled = false;
         const cleanup = () => signal?.removeEventListener('abort', cancel);
-        const cancel = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new f.Cancelled());
-        };
         const complete = () => {
           if (settled) return;
           settled = true;
           cleanup();
           f.writes.push(input.message);
           resolve({ status: 'sent', messageId: 'fixture-server-message' });
+        };
+        const cancel = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const index = f.completions.indexOf(complete);
+          if (index >= 0) f.completions.splice(index, 1);
+          reject(new f.Cancelled());
         };
         f.completions.push(complete);
         if (signal?.aborted) cancel();
