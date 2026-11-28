@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: 5.1 implementation in progress; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stage 5.1 completed and CI-verified; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -114,14 +114,34 @@ TWITCH_BROADCASTER_USER_ID=<target broadcaster Twitch user ID>
 ```
 
 The implementation consists of:
-- `server/src/chat/eventsub/eventSubClient.ts` — WebSocket lifecycle, 10-second welcome/subscription budget, keepalive watchdog, Twitch graceful handoff, fresh-session reconnect after unexpected close, and subscription revocation handling.
+- `server/src/chat/eventsub/eventSubClient.ts` — WebSocket lifecycle, 10-second Welcome deadline, 8-second Helix subscription budget, keepalive watchdog, Twitch graceful handoff, fresh-session reconnect after unexpected close, and subscription revocation handling.
 - `server/src/chat/eventsub/eventSubApiClient.ts` — creates the `channel.chat.message` WebSocket subscription through Helix with the session ID returned by `session_welcome`; handles a single reactive 401 token refresh.
 - `server/src/chat/eventsub/chatMessage.ts` — validates and normalizes message identity, fragments/emotes/mentions, badges, reply metadata, timestamps and bot-self identity.
 - `server/src/chat/eventsub/redisChatEventPublisher.ts` — atomically writes normalized events to a bounded Redis Stream and records a 24-hour EventSub message-ID dedupe key in the same Lua script.
 - Fake WebSocket and HTTP tests cover welcome/subscription, notification normalization, duplicate delivery, graceful reconnect without resubscribe, unexpected-close fresh session and resubscription, revocation, API 401 refresh and safe provider errors.
 
-Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged, subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
+Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged only when it is WSS on the exact official host `eventsub.wss.twitch.tv` and path `/ws`; subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
 
 Current stage deliberately stops at the Redis Stream boundary. It does not yet run the existing app chat/AI pipeline or expose chat to the Dashboard. Stage 5.3 will attach a consumer group and dispatch; 5.4 will stream sanitized events to the Dashboard. Redis stream is capped near 10,000 entries, with EventSub dedupe markers expiring after 24 hours.
 
-**Stage 5.1 is not accepted until the workflow run for its commit passes TypeScript, unit tests, production build, Docker build, migrations and API/Runtime health checks.**
+**Stage 5.1 accepted.** GitHub Actions run 46092656388 for commit 4dee4e7fa5ee27a7375fa5217a6cc29abf267e24 completed with success.
+
+
+### Stage 5.1 CI acceptance — 2026-11-28
+
+GitHub Actions run **46092656388** completed successfully for commit **4dee4e7fa5ee27a7375fa5217a6cc29abf267e24**.
+
+Verified:
+- TypeScript typecheck and production build;
+- 76 unit tests passed, 0 failed;
+- Docker Compose validation and server image build;
+- PostgreSQL and Redis startup/readiness;
+- real Redis OAuth-state smoke test;
+- both SQL migrations applied;
+- 6 PostgreSQL/Redis integration tests passed, including atomic Redis Stream append/dedupe;
+- API and Runtime containers started and passed readiness checks;
+- environment cleanup completed.
+
+The final security-hardening commit validates EventSub reconnect URLs against the exact Twitch EventSub host/path and includes a regression test for an untrusted reconnect hostname. No browser chat transport or frontend token flow was removed.
+
+**Next implementation slice: Stage 5.2 — Helix Send Chat Message client, reply support, bounded queue/rate limiting, and one-retry 401 integration with the existing Runtime token lifecycle.**

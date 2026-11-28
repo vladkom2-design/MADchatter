@@ -115,3 +115,6 @@ The Runtime can be configured to receive chat using Twitch EventSub WebSocket an
 These values are Runtime-only. The bot account must be able to join the target channel. EventSub uses a user access token with `user:read:chat`; the same OAuth grant also requests `user:write:chat` for the upcoming Helix sender. Old `chat:read` / `chat:edit` tokens must be reauthorized before enabling EventSub.
 
 The WebSocket connection and subscription are created by Runtime. Events are normalized and atomically appended with message-ID dedupe to Redis Stream `madchatter:twitch:chat:events`. The stream is bounded to approximately 10,000 entries and EventSub dedupe markers expire after 24 hours. Stage 5.3 will add the Runtime consumer group and application pipeline. The frontend remains disconnected from Twitch transport.
+
+
+Stage 5.1 EventSub receiver was accepted by GitHub Actions run 46092656388 (success). The run passed all 76 unit tests, six database/Redis integration tests, Compose validation, Docker build and API/Runtime readiness checks. Reconnect URLs are restricted to the official Twitch EventSub WSS host and /ws path. The receiver writes normalized chat messages to Redis Stream; Stage 5.3 will add the Runtime consumer group. Browser TMI and browser OAuth remain unchanged until the coordinated server-side chat cutover.
