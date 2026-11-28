@@ -133,3 +133,64 @@ CI временно использует `npm install`, потому что `ser
 4. Исправить фактические compile/test/build/Compose ошибки.
 5. Проверить SQL migration на живом PostgreSQL и readiness API/Runtime.
 6. Только после успешной проверки закрыть Foundation и переходить к server-side Twitch OAuth.
+
+
+## Итоговая приёмка Foundation — 2026-11-28
+
+**Foundation принят.** Проверка выполнена в GitHub Actions на временном окружении Docker Compose.
+
+### Финальная конфигурация
+
+- server/package-lock.json добавлен в ветку отдельным коммитом 1af76b53eed4e235fe3a5801cbbcb0e97acdd5a6.
+- server/Dockerfile копирует package.json и package-lock.json, устанавливает зависимости через npm ci, собирает TypeScript и удаляет devDependencies из production image.
+- CI использует npm ci; lockfile версии 3 фиксирует 162 package entries.
+- Одноразовый bootstrap-коммит завершён. GitHub Actions возвращён к permissions: contents: read; текущему workflow не нужны права записи.
+- Drizzle schema использует customType для PostgreSQL BYTEA, сохраняет шесть SQL CHECK constraints и descending index parity с migration.
+
+### Финальный GitHub Actions run
+
+- Run: https://github.com/vladkom2-design/MADchatter/actions/runs/46085750697
+- Commit: 1a793e8868bf30bb2de2eb2bf0593260e3cc94fd
+- Итог: **success**.
+
+Успешно выполнено:
+
+1. npm ci.
+2. npm run typecheck.
+3. npm test — 9 tests, 9 passed, 0 failed.
+4. npm run build.
+5. docker compose config --quiet.
+6. Docker image build с npm ci.
+7. Запуск PostgreSQL и Redis в Compose; оба сервиса стали healthy.
+8. Применение migration 0001_foundation.sql через production migration container.
+9. Запуск API и Runtime containers.
+10. Проверка API /health/live, /health/ready, /api/foundation.
+11. Проверка Runtime /health/ready.
+12. Проверка schema_migrations: одна применённая миграция.
+13. Проверка базы: все девять Foundation tables созданы.
+14. Успешный cleanup: Compose stack и временные volumes удалены.
+
+Все проверки проведены на временных тестовых credentials; никаких пользовательских Twitch credentials не требовалось. Тестовая БД и Redis не остаются запущенными после CI.
+
+### Текущая ветка
+
+- Repository: vladkom2-design/MADchatter.
+- Branch: feature/server-foundation.
+- Проверенный HEAD на момент приёмки: 1a793e8868bf30bb2de2eb2bf0593260e3cc94fd.
+- Branch ahead of fork master: 38 commits; behind: 0.
+- master и upstream Defients/MADchatter не изменялись.
+- CI permissions: contents: read.
+
+### Что Foundation ещё не включает
+
+- Twitch OAuth migration.
+- Подключение tmi.js/IRC.
+- Channel Session Manager и устойчивые start/stop/reconnect.
+- Streamlink/FFmpeg.
+- faster-whisper и извлечение видео кадров.
+- Decision AI / Ollama.
+- Response AI Gateway и Guarded Sender.
+
+Это следующие этапы, а не незавершённые функции Foundation.
+
+**Статус:** Foundation — завершён и принят. Следующий запланированный этап — Этап 4: перенос существующей Twitch OAuth Authorization Code Flow на сервер с encrypted token storage, refresh и HttpOnly browser session.
