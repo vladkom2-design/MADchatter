@@ -160,6 +160,7 @@ export class OAuthStateStore {
    * The raw browser-binding secret is never stored: only its SHA-256 hash is
    * included in the Redis value. A Lua compare-and-delete ensures that two
    * concurrent callbacks cannot both consume the same state.
+   * The same Redis implementation is smoke-tested from the real Compose Redis service in CI.
    */
   async consume(state: string, browserBinding: string): Promise<boolean> {
     if (!isGeneratedSecret(state) || !isGeneratedSecret(browserBinding)) {
