@@ -7,3 +7,7 @@ export * from './runtime/twitchChatStreamConsumer.js';
 export * from './runtime/runtimeControlServer.js';
 export * from './dashboardEvents.js';
 export * from './runtime/responseIntentDispatcher.js';
+export * from './streamMetadata.js';
+export * from './twitchHelixStreamMetadataClient.js';
+export * from './runtime/channelStreamMetadataRepository.js';
+export * from './runtime/channelStreamMetadataPoller.js';

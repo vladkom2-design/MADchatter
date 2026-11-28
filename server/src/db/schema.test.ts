@@ -10,6 +10,7 @@ const lifecycleMigrationPath = join(currentDirectory, '../../migrations/0002_twi
 const dashboardCursorMigrationPath = join(currentDirectory, '../../migrations/0003_outbox_dashboard_chat_cursor.sql');
 const outboxDeliveryMigrationPath = join(currentDirectory, '../../migrations/0004_outbox_consumer_deliveries.sql');
 const responsePolicyMigrationPath = join(currentDirectory, '../../migrations/0005_response_policy_delivery.sql');
+const streamMetadataMigrationPath = join(currentDirectory, '../../migrations/0006_channel_stream_metadata.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -97,6 +98,20 @@ test('Outbox consumer delivery migration and Drizzle schema enforce leased, cons
   assert.ok(drizzleSchema.includes("pgTable('outbox_consumer_deliveries'"));
   assert.ok(drizzleSchema.includes("primaryKey({ name: 'outbox_consumer_deliveries_pkey'"));
   assert.ok(drizzleSchema.includes("index('outbox_consumer_deliveries_pending_idx')"));
+});
+
+test('Channel stream metadata migration persists bounded current snapshots with session generation fencing', async () => {
+  const sql = await readFile(streamMetadataMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  assert.ok(sql.includes('CREATE TABLE channel_stream_snapshots'));
+  assert.ok(sql.includes('PRIMARY KEY (channel_id)'));
+  assert.ok(sql.includes('session_id UUID NOT NULL REFERENCES channel_sessions(id) ON DELETE CASCADE'));
+  assert.ok(sql.includes("CHECK (stream_status IN ('live', 'offline'))"));
+  assert.ok(sql.includes('CHECK (session_generation >= 1)'));
+  assert.ok(sql.includes('CHECK (viewer_count IS NULL OR viewer_count >= 0)'));
+  assert.ok(sql.includes('channel_stream_snapshots_observed_idx'));
+  assert.ok(drizzleSchema.includes("pgTable('channel_stream_snapshots'"));
+  assert.ok(drizzleSchema.includes("check('channel_stream_snapshots_stream_shape_check'"));
 });
 
 test('Response policy migration persists unique decisions and one-shot send intents with safe lifecycle constraints', async () => {

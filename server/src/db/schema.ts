@@ -232,4 +232,35 @@ export const runtimeInbox = pgTable('runtime_inbox', {
   resultCode: text('result_code').notNull(),
 });
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };
+export const channelStreamSnapshots = pgTable('channel_stream_snapshots', {
+  channelId: uuid('channel_id').primaryKey().references(() => channels.id, { onDelete: 'cascade' }),
+  sessionId: uuid('session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  broadcasterId: text('broadcaster_id').notNull(),
+  streamStatus: text('stream_status').notNull(),
+  streamId: text('stream_id'),
+  streamType: text('stream_type'),
+  streamTitle: text('stream_title'),
+  streamCategoryId: text('stream_category_id'),
+  streamCategoryName: text('stream_category_name'),
+  streamLanguage: text('stream_language'),
+  streamStartedAt: timestamp('stream_started_at', { withTimezone: true }),
+  viewerCount: integer('viewer_count'),
+  streamTags: text('stream_tags').array().notNull().default(sql`ARRAY[]::text[]`),
+  channelTitle: text('channel_title'),
+  channelCategoryId: text('channel_category_id'),
+  channelCategoryName: text('channel_category_name'),
+  broadcasterLanguage: text('broadcaster_language'),
+  channelTags: text('channel_tags').array().notNull().default(sql`ARRAY[]::text[]`),
+  contentClassificationLabels: text('content_classification_labels').array().notNull().default(sql`ARRAY[]::text[]`),
+  observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+  ...timestamps,
+}, (table) => [
+  index('channel_stream_snapshots_observed_idx').on(table.observedAt),
+  check('channel_stream_snapshots_generation_check', sql`${table.sessionGeneration} >= 1`),
+  check('channel_stream_snapshots_status_check', sql`${table.streamStatus} IN ('live', 'offline')`),
+  check('channel_stream_snapshots_viewers_check', sql`${table.viewerCount} IS NULL OR ${table.viewerCount} >= 0`),
+  check('channel_stream_snapshots_stream_shape_check', sql`(${table.streamStatus} = 'live' AND ${table.streamId} IS NOT NULL AND ${table.streamType} = 'live') OR (${table.streamStatus} = 'offline' AND ${table.streamId} IS NULL AND ${table.streamType} IS NULL AND ${table.streamTitle} IS NULL AND ${table.streamCategoryId} IS NULL AND ${table.streamCategoryName} IS NULL AND ${table.streamLanguage} IS NULL AND ${table.streamStartedAt} IS NULL AND ${table.viewerCount} IS NULL AND cardinality(${table.streamTags}) = 0)`),
+]);
+
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };
