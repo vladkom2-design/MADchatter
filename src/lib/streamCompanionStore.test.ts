@@ -136,8 +136,8 @@ scenario("Sensor stages veto stale output while the surviving lane stays useful"
   assert.equal(store.getState().participationProfile, "stream_companion");
 });
 scenario("Uncertain mixed audio cannot train spoken engagement; attributable source can", () => {
-  streamCompanion.reset(); spokenCallouts.reset("alpha");
   store.getState().setPlatform("kick");
+  streamCompanion.reset(); spokenCallouts.reset("alpha");
   store.setState({ multiBotEnabled: false, bots: [], chatLog: [], perceptionSummary: null });
   (window as any).__serverTwitchIdentity = { username: "fixturebot", userId: "local1" };
   const sentAt = Date.now() - 1000;
