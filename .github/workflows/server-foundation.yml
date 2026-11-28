@@ -1,5 +1,5 @@
 name: Server Foundation CI
-run-name: Foundation and server-side Twitch OAuth tests (${{ github.ref_name }})
+run-name: Foundation, Twitch OAuth and Redis state integration (${{ github.ref_name }})
 
 on:
   push:
@@ -98,6 +98,30 @@ jobs:
           done
           docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color postgres redis
           exit 1
+
+      - name: Verify OAuth state store against real Redis
+        run: |
+          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { Redis } from 'ioredis';
+          import { OAuthStateStore } from './dist/auth/oauthStateStore.js';
+
+          const redis = new Redis(process.env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 });
+          try {
+            await redis.connect();
+            const store = new OAuthStateStore(redis);
+            const created = await store.create();
+
+            assert.equal(await store.consume(created.state, 'A'.repeat(43)), false);
+            assert.equal(await store.consume(created.state, created.browserBinding), true);
+            assert.equal(await store.consume(created.state, created.browserBinding), false);
+
+            console.log('OAuth state creation, browser binding, atomic consume and replay protection passed against Redis.');
+          } finally {
+            if (redis.status === 'ready') await redis.quit();
+            else redis.disconnect();
+          }
+          NODE
 
       - name: Apply PostgreSQL migrations
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
