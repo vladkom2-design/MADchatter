@@ -10,6 +10,7 @@ import { redis } from '../redis/client.js';
 import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
 import { decodeTokenEncryptionKey } from '../auth/tokenCrypto.js';
 import { OAuthStateStore } from '../auth/oauthStateStore.js';
+import type { OAuthStateRedisClient } from '../auth/oauthStateStore.js';
 import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
 import { createTwitchAuthRouter } from '../auth/router.js';
@@ -37,11 +38,23 @@ export function createApiApp() {
       })
     : null;
 
+  const oauthStateRedisClient: OAuthStateRedisClient = {
+    set: async (key, value, expiryMode, ttlSeconds, condition) => {
+      const result = await redis.set(key, value, expiryMode, ttlSeconds, condition);
+      return result === 'OK' ? 'OK' : null;
+    },
+    get: (key) => redis.get(key),
+    eval: async (script, numberOfKeys, key, expectedValue) => {
+      const result = await redis.eval(script, numberOfKeys, key, expectedValue);
+      return typeof result === 'number' || typeof result === 'string' ? result : 0;
+    },
+  };
+
   const authRouter = createTwitchAuthRouter({
     oauthClient,
     accountRepository,
     sessionRepository: new BrowserSessionRepository(db, { ttlDays: env.SESSION_TTL_DAYS }),
-    stateStore: new OAuthStateStore(redis),
+    stateStore: new OAuthStateStore(oauthStateRedisClient),
     database: db,
     sessionCookie: {
       name: env.SESSION_COOKIE_NAME,
