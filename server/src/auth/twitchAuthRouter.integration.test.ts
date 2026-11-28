@@ -123,6 +123,12 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.ok(address && typeof address !== 'string');
     const baseUrl = 'http://127.0.0.1:' + address.port;
 
+    const blockedStart = await fetch(baseUrl + '/api/auth/twitch/start', {
+      redirect: 'manual',
+      headers: { Origin: 'https://attacker.example' },
+    });
+    assert.equal(blockedStart.status, 403);
+
     const startResponse = await fetch(baseUrl + '/api/auth/twitch/start', {
       redirect: 'manual',
       headers: { Origin: dashboardOrigin },
@@ -164,6 +170,8 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.match(sessionCookieHeader, /; SameSite=Lax/);
     assert.match(sessionCookieHeader, /; Path=\//);
     const sessionCookiePair = extractCookiePair(sessionCookieHeader);
+    const sessionSecret = sessionCookiePair.split('=', 2)[1] ?? '';
+    assert.equal(callbackHtml.includes(sessionSecret), false);
 
     const meResponse = await fetch(baseUrl + '/api/me', {
       headers: { Cookie: sessionCookiePair },
@@ -183,6 +191,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.ok(me.session.expiresAt);
     assert.equal(meBody.includes(accessToken), false);
     assert.equal(meBody.includes(refreshToken), false);
+    assert.equal(meBody.includes(sessionSecret), false);
     assert.equal(meBody.includes('accessToken'), false);
     assert.equal(meBody.includes('refreshToken'), false);
 
