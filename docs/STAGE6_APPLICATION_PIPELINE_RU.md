@@ -390,3 +390,24 @@ Slice добавляет unit tests для чистой policy, application orde
 
 Этот slice **не запускает application outbox consumer и не инициирует AI provider calls**. `ResponsePolicyApplicationService` — готовая application boundary для следующего шага подключения consumer. Runtime poller обрабатывает только уже существующие durable intents и работает в рамках активной Twitch session; CI не выполняет реальные AI/Twitch side effects. Dashboard decision log/control read models остаются в Stage 6.6.
 
+
+
+### Приёмка Slice 6.5
+
+**Slice 6.5 принят по коду и CI — 2026-11-28.**
+
+Реализация включает:
+- `ResponsePolicyApplicationService` и `ResponseDecisionRepository` с durable claim до вызова модели, cost-safe indeterminate state и повторной проверкой исходного outbox event/session/broadcaster;
+- deterministic final policy, candidate validation, direct-address gates, anti-repeat, per-session pacing и ограничения Stream Companion;
+- migration `0005_response_policy_delivery.sql`, Drizzle schema и PostgreSQL constraints/indexes для decision log и send intents;
+- Runtime `PostgresResponseIntentDispatcher`, подключённый к существующей Helix send queue, с fencing, повторной проверкой STOP/auth/session и terminal handling для неоднозначной отправки;
+- unit tests чистой policy/application ordering и PostgreSQL integration test на durable claim, duplicate prevention, STOP, Runtime handoff и uncertain send result.
+
+**Проверка кода:** commit `419de9efcebd175b52753855e9ee515cccae2861`, [GitHub Actions run 46186032364](https://github.com/vladkom2-design/MADchatter/actions/runs/46186032364), completed with **success**.
+- Dashboard regression suites: 76/76.
+- Server unit tests: 176/176.
+- PostgreSQL/Redis integration tests: 11/11.
+- TypeScript typecheck, Dashboard/server production builds, Docker image build и Compose validation: success.
+- Все 5 миграций применены; повторный запуск migration runner сохранил 5 записей. PostgreSQL содержит 12 ожидаемых Foundation/application tables; API и Runtime readiness — success.
+
+**Оставшаяся граница:** application outbox consumer, который вызывает `ResponsePolicyApplicationService` для production chat events, на этом этапе намеренно не запускается. Поэтому входящие live chat messages пока не запускают AI pipeline автоматически. Runtime dispatcher обслуживает только уже созданные durable send intents. В CI использовались локальные fixtures/fakes: живые AI provider requests, production outbox consumption и реальные Twitch chat sends не выполнялись. Подключение consumer требует отдельной активации после настройки channel-level AI/provider configuration и Dashboard controls/read models (Stage 6.6); до этого AI остаётся выключенным по умолчанию.
