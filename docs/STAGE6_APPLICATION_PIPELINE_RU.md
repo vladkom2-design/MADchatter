@@ -473,8 +473,8 @@ Persona и participation JSONB повторно нормализуются по 
 - Dashboard panel для состояния сервера, серверных participation controls, явной синхронизации persona/participation и журнала решений;
 - server/client unit tests и PostgreSQL integration test; без новой миграции и без передачи AI credentials браузеру.
 
-**Кодовый commit:** `5e9136a6870d267a904c1447785f22dfb81ae446`.
-**GitHub Actions:** [run 46187879236](https://github.com/vladkom2-design/MADchatter/actions/runs/46187879236), завершён с результатом **success** на этом SHA.
+**Кодовый commit:** `8ddd3ae7bcde4ff4d2ef03ed74d1417dd050ff1b`.
+**GitHub Actions:** [run 46188607145](https://github.com/vladkom2-design/MADchatter/actions/runs/46188607145), завершён с результатом **success** на этом SHA.
 
 Подтверждённые результаты CI:
 - Dashboard regression suites: **77/77**;
