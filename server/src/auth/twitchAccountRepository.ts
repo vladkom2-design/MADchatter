@@ -411,7 +411,7 @@ export class TwitchAccountRepository {
         .where(and(
           eq(twitchAccounts.twitchUserId, twitchUserId),
           isNull(twitchAccounts.revokedAt),
-          ...(options.allowReauthRequired ? [] : [eq(twitchAccounts.authStatus, 'active')]),
+          eq(twitchAccounts.authStatus, 'active'),
         ))
         .returning({ id: twitchAccounts.id });
 
