@@ -180,7 +180,7 @@ test('handles Twitch graceful reconnect without recreating subscriptions', async
   });
   await waitFor(() => h.sockets.length === 2);
   const replacement = h.sockets[1]!;
-  assert.match(replacement.url, /wss:\/\/eventsub\.wss\.twitch\.tv\/ws\?/);
+  assert.equal(replacement.url, 'wss://eventsub.wss.twitch.tv?keepalive_timeout_seconds=10');
 
   replacement.message(welcome('session-2'));
   await waitFor(() => h.client.getState() === 'connected' && oldSocket.sentClose.length === 1);
