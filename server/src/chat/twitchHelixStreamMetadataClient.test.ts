@@ -141,7 +141,13 @@ test('Helix metadata client rejects mismatched stream identity and maps timeout 
       reject(new Error('aborted'));
       return;
     }
-    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    // AbortSignal.timeout() is intentionally unref'ed in Node. Keep the
+    // test event loop alive until either timeout or caller cancellation fires.
+    const keepAlive = setTimeout(() => reject(new Error('test_fetch_timeout')), 30_000);
+    signal.addEventListener('abort', () => {
+      clearTimeout(keepAlive);
+      reject(new Error('aborted'));
+    }, { once: true });
   });
 
   const timeoutClient = new TwitchHelixStreamMetadataClient(
