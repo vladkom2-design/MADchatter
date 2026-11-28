@@ -229,5 +229,6 @@ test('a valid token is only validated; expiration metadata does not trigger proa
   assert.equal(summary.checked, 1);
   assert.equal(summary.refreshed, 0);
   assert.equal(oauth.refreshCalls(), 0);
-  assert.ok(store.snapshot().tokenExpiresAt.getTime() < Date.now());
+  assert.ok(store.snapshot().tokenExpiresAt);
+  assert.ok(store.snapshot().tokenExpiresAt!.getTime() < Date.now());
 });
