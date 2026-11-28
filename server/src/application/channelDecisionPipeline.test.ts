@@ -338,7 +338,7 @@ test('pipeline rejects unsupported context and unsafe output token configuration
 });
 
 test('decision and generation system prompts preserve their separate responsibilities', () => {
-  assert.match(channelDecisionPrompts.decision, /does NOT write the final chat message/i);
+  assert.match(channelDecisionPrompts.decision, /do NOT write the final chat message/i);
   assert.match(channelDecisionPrompts.generation, /approved semantic decision/i);
   assert.match(channelDecisionPrompts.generation, /Never use the em dash character/);
 });
