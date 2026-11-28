@@ -188,10 +188,12 @@ GitHub Actions run 46086329668 завершился success на HEAD af1e3e8128
 
 - npm ci — PASS.
 - TypeScript typecheck — PASS.
-- Unit tests — PASS.
+- Unit tests — PASS for the 9 previously included tests; tokenCrypto.test.ts was not included by the original test script in that run.
 - Production build — PASS.
 - Docker image build — PASS.
 - Foundation PostgreSQL/Redis/API/Runtime integration — PASS.
+
+После этого запуска обнаружено, что server/package.json перечислял только прежние test files. Test script исправлен и теперь явно включает src/auth/tokenCrypto.test.ts вместе с config и db tests. Новый CI run для полного набора из 14 тестов требуется подтвердить отдельно. До его завершения пять crypto tests не считаются прошедшими.
 
 Эти функции пока являются независимым криптографическим слоем; они ещё не подключены к OAuth routes или Twitch account repository. TOKEN_ENCRYPTION_KEY не читается автоматически этим helper — сервисный слой должен вызвать decodeTokenEncryptionKey(config.TOKEN_ENCRYPTION_KEY) и передавать context с правильным user id, purpose и key version.
 
