@@ -30,7 +30,6 @@ const event = {
   color: '#9147FF',
   badges: [{ set_id: 'subscriber', id: '12', info: '12' }],
   message_type: 'text',
-  timestamp: '2026-11-28T01:00:00.123Z',
   reply: {
     parent_message_id: 'parent-1',
     parent_message_body: 'Previous message',
@@ -45,6 +44,7 @@ const parseOptions = {
   expectedBroadcasterUserId: 'broadcaster-1',
   expectedBotUserId: 'bot-1',
   receivedAt: new Date('2026-11-28T01:00:01.000Z'),
+  messageTimestamp: '2026-11-28T01:00:00.123Z',
 };
 
 test('normalizes EventSub chat message identity, fragments, badges and reply metadata', () => {

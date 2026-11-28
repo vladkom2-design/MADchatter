@@ -130,6 +130,7 @@ export function normalizeChannelChatMessage(
     expectedBroadcasterUserId: string;
     expectedBotUserId: string;
     receivedAt?: Date;
+    messageTimestamp?: string;
   },
 ): NormalizedTwitchChatMessage {
   if (!isRecord(value)) throw new TwitchChatMessageParseError('invalid_event');
@@ -154,7 +155,8 @@ export function normalizeChannelChatMessage(
   const chatterUserId = value.chatter_user_id;
   const chatterUserLogin = value.chatter_user_login;
   const chatterUserName = value.chatter_user_name;
-  const timestampValue = value.timestamp;
+  // Twitch puts the event time on the EventSub envelope metadata, not inside event.
+  const timestampValue = options.messageTimestamp ?? value.timestamp;
 
   if (broadcasterUserId !== options.expectedBroadcasterUserId) {
     throw new TwitchChatMessageParseError('wrong_broadcaster');
@@ -165,13 +167,15 @@ export function normalizeChannelChatMessage(
     !nonEmptyString(broadcasterUserName) ||
     !nonEmptyString(chatterUserId) ||
     !nonEmptyString(chatterUserLogin) ||
-    !nonEmptyString(chatterUserName) ||
-    !nonEmptyString(timestampValue)
+    !nonEmptyString(chatterUserName)
   ) {
     throw new TwitchChatMessageParseError('invalid_identity');
   }
 
   const receivedAt = options.receivedAt ?? new Date();
+  if (!nonEmptyString(timestampValue)) {
+    throw new TwitchChatMessageParseError('invalid_event');
+  }
   const timestamp = new Date(timestampValue);
   if (!Number.isFinite(timestamp.getTime())) {
     throw new TwitchChatMessageParseError('invalid_event');

@@ -60,6 +60,7 @@ function chatNotification(eventSubId: string, messageId = 'chat-message-1') {
       message_type: 'notification',
       subscription_type: 'channel.chat.message',
       subscription_version: '1',
+      message_timestamp: '2026-11-28T01:00:00.000Z',
     },
     payload: {
       subscription: {
@@ -80,7 +81,6 @@ function chatNotification(eventSubId: string, messageId = 'chat-message-1') {
         color: '#9147FF',
         badges: [],
         message_type: 'text',
-        timestamp: '2026-11-28T01:00:00.000Z',
       },
     },
   };
@@ -162,6 +162,7 @@ test('normalizes incoming chat and deduplicates replayed EventSub message ids', 
 
   assert.equal(h.messages.length, 1);
   assert.equal(h.messages[0]?.messageId, 'chat-message-1');
+  assert.equal(h.messages[0]?.timestamp, '2026-11-28T01:00:00.000Z');
   assert.equal(h.messages[0]?.text, 'Hello from EventSub');
   assert.equal(h.messages[0]?.broadcasterUserId, 'broadcaster-1');
   await h.client.stop();

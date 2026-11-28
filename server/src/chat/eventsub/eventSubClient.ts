@@ -71,6 +71,7 @@ interface EventSubEnvelope {
   metadata?: {
     message_id?: string;
     message_type?: string;
+    message_timestamp?: string;
     subscription_type?: string;
   };
   payload?: Record<string, unknown>;
@@ -553,6 +554,7 @@ export class TwitchEventSubClient {
         eventSubMessageId,
         expectedBroadcasterUserId: this.config.broadcasterUserId,
         expectedBotUserId: this.config.botUserId,
+        messageTimestamp: asString(metadata.message_timestamp) ?? undefined,
         receivedAt,
       });
       await this.callbacks.onChatMessage(message, this.processingAbortController.signal);
