@@ -18,6 +18,7 @@ const envSchema = z.object({
   TWITCH_CLIENT_SECRET: z.string().optional().default(''),
   TWITCH_REDIRECT_URI: z.string().url().default('http://localhost:8080/auth/twitch/callback'),
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
+  TOKEN_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).default('v1'),
   SESSION_COOKIE_NAME: z.string().trim().min(1).default('madchatter_session'),
   SESSION_COOKIE_SECURE: booleanFromEnv,
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
@@ -47,6 +48,9 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (parsed.NODE_ENV === 'production' && !parsed.SESSION_COOKIE_SECURE) {
     throw new Error('В production SESSION_COOKIE_SECURE должен быть true.');
+  }
+  if (parsed.NODE_ENV === 'production' && !parsed.TOKEN_ENCRYPTION_KEY) {
+    throw new Error('В production TOKEN_ENCRYPTION_KEY обязателен.');
   }
   if (parsed.TOKEN_ENCRYPTION_KEY) {
     const decoded = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
