@@ -492,3 +492,20 @@ Migration runner теперь применяет две версии схемы.
 Официальные правила Twitch, использованные для lifecycle:
 - validate access tokens при старте и затем ежечасно: https://dev.twitch.tv/docs/authentication/validate-tokens/
 - предпочитать реактивный refresh после HTTP 401, сохранять новую refresh token и координировать refresh в одном потоке: https://dev.twitch.tv/docs/authentication/refresh-tokens/
+
+
+### CI acceptance — Stage 4.7
+
+GitHub Actions run 46090762132 for commit 6a2635ce911f8f9c1850c5e814a994cbaa3cfd42 completed with **success**.
+
+All workflow steps passed:
+- TypeScript typecheck, unit tests and production build;
+- Docker Compose validation and server image build;
+- temporary PostgreSQL and Redis startup/readiness;
+- real Redis OAuth state smoke test;
+- both SQL migrations applied;
+- Twitch OAuth routes, account/session repositories and token lifecycle integration tests against real PostgreSQL and Redis;
+- API and Runtime container startup and readiness checks;
+- environment cleanup.
+
+Stage 4.7 is accepted. Next: Stage 5 — server-side Twitch Chat read/send, using the Runtime-owned token lifecycle service. Do not remove browser TMI/token consumers until the server Chat cutover is complete.

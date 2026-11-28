@@ -97,4 +97,4 @@ Apply both SQL migrations through the existing migration runner. The second migr
 The existing browser Implicit Grant and browser-side tmi.js connection remain legacy until the subsequent server-side Twitch Chat migration. Do not remove the legacy token consumer or switch the Dashboard to the new callback alone; move chat read/send to the server in the same cutover so the browser no longer needs Twitch tokens.
 
 
-Stage 4.7 validation note: the lifecycle implementation is under CI verification; do not treat it as accepted until the workflow run for the latest branch commit succeeds.
+Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including real PostgreSQL/Redis integration and Runtime container health checks.
