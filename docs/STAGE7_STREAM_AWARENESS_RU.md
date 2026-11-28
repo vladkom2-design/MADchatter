@@ -44,7 +44,7 @@
 ### Подтверждение приёмки
 
 Проверенный code checkpoint: `749c0ff8901a6c60c8c32bc9d266d52db39f0900`  
-Результат: [GitHub Actions run #164 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46203443539).
+Результат: [GitHub Actions run #166 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46203443539).
 
 | Проверка | Результат |
 | --- | ---: |
