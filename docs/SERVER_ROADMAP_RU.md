@@ -15,6 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
+| 7 | Server-side Stream Awareness and Media Context | **7.1 в реализации**; public Twitch metadata only, no media capture |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -22,7 +23,12 @@
 - [Stage 5 — Twitch Chat](STAGE5_TWITCH_CHAT_RU.md)
 - [Stage 6 — Application Pipeline](STAGE6_APPLICATION_PIPELINE_RU.md)
 - [Stage 6.8 — Operational Readiness](STAGE6_8_OPERATIONAL_READINESS_RU.md)
+- [Stage 7 — Stream Awareness](STAGE7_STREAM_AWARENESS_RU.md)
 - [Server package README](../server/README.md)
+
+## Текущая работа — Stage 7.1
+
+Первая часть Stage 7 описана в [STAGE7_STREAM_AWARENESS_RU.md](STAGE7_STREAM_AWARENESS_RU.md). Она добавляет только bounded Helix metadata snapshot и freshness-aware server context; аудио/видео acquisition и EventSub stream notifications остаются отдельными future slices.
 
 ## Принятый архитектурный baseline
 

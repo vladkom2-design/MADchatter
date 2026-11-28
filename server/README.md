@@ -266,6 +266,10 @@ CI covers the consumer with a mocked provider and PostgreSQL/Redis integration f
 
 Stage 6.7 implementation passed GitHub Actions [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630) on code commit `0326a389d952bda30c444ec4539c3d583bafbcd6`. The documentation-only follow-up was also CI-verified at HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e` by [run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451). Verified totals: 77 Dashboard suites, 181 server unit tests, 13 PostgreSQL/Redis integration tests, both typechecks and production builds, Docker/Compose, five idempotent migrations, API/Runtime readiness. Production automation remains opt-in and disabled by default. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` and `docs/SERVER_ROADMAP_RU.md`.
 
+## Stage 7.1 — stream metadata (in progress)
+
+The Runtime-owned metadata poller fetches Twitch Helix stream/channel metadata on a bounded cadence and stores a fenced per-channel current snapshot. The application context only consumes snapshots matching its session generation and marks old observations unknown. This stage does not capture audio/video or add OAuth scopes. See `docs/STAGE7_STREAM_AWARENESS_RU.md`.
+
 ## Stage 6.8 — operational readiness (accepted)
 
 Runtime supports `AI_APPLICATION_MODE=shadow|active` (Runtime only). Default mode is `shadow`; `AI_APPLICATION_ENABLED=false` remains the global kill switch. Shadow executes decision/generation and final response policy but never creates a send intent. Operational decision records contain only allowlisted metadata and token usage; free-form model rationale, response intent and candidate text are not persisted. Pending intents are cancelled on a transition to non-active, and cancelled intents are never revived when active is re-enabled.
