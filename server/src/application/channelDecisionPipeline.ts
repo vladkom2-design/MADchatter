@@ -288,7 +288,7 @@ export class ChannelDecisionGenerationPipeline {
   }
 
   async process(context: ChannelContext, signal?: AbortSignal): Promise<ChannelDecisionPipelineResult> {
-    if (!context || context.schemaVersion !== 1 || !context.event?.id ||
+    if (!context || context.schemaVersion !== 2 || !context.event?.id ||
         !context.event.currentMessage?.messageId || !Array.isArray(context.recentChat)) {
       throw new ChannelDecisionPipelineError('invalid_context');
     }

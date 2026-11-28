@@ -27,6 +27,9 @@ import {
   RuntimeSessionRepository,
   type TwitchEventSubConnectionState,
   type RuntimeSessionIdentity,
+  TwitchHelixStreamMetadataClient,
+  PostgresChannelStreamMetadataRepository,
+  ChannelStreamMetadataPoller,
 } from '../chat/index.js';
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
@@ -51,6 +54,7 @@ interface ActiveRuntimeSession {
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
+  streamMetadataPoller: ChannelStreamMetadataPoller;
   heartbeatTimer: NodeJS.Timeout;
 }
 
@@ -66,6 +70,7 @@ const workerId = randomUUID();
 const SESSION_LEASE_TTL_MS = 30_000;
 const SESSION_HEARTBEAT_MS = 10_000;
 const SESSION_RETRY_MS = 15_000;
+const STREAM_METADATA_POLL_MS = 60_000;
 
 function createTokenServices(): RuntimeTokenServices | null {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET || !env.TOKEN_ENCRYPTION_KEY) {
@@ -218,6 +223,7 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     );
     clearInterval(session.responseIntentTimer);
     clearInterval(session.applicationTimer);
+    await session.streamMetadataPoller.stop().catch(() => undefined);
     session.applicationAbortController.abort();
     await session.applicationOutboxConsumer.waitForIdle();
     await session.sendQueue.close().catch(() => undefined);
@@ -309,6 +315,20 @@ async function startRuntimeSession(): Promise<void> {
         deliveryMode: env.AI_APPLICATION_MODE,
       });
       const applicationAbortController = new AbortController();
+      const streamMetadataRepository = new PostgresChannelStreamMetadataRepository(pool);
+      const streamMetadataClient = new TwitchHelixStreamMetadataClient({
+        clientId: env.TWITCH_CLIENT_ID,
+      }, tokenServices!.lifecycle);
+      const streamMetadataPoller = new ChannelStreamMetadataPoller({
+        intervalMs: STREAM_METADATA_POLL_MS,
+        fetchSnapshot: (signal) => streamMetadataClient.getSnapshot({
+          botUserId: env.TWITCH_BOT_USER_ID,
+          broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+        }, signal),
+        saveSnapshot: (snapshot) => streamMetadataRepository.saveSnapshot(identity, snapshot),
+        onError: (errorCode) => logger.warn({ generation: identity.generation, errorCode },
+          'Не удалось обновить stream metadata; следующая попытка останется запланированной'),
+      });
       const publisher = createStreamPublisher();
 
       const api = new TwitchEventSubApiClient({
@@ -518,9 +538,11 @@ async function startRuntimeSession(): Promise<void> {
         applicationOutboxConsumer,
         applicationAbortController,
         applicationTimer,
+        streamMetadataPoller,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
+      streamMetadataPoller.start();
 
       try {
         await consumer.start();
@@ -619,6 +641,13 @@ const healthServer = createServer(async (req, res) => {
         {
           name: 'twitchChatSendQueue',
           ...(session ? session.sendQueue.getSnapshot() : { pending: 0, active: false, closed: true }),
+        },
+        {
+          name: 'channelStreamMetadataPoller',
+          ...(session?.streamMetadataPoller.getSnapshot() ?? {
+            started: false, inFlight: false, pollsSucceeded: 0,
+            lastAttemptAt: null, lastSuccessAt: null, lastObservedAt: null, lastErrorCode: null,
+          }),
         },
         {
           name: 'channelDecisionOutboxConsumer',

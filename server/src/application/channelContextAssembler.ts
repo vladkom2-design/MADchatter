@@ -55,7 +55,7 @@ export interface ChannelContextParticipation {
 }
 
 export interface ChannelContext {
-  schemaVersion: 1;
+  schemaVersion: 2;
   event: { id: string; type: 'twitch.chat.message.received'; createdAt: string; currentMessage: ChannelContextChatMessage };
   channel: { id: string; broadcasterId: string; login: string; displayName: string; language: string };
   session: { id: string; generation: number; startedAt: string | null; chatStatus: string };
@@ -64,19 +64,30 @@ export interface ChannelContext {
   participation: ChannelContextParticipation;
   recentChat: ChannelContextChatMessage[];
   streamMetadata: {
-    availability: 'not_collected';
-    title: null;
-    category: null;
-    gameId: null;
-    startedAt: null;
-    viewerCount: null;
+    availability: 'not_collected' | 'unknown' | 'offline' | 'live';
+    observedAt: string | null;
+    ageMs: number | null;
+    streamId: string | null;
+    title: string | null;
+    category: string | null;
+    gameId: string | null;
+    startedAt: string | null;
+    viewerCount: number | null;
+    language: string | null;
+    tags: string[];
+    channelTitle: string | null;
+    channelCategory: string | null;
+    channelCategoryId: string | null;
+    broadcasterLanguage: string | null;
+    channelTags: string[];
+    contentClassificationLabels: string[];
   };
   limits: { maxRecentMessages: number; maxMessageCharacters: number; maxTotalChatCharacters: number };
   ai: { enabled: boolean };
   settings: { configured: boolean; updatedAt: string | null };
 }
 
-export interface ChannelContextAssemblerConfig { maxRecentMessages?: number; }
+export interface ChannelContextAssemblerConfig { maxRecentMessages?: number; maxStreamMetadataAgeMs?: number; }
 
 interface ChannelSettingsRow {
   sessionId: string;
@@ -97,6 +108,22 @@ interface ChannelSettingsRow {
   botDisplayName: string;
   botAuthStatus: string;
   botRevokedAt: Date | string | null;
+  streamStatus?: string | null;
+  streamObservedAt?: Date | string | null;
+  streamId?: string | null;
+  streamTitle?: string | null;
+  streamCategoryId?: string | null;
+  streamCategoryName?: string | null;
+  streamLanguage?: string | null;
+  streamStartedAt?: Date | string | null;
+  viewerCount?: number | string | null;
+  streamTags?: string[] | null;
+  channelTitle?: string | null;
+  channelCategoryId?: string | null;
+  channelCategoryName?: string | null;
+  broadcasterLanguage?: string | null;
+  channelTags?: string[] | null;
+  contentClassificationLabels?: string[] | null;
 }
 interface RecentOutboxRow { id: string; createdAt: Date | string; payload: unknown; }
 interface ParsedEvent { sessionId: string; generation: number; message: Record<string, unknown>; createdAt: string; }
@@ -107,6 +134,8 @@ const MAX_RECENT_MESSAGES = 50;
 const MAX_MESSAGE_CHARACTERS = 1_200;
 const MAX_TOTAL_CHAT_CHARACTERS = 12_000;
 const MAX_PERSONA_TEXT = 4_000;
+const DEFAULT_MAX_STREAM_METADATA_AGE_MS = 180_000;
+const MAX_STREAM_TAGS = 20;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -237,12 +266,67 @@ function normalizeChatMessage(
   };
 }
 
+function normalizeStreamMetadata(
+  row: ChannelSettingsRow,
+  maxAgeMs: number,
+): ChannelContext['streamMetadata'] {
+  const observedAt = toIso(row.streamObservedAt);
+  if (!observedAt || (row.streamStatus !== 'live' && row.streamStatus !== 'offline')) {
+    return {
+      availability: 'not_collected', observedAt: null, ageMs: null, streamId: null,
+      title: null, category: null, gameId: null, startedAt: null, viewerCount: null,
+      language: null, tags: [], channelTitle: null, channelCategory: null,
+      channelCategoryId: null, broadcasterLanguage: null, channelTags: [],
+      contentClassificationLabels: [],
+    };
+  }
+  const timestamp = Date.parse(observedAt);
+  const ageMs = Date.now() - timestamp;
+  if (!Number.isFinite(timestamp) || ageMs < -30_000 || ageMs > maxAgeMs) {
+    return {
+      availability: 'unknown', observedAt, ageMs: Number.isFinite(ageMs) ? Math.max(0, ageMs) : null,
+      streamId: null, title: null, category: null, gameId: null, startedAt: null,
+      viewerCount: null, language: null, tags: [], channelTitle: null,
+      channelCategory: null, channelCategoryId: null, broadcasterLanguage: null,
+      channelTags: [], contentClassificationLabels: [],
+    };
+  }
+  const live = row.streamStatus === 'live';
+  const safeList = (value: string[] | null | undefined, maxLength: number) =>
+    Array.isArray(value) ? value.filter(item => typeof item === 'string').slice(0, MAX_STREAM_TAGS)
+      .map(item => item.trim().replace(/\s+/g, ' ').slice(0, maxLength)).filter(Boolean) : [];
+  const viewerCount = row.viewerCount === null || row.viewerCount === undefined
+    ? null : Number(row.viewerCount);
+  return {
+    availability: row.streamStatus,
+    observedAt,
+    ageMs: Math.max(0, ageMs),
+    streamId: live ? boundedText(row.streamId, 100) : null,
+    title: live ? boundedText(row.streamTitle, 500) : null,
+    category: live ? boundedText(row.streamCategoryName, 200) : null,
+    gameId: live ? boundedText(row.streamCategoryId, 100) : null,
+    startedAt: live ? toIso(row.streamStartedAt) : null,
+    viewerCount: live && viewerCount !== null && Number.isSafeInteger(viewerCount) && viewerCount >= 0 ? viewerCount : null,
+    language: live ? boundedText(row.streamLanguage, 20) : null,
+    tags: live ? safeList(row.streamTags, 50) : [],
+    channelTitle: boundedText(row.channelTitle, 500),
+    channelCategory: boundedText(row.channelCategoryName, 200),
+    channelCategoryId: boundedText(row.channelCategoryId, 100),
+    broadcasterLanguage: boundedText(row.broadcasterLanguage, 20),
+    channelTags: safeList(row.channelTags, 50),
+    contentClassificationLabels: safeList(row.contentClassificationLabels, 80),
+  };
+}
+
 export class ChannelContextAssembler {
   private readonly maxRecentMessages: number;
+  private readonly maxStreamMetadataAgeMs: number;
   constructor(private readonly pool: Pool, config: ChannelContextAssemblerConfig = {}) {
     this.maxRecentMessages = config.maxRecentMessages ?? DEFAULT_MAX_RECENT_MESSAGES;
+    this.maxStreamMetadataAgeMs = config.maxStreamMetadataAgeMs ?? DEFAULT_MAX_STREAM_METADATA_AGE_MS;
     if (!Number.isSafeInteger(this.maxRecentMessages) ||
-        this.maxRecentMessages < 1 || this.maxRecentMessages > MAX_RECENT_MESSAGES) {
+        this.maxRecentMessages < 1 || this.maxRecentMessages > MAX_RECENT_MESSAGES ||
+        !Number.isSafeInteger(this.maxStreamMetadataAgeMs) || this.maxStreamMetadataAgeMs < 30_000 || this.maxStreamMetadataAgeMs > 900_000) {
       throw new Error('Invalid channel context assembler configuration');
     }
   }
@@ -273,12 +357,32 @@ export class ChannelContextAssembler {
            account.login AS "botLogin",
            account.display_name AS "botDisplayName",
            account.auth_status AS "botAuthStatus",
-           account.revoked_at AS "botRevokedAt"
+           account.revoked_at AS "botRevokedAt",
+           stream_meta.stream_status AS "streamStatus",
+           stream_meta.observed_at AS "streamObservedAt",
+           stream_meta.stream_id AS "streamId",
+           stream_meta.stream_title AS "streamTitle",
+           stream_meta.stream_category_id AS "streamCategoryId",
+           stream_meta.stream_category_name AS "streamCategoryName",
+           stream_meta.stream_language AS "streamLanguage",
+           stream_meta.stream_started_at AS "streamStartedAt",
+           stream_meta.viewer_count AS "viewerCount",
+           stream_meta.stream_tags AS "streamTags",
+           stream_meta.channel_title AS "channelTitle",
+           stream_meta.channel_category_id AS "channelCategoryId",
+           stream_meta.channel_category_name AS "channelCategoryName",
+           stream_meta.broadcaster_language AS "broadcasterLanguage",
+           stream_meta.channel_tags AS "channelTags",
+           stream_meta.content_classification_labels AS "contentClassificationLabels"
          FROM channel_sessions AS session
          JOIN channels AS channel ON channel.id = session.channel_id
          JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
          JOIN app_users AS owner ON owner.id = account.owner_id
          LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
+         LEFT JOIN channel_stream_snapshots AS stream_meta
+           ON stream_meta.channel_id = channel.id
+          AND stream_meta.session_id = session.id
+          AND stream_meta.session_generation = session.generation
          WHERE session.id = $1 AND session.generation = $2
            AND channel.broadcaster_id = $3 AND owner.status = 'active'
          LIMIT 1`,
@@ -325,7 +429,7 @@ export class ChannelContextAssembler {
       : row.botAuthStatus === 'reauth_required' ? 'reauth_required' : 'active';
 
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       event: { id: event.id, type: CHAT_EVENT_TYPE, createdAt: parsed.createdAt, currentMessage },
       channel: {
         id: row.channelId,
@@ -349,10 +453,7 @@ export class ChannelContextAssembler {
       participation: normalizeParticipation(row.participationConfig),
       ai: { enabled: asRecord(row.aiConfig)?.enabled === true },
       recentChat,
-      streamMetadata: {
-        availability: 'not_collected', title: null, category: null,
-        gameId: null, startedAt: null, viewerCount: null,
-      },
+      streamMetadata: normalizeStreamMetadata(row, this.maxStreamMetadataAgeMs),
       limits: {
         maxRecentMessages: this.maxRecentMessages,
         maxMessageCharacters: MAX_MESSAGE_CHARACTERS,
