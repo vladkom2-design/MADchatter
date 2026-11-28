@@ -10,13 +10,7 @@ import type { OAuthStateRedisClient } from './oauthStateStore.js';
 import { closeDatabase, db } from '../db/client.js';
 import { appUsers, twitchAccounts, webSessions } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
-import {
-  TWITCH_HELIX_USERS_ENDPOINT,
-  TWITCH_TOKEN_ENDPOINT,
-  TWITCH_VALIDATE_ENDPOINT,
-  TwitchOAuthClient,
-  type TwitchFetch,
-} from './twitchOAuthClient.js';
+import { TwitchOAuthClient } from './twitchOAuthClient.js';
 import { OAuthStateStore } from './oauthStateStore.js';
 import { TwitchAccountRepository } from './twitchAccountRepository.js';
 import { BrowserSessionRepository } from './browserSessionRepository.js';
@@ -27,6 +21,9 @@ const twitchLogin = 'madchatter_router_' + randomUUID().replace(/-/g, '').slice(
 const accessToken = 'route-access-secret-' + randomUUID();
 const refreshToken = 'route-refresh-secret-' + randomUUID();
 const dashboardOrigin = 'http://dashboard.local.test';
+const tokenEndpoint = 'https://id.twitch.tv/oauth2/token';
+const validateEndpoint = 'https://id.twitch.tv/oauth2/validate';
+const usersEndpoint = 'https://api.twitch.tv/helix/users';
 const cookieConfig = { name: 'madchatter_session', secure: true, ttlDays: 1 };
 
 function jsonResponse(value: unknown): Response {
@@ -47,9 +44,9 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
   let server: Server | undefined;
 
-  const fakeTwitchFetch: TwitchFetch = async (input, _init) => {
+  const fakeTwitchFetch: typeof fetch = async (input, _init) => {
     const url = String(input);
-    if (url === TWITCH_TOKEN_ENDPOINT) {
+    if (url === tokenEndpoint) {
       return jsonResponse({
         access_token: accessToken,
         refresh_token: refreshToken,
@@ -58,7 +55,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
         token_type: 'bearer',
       });
     }
-    if (url === TWITCH_VALIDATE_ENDPOINT) {
+    if (url === validateEndpoint) {
       return jsonResponse({
         client_id: 'route-test-client-id',
         user_id: twitchUserId,
@@ -67,7 +64,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
         expires_in: 14_000,
       });
     }
-    if (url === TWITCH_HELIX_USERS_ENDPOINT) {
+    if (url === usersEndpoint) {
       return jsonResponse({
         data: [{
           id: twitchUserId,
