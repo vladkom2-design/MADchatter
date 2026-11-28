@@ -68,3 +68,30 @@ Live Twitch traffic не требуется для проверки dispatcher: 
 - Dead-letter rows остаются в БД до отдельной политики retention/replay.
 - Для длительных AI-вызовов lease потребуется продлевать heartbeat-ом в следующем worker runtime slice; нельзя полагаться на фиксированный короткий lease.
 - Stage 6 не меняет текущую модель одной Twitch bot identity и не добавляет multi-replica Runtime scaling.
+
+
+## 7. Статус приёмки Slice 6.1
+
+**Slice 6.1 принят по коду и CI — 2026-11-28.**
+
+Реализованы:
+- \`PostgresOutboxDispatcher\` с consumer-scoped delivery state и транзакционным claim через \`FOR UPDATE SKIP LOCKED\`;
+- lease ownership/fencing и повторный claim просроченной обработки;
+- bounded exponential retry, \`maxAttempts\`, \`dead_letter\` и безопасная запись error code;
+- отмена через \`AbortSignal\` с освобождением захваченной доставки;
+- миграция \`0004_outbox_consumer_deliveries.sql\` и соответствующая Drizzle schema;
+- unit и PostgreSQL integration tests на конкуренцию, независимость consumers, повторную попытку, dead-letter и lease recovery.
+
+**CI:** [GitHub Actions run 46177887855](https://github.com/vladkom2-design/MADchatter/actions/runs/46177887855), commit \`9b4945639ef40b7017dad8a43c4695b9a1b1ff4a\`, завершён с результатом **success**.
+
+Подтверждённые проверки:
+- Dashboard regression suites: **76/76**;
+- Server unit tests: **125 passed, 0 failed**;
+- PostgreSQL/Redis integration batch: **9 passed, 0 failed**, включая новый dispatcher integration test;
+- TypeScript typecheck, Dashboard и Server production builds;
+- Docker image build и Compose validation;
+- PostgreSQL migrations **4/4**, повторный запуск мигратора идемпотентен;
+- в тестовой БД присутствуют **10/10** ожидаемых Foundation/application таблиц;
+- OAuth Redis state/replay test, API и Runtime readiness.
+
+Приёмка 6.1 не означает, что приложение уже обрабатывает сообщения с помощью AI. Application worker и handler намеренно не запущены; production chat outbox не потребляется новым dispatcher. Следующий шаг — Slice 6.2, серверный provider gateway, с сохранением этой границы до готовности полного decision/response flow.
