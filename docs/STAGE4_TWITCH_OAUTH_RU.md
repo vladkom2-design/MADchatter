@@ -197,3 +197,112 @@ GitHub Actions run 46086329668 завершился success на HEAD af1e3e8128
 
 Эти функции пока являются независимым криптографическим слоем; они ещё не подключены к OAuth routes или Twitch account repository. TOKEN_ENCRYPTION_KEY не читается автоматически этим helper — сервисный слой должен вызвать decodeTokenEncryptionKey(config.TOKEN_ENCRYPTION_KEY) и передавать context с правильным user id, purpose и key version.
 
+
+
+## 10. Реализация 4.2 — Twitch OAuth HTTP Client
+
+**Статус: реализовано; полный CI run 46087202354 — success.**
+
+Добавлены:
+
+- server/src/auth/twitchOAuthClient.ts
+- server/src/auth/twitchOAuthClient.test.ts
+
+Реализован server-only TwitchOAuthClient:
+
+- buildAuthorizationUrl(state) — Authorization Code URL с фиксированными client_id, redirect_uri, response_type=code, scopes chat:read/chat:edit, state и force_verify=true. Client Secret никогда не помещается в URL.
+- exchangeAuthorizationCode(code) — POST /oauth2/token с x-www-form-urlencoded client_id, client_secret, code, grant_type и фиксированным redirect_uri.
+- refreshAccessToken(refreshToken) — серверный refresh grant; возвращает новую пару токенов, включая полученный refresh_token, для последующего атомарного сохранения.
+- validateAccessToken(accessToken) — GET /oauth2/validate с Authorization: OAuth; сверяет Client ID, требует user_id/login и проверяет обязательные scopes.
+- getCurrentUser(accessToken) — Helix GET /users, передаёт Bearer token и Client-Id, возвращает только публичные metadata профиля.
+- revokeAccessToken(accessToken) — POST /oauth2/revoke с client_id и access token; Twitch revoke endpoint не принимает refresh token.
+
+Security/robustness:
+
+- fetch transport инъецируется для детерминированных unit tests.
+- Все внешние запросы имеют timeout.
+- HTTP/network/provider ошибки преобразуются в безопасный TwitchOAuthError; raw body и exception не включаются в message/cause.
+- Не логируются authorization code, client secret, access token, refresh token или тело ответа Twitch.
+- redirect URI валидируется на constructor, допускается HTTPS или HTTP только для loopback.
+- app token отклоняется в user-token validation path.
+- API client не имеет browser exports и не импортируется frontend.
+
+Test coverage: 14 новых тестов на Authorization URL, URL-encoded exchange, refresh с новой refresh token, Client ID validation, user identity, required scopes, Helix profile, revoke, malformed provider payloads и sanitizer ошибок.
+
+GitHub Actions run 46087202354:
+- 28 tests, 28 passed, 0 failed.
+- typecheck, production build, Docker build — PASS.
+- PostgreSQL/Redis/API/Runtime integration — PASS.
+
+## 11. Реализация 4.3 — Redis OAuth State Store
+
+**Статус: реализовано; unit/integration Foundation pipeline run 46087366503 — success.**
+
+Добавлены:
+
+- server/src/auth/oauthStateStore.ts
+- server/src/auth/oauthStateStore.test.ts
+
+Механика:
+
+1. Создаёт 32 random bytes для OAuth state и ещё 32 random bytes для browser binding; обе величины кодируются base64url.
+2. Redis key содержит только SHA-256 hash state (madchatter:oauth:state:<hash>).
+3. Redis value хранит version и SHA-256 hash browser binding; ни исходный state, ни cookie secret не хранятся.
+4. SET EX 600 NX обеспечивает TTL и не перезаписывает существующий state.
+5. consume сначала валидирует формат, извлекает Redis record и сравнивает browser-binding hash через timingSafeEqual.
+6. State удаляется только после совпадения binding; Lua compare-and-delete атомарно проверяет неизменность record и удаляет его. Это даёт только одного победителя при конкурентных callback.
+7. Неверный binding не удаляет state; после правильного consume replay отклоняется.
+
+10 новых тестов проверяют random values, отсутствие plaintext state/cookie в Redis, TTL, matching/mismatching cookie, expiry/missing state, replay, параллельный consume, NX collision/retry и sanitized Redis errors.
+
+Run 46087366503:
+- 38 tests, 38 passed, 0 failed.
+- typecheck, production build, Docker build — PASS.
+- Foundation PostgreSQL/Redis/API/Runtime integration — PASS.
+
+После unit-тестов workflow дополнительно расширен отдельным smoke test, который запускает скомпилированный OAuthStateStore с настоящим Redis/ioredis 6 и проверяет create → reject wrong binding → consume → reject replay. Commit workflow: f371056ce63c921d2a7fb06ae6535abf37597e63. На момент этой записи отдельный CI run для нового smoke step ещё не подтверждён; не считать реальный Redis Lua smoke test завершённым до результата этого run.
+
+## 12. Архитектурная граница — Thin Frontend / Server-First
+
+Подтверждённое владельцем проекта ограничение:
+
+**Frontend не должен быть вычислительным или runtime-компонентом.** Он работает как лёгкая панель управления.
+
+Разрешённая ответственность браузера:
+- OAuth redirect/popup start и получение HttpOnly cookie через серверный callback;
+- отображение user/account/channel metadata;
+- формы, ссылки, параметры и сохранение пользовательских настроек через backend API;
+- команды управления (start/stop/restart), запрос статусов и отображение событий/сообщений;
+- минимальный UI cache/state, не являющийся источником истины.
+
+Запрещённые/переносимые на сервер обязанности:
+- Twitch IRC/tmi.js connections, читатель и sender;
+- access/refresh tokens и token refresh/validate/revoke;
+- Streamlink, FFmpeg, audio/video capture, frame extraction;
+- STT/whisper, VAD, audio queues и media buffers;
+- Decision AI, Response AI provider calls, prompt assembly, moderation/guarded sender;
+- AutoForge timers/scheduler, chat event queues, session lifecycle;
+- durable memory, conversation context и channel state;
+- тяжёлые парсеры, модели, polling и retry loops.
+
+Не использовать браузерные Web Workers или локальное companion как способ перенести тяжёлую нагрузку на ПК пользователя. Доставка статусов/событий может использовать SSE/WebSocket, но выполнение workloads остаётся в Runtime Worker.
+
+Эта граница не меняет порядок миграции: Stage 4 завершает OAuth/security layer; Stage 5 переносит Twitch Chat read/send на Runtime; только после этого UI cutover удаляет browser token consumers и Implicit Grant. Никакой токен не возвращается в React.
+
+## 13. Следующие задачи Stage 4
+
+1. 4.4 Twitch account repository: owner/account mapping, AES-GCM encrypt/decrypt перед SQL, transaction/upsert, encrypted access+refresh pair, safe metadata.
+2. 4.5 Browser session repository: opaque secret generation, hash-only web_sessions, HttpOnly cookie policy, expiry/revocation, /api/me metadata.
+3. 4.6 OAuth routes/callback: state cookie, Redis consume, server code exchange, validation/profile, DB persist, browser session, safe popup result to exact origin.
+4. 4.7 Token lifecycle: Runtime startup/hourly validate, reactive refresh on 401, distributed single-flight/lock, atomic persistence of rotated refresh token, reauth-required state.
+5. 4.8 End-to-end security tests: cookies, CSRF/Origin, state replay/mismatch/expiry, OAuth provider failures, no token in responses/logs/storage.
+6. 4.9 Frontend cutover only after Stage 5 server-side Twitch Chat read/send is production-ready.
+
+No legacy frontend OAuth route, localStorage token or dev token path has been removed yet. No Stage 4 route has been enabled in production API. Existing UI and Twitch Chat continue to work unchanged until coordinated cutover.
+
+Official Twitch documentation checked for this implementation:
+- https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/
+- https://dev.twitch.tv/docs/authentication/validate-tokens/
+- https://dev.twitch.tv/docs/authentication/refresh-tokens/
+- https://dev.twitch.tv/docs/authentication/revoke-tokens/
+
