@@ -17,6 +17,9 @@ const envSchema = z.object({
   TWITCH_CLIENT_ID: z.string().trim().optional().default(''),
   TWITCH_CLIENT_SECRET: z.string().optional().default(''),
   TWITCH_REDIRECT_URI: z.string().url().default('http://localhost:8080/auth/twitch/callback'),
+  TWITCH_EVENTSUB_ENABLED: booleanFromEnv,
+  TWITCH_BOT_USER_ID: z.string().trim().default(''),
+  TWITCH_BROADCASTER_USER_ID: z.string().trim().default(''),
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
   TOKEN_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).default('v1'),
   SESSION_COOKIE_NAME: z.string().trim().min(1).default('madchatter_session'),
@@ -48,6 +51,13 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (parsed.NODE_ENV === 'production' && !parsed.SESSION_COOKIE_SECURE) {
     throw new Error('В production SESSION_COOKIE_SECURE должен быть true.');
+  }
+  if (parsed.TWITCH_EVENTSUB_ENABLED && (
+    !parsed.TWITCH_CLIENT_ID || !parsed.TWITCH_CLIENT_SECRET ||
+    !parsed.TOKEN_ENCRYPTION_KEY || !parsed.TWITCH_BOT_USER_ID ||
+    !parsed.TWITCH_BROADCASTER_USER_ID
+  )) {
+    throw new Error('Для Twitch EventSub нужны Twitch OAuth credentials, TOKEN_ENCRYPTION_KEY, TWITCH_BOT_USER_ID и TWITCH_BROADCASTER_USER_ID.');
   }
   if (parsed.NODE_ENV === 'production' && !parsed.TOKEN_ENCRYPTION_KEY) {
     throw new Error('В production TOKEN_ENCRYPTION_KEY обязателен.');

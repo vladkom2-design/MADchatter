@@ -103,3 +103,15 @@ Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including re
 ## Next stage
 
 Stage 5 design is documented in [docs/STAGE5_TWITCH_CHAT_RU.md](../docs/STAGE5_TWITCH_CHAT_RU.md). The planned path is EventSub WebSocket for reading and Helix Send Chat Message for sending. It requires the user:read:chat and user:write:chat scopes; existing browser chat remains active until the complete server-side cutover is accepted.
+
+## EventSub receiver — Stage 5.1
+
+The Runtime can be configured to receive chat using Twitch EventSub WebSocket and enqueue normalized events into Redis Stream. Set the following variables only after the authorized bot account has reauthorized for the new chat scopes:
+
+- `TWITCH_EVENTSUB_ENABLED=true`
+- `TWITCH_BOT_USER_ID` — exact Twitch user ID represented by the server-side user access token
+- `TWITCH_BROADCASTER_USER_ID` — Twitch user ID of the channel whose chat is read
+
+These values are Runtime-only. The bot account must be able to join the target channel. EventSub uses a user access token with `user:read:chat`; the same OAuth grant also requests `user:write:chat` for the upcoming Helix sender. Old `chat:read` / `chat:edit` tokens must be reauthorized before enabling EventSub.
+
+The WebSocket connection and subscription are created by Runtime. Events are normalized and atomically appended with message-ID dedupe to Redis Stream `madchatter:twitch:chat:events`. The stream is bounded to approximately 10,000 entries and EventSub dedupe markers expire after 24 hours. Stage 5.3 will add the Runtime consumer group and application pipeline. The frontend remains disconnected from Twitch transport.

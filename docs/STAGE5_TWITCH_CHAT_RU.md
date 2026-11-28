@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: design accepted for implementation; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: 5.1 implementation in progress; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -19,13 +19,13 @@ Official documentation:
 
 ## OAuth scope impact
 
-Current OAuth scopes are chat:read + chat:edit; those are IRC scopes and do not authorize the preferred EventSub/Helix chat flow.
+Before Stage 5.1, the OAuth client requested chat:read + chat:edit for IRC; Stage 5.1 replaces them with user:read:chat + user:write:chat for the current EventSub/Helix user-token flow.
 
 The EventSub user-token path requires:
 - user:read:chat for receiving channel chat messages as the bot user.
 - user:write:chat for sending chat messages as that bot user.
 
-The Helix user-token path does not require channel:bot when the sender account is already a moderator in the target channel. The bot's current moderator status therefore satisfies the existing MVP arrangement; do not request unnecessary broadcaster scopes.
+The user-token EventSub/Helix path does not require the Cloud Chatbot app-token scopes user:bot or channel:bot. The EventSub condition's user_id must match the user access token. The bot account must be able to join the target chat; for sending, Twitch must permit the sender to chat in that channel. The current bot account is already a moderator there.
 
 The OAuth authorization scope list and validation requirements must be changed together. Existing linked bot accounts will need to reauthorize to grant the new scopes. Use the existing auth_status=reauth_required flow and Dashboard prompt; do not silently keep retrying with insufficient scopes. Do not remove the legacy browser chat connection until the server-side replacement is fully verified.
 
@@ -101,3 +101,27 @@ Only after 5.1–5.4 pass integration:
 - Runtime shutdown closes EventSub and queue workers cleanly.
 - CI tests cover WebSocket lifecycle, parsing, duplicate delivery, retry/cancellation, real Redis locks, PostgreSQL state and API event delivery.
 - The old browser path remains available until the full server path is accepted; no intermediate broken UI cutover.
+
+ 
+## Stage 5.1 — EventSub WebSocket transport
+
+Runtime supports one configured bot identity and one broadcaster channel. Enable it only after OAuth reauthorization:
+
+```dotenv
+TWITCH_EVENTSUB_ENABLED=true
+TWITCH_BOT_USER_ID=<authorized bot Twitch user ID>
+TWITCH_BROADCASTER_USER_ID=<target broadcaster Twitch user ID>
+```
+
+The implementation consists of:
+- `server/src/chat/eventsub/eventSubClient.ts` — WebSocket lifecycle, 10-second welcome/subscription budget, keepalive watchdog, Twitch graceful handoff, fresh-session reconnect after unexpected close, and subscription revocation handling.
+- `server/src/chat/eventsub/eventSubApiClient.ts` — creates the `channel.chat.message` WebSocket subscription through Helix with the session ID returned by `session_welcome`; handles a single reactive 401 token refresh.
+- `server/src/chat/eventsub/chatMessage.ts` — validates and normalizes message identity, fragments/emotes/mentions, badges, reply metadata, timestamps and bot-self identity.
+- `server/src/chat/eventsub/redisChatEventPublisher.ts` — atomically writes normalized events to a bounded Redis Stream and records a 24-hour EventSub message-ID dedupe key in the same Lua script.
+- Fake WebSocket and HTTP tests cover welcome/subscription, notification normalization, duplicate delivery, graceful reconnect without resubscribe, unexpected-close fresh session and resubscription, revocation, API 401 refresh and safe provider errors.
+
+Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged, subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
+
+Current stage deliberately stops at the Redis Stream boundary. It does not yet run the existing app chat/AI pipeline or expose chat to the Dashboard. Stage 5.3 will attach a consumer group and dispatch; 5.4 will stream sanitized events to the Dashboard. Redis stream is capped near 10,000 entries, with EventSub dedupe markers expiring after 24 hours.
+
+**Stage 5.1 is not accepted until the workflow run for its commit passes TypeScript, unit tests, production build, Docker build, migrations and API/Runtime health checks.**

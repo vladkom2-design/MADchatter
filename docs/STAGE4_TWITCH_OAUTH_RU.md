@@ -514,3 +514,10 @@ Stage 4.7 is accepted. Next: Stage 5 — server-side Twitch Chat read/send, usin
 ## Next stage
 
 Stage 5 Twitch Chat architecture and migration slices: [STAGE5_TWITCH_CHAT_RU.md](STAGE5_TWITCH_CHAT_RU.md).
+
+
+## OAuth scope update for Stage 5.1
+
+The previous IRC scopes `chat:read` and `chat:edit` have been replaced by the current chat scopes `user:read:chat` and `user:write:chat`. The latter prepares the same server-side user-token grant for the Helix sender in Stage 5.2. Existing accounts with only the old IRC scopes will be marked `reauth_required` by Runtime validation and must reconnect through the Authorization Code flow before EventSub can be enabled.
+
+The EventSub WebSocket flow uses a User Access Token belonging to the configured bot account. The condition's `user_id` must match that token identity. The separate Cloud Chatbot App Access Token flow (which uses `user:bot` and broadcaster `channel:bot` authorization) is not part of this single-channel MVP.

@@ -37,14 +37,14 @@ const firstTokens = {
   accessToken: `integration-access-${randomUUID()}`,
   refreshToken: `integration-refresh-${randomUUID()}`,
   expiresIn: 3_600,
-  scopes: ['chat:read', 'chat:edit'],
+  scopes: ['user:read:chat', 'user:write:chat'],
   tokenType: 'bearer' as const,
 };
 const refreshedTokens = {
   accessToken: `integration-access-refreshed-${randomUUID()}`,
   refreshToken: `integration-refresh-refreshed-${randomUUID()}`,
   expiresIn: 7_200,
-  scopes: ['chat:read', 'chat:edit'],
+  scopes: ['user:read:chat', 'user:write:chat'],
   tokenType: 'bearer' as const,
 };
 
@@ -66,7 +66,7 @@ test('Twitch account repository stores encrypted pairs, preserves ownership and 
   });
   assert.equal(bot.twitchUserId, botProfile.id);
   assert.equal(bot.ownerId, owner.ownerId);
-  assert.deepEqual(bot.scopes, ['chat:read', 'chat:edit']);
+  assert.deepEqual(bot.scopes, ['user:read:chat', 'user:write:chat']);
 
   const [stored] = await db
     .select({

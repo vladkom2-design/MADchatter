@@ -50,7 +50,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
         access_token: accessToken,
         refresh_token: refreshToken,
         expires_in: 14_400,
-        scope: ['chat:read', 'chat:edit'],
+        scope: ['user:read:chat', 'user:write:chat'],
         token_type: 'bearer',
       });
     }
@@ -59,7 +59,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
         client_id: 'route-test-client-id',
         user_id: twitchUserId,
         login: twitchLogin,
-        scopes: ['chat:read', 'chat:edit'],
+        scopes: ['user:read:chat', 'user:write:chat'],
         expires_in: 14_000,
       });
     }
@@ -184,7 +184,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.equal(me.user.login, twitchLogin);
     assert.equal(me.botAccount.twitchUserId, twitchUserId);
     assert.equal(me.botAccount.login, twitchLogin);
-    assert.deepEqual(me.botAccount.scopes, ['chat:read', 'chat:edit']);
+    assert.deepEqual(me.botAccount.scopes, ['user:read:chat', 'user:write:chat']);
     assert.ok(me.session.expiresAt);
     assert.equal(meBody.includes(accessToken), false);
     assert.equal(meBody.includes(refreshToken), false);

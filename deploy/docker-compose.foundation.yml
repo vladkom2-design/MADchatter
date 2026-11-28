@@ -90,6 +90,9 @@ services:
     environment:
       <<: *base_environment
       SERVICE_NAME: madchatter-runtime
+      TWITCH_EVENTSUB_ENABLED: ${TWITCH_EVENTSUB_ENABLED:-false}
+      TWITCH_BOT_USER_ID: ${TWITCH_BOT_USER_ID:-}
+      TWITCH_BROADCASTER_USER_ID: ${TWITCH_BROADCASTER_USER_ID:-}
     depends_on:
       postgres:
         condition: service_healthy

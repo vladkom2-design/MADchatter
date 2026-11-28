@@ -65,7 +65,7 @@ test('Runtime token lifecycle uses real Redis single-flight and persists rotated
     accessToken: 'expired-access-to-rotate',
     refreshToken: 'refresh-token-to-rotate',
     expiresIn: 3_600,
-    scopes: ['chat:read', 'chat:edit'],
+    scopes: ['user:read:chat', 'user:write:chat'],
     tokenType: 'bearer',
   });
 
@@ -78,7 +78,7 @@ test('Runtime token lifecycle uses real Redis single-flight and persists rotated
     accessToken: 'expired-access-requires-reauth',
     refreshToken: 'invalid-refresh-token',
     expiresIn: 3_600,
-    scopes: ['chat:read', 'chat:edit'],
+    scopes: ['user:read:chat', 'user:write:chat'],
     tokenType: 'bearer',
   }, { ownerId: owner.ownerId });
 
@@ -103,7 +103,7 @@ test('Runtime token lifecycle uses real Redis single-flight and persists rotated
           client_id: 'lifecycle-test-client',
           user_id: twitchUserId,
           login: 'madchatter_lifecycle_owner',
-          scopes: ['chat:read', 'chat:edit'],
+          scopes: ['user:read:chat', 'user:write:chat'],
           expires_in: 14_000,
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -124,7 +124,7 @@ test('Runtime token lifecycle uses real Redis single-flight and persists rotated
           access_token: rotatedAccessToken,
           refresh_token: rotatedRefreshToken,
           expires_in: 7_200,
-          scope: ['chat:read', 'chat:edit'],
+          scope: ['user:read:chat', 'user:write:chat'],
           token_type: 'bearer',
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }

@@ -22,7 +22,7 @@ const initialTokens: TwitchTokenSet = {
   accessToken: 'access-old',
   refreshToken: 'refresh-old',
   expiresIn: 3_600,
-  scopes: ['chat:read', 'chat:edit'],
+  scopes: ['user:read:chat', 'user:write:chat'],
   tokenType: 'bearer',
 };
 
@@ -90,7 +90,7 @@ function validatedToken(): ValidatedTwitchToken {
     clientId: 'test-client',
     userId: twitchUserId,
     login: 'madchatter_bot',
-    scopes: ['chat:read', 'chat:edit'],
+    scopes: ['user:read:chat', 'user:write:chat'],
     expiresIn: 3_600,
   };
 }
@@ -112,7 +112,7 @@ function createOAuth(overrides: {
         accessToken: 'access-new',
         refreshToken: 'refresh-new',
         expiresIn: 7_200,
-        scopes: ['chat:read', 'chat:edit'],
+        scopes: ['user:read:chat', 'user:write:chat'],
         tokenType: 'bearer' as const,
       };
     },
@@ -156,7 +156,7 @@ test('concurrent 401 handlers share one refresh and receive the same rotated tok
         accessToken: 'access-concurrent',
         refreshToken: 'refresh-concurrent',
         expiresIn: 7_200,
-        scopes: ['chat:read', 'chat:edit'],
+        scopes: ['user:read:chat', 'user:write:chat'],
         tokenType: 'bearer',
       };
     },

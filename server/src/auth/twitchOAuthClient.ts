@@ -4,7 +4,7 @@ export const TWITCH_VALIDATE_ENDPOINT = 'https://id.twitch.tv/oauth2/validate';
 export const TWITCH_REVOKE_ENDPOINT = 'https://id.twitch.tv/oauth2/revoke';
 export const TWITCH_HELIX_USERS_ENDPOINT = 'https://api.twitch.tv/helix/users';
 
-export const DEFAULT_TWITCH_SCOPES = ['chat:read', 'chat:edit'] as const;
+export const DEFAULT_TWITCH_SCOPES = ['user:read:chat', 'user:write:chat'] as const;
 
 export type TwitchFetch = (
   input: string | URL | Request,

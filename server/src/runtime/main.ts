@@ -11,11 +11,23 @@ import {
   TwitchTokenLifecycleService,
   type TwitchTokenLockRedisClient,
 } from '../auth/tokenLifecycleService.js';
+import {
+  TwitchEventSubApiClient,
+  TwitchEventSubClient,
+  TwitchChatEventStreamPublisher,
+  type TwitchChatEventStreamRedisClient,
+} from '../chat/eventsub/index.js';
+
+interface RuntimeTokenServices {
+  lifecycle: TwitchTokenLifecycleService;
+  accountRepository: TwitchAccountRepository;
+}
 
 let shuttingDown = false;
-let tokenLifecycle: TwitchTokenLifecycleService | null = null;
+let tokenServices: RuntimeTokenServices | null = null;
+let eventSubClient: TwitchEventSubClient | null = null;
 
-function createTokenLifecycle(): TwitchTokenLifecycleService | null {
+function createTokenServices(): RuntimeTokenServices | null {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET || !env.TOKEN_ENCRYPTION_KEY) {
     logger.warn(
       {},
@@ -29,7 +41,7 @@ function createTokenLifecycle(): TwitchTokenLifecycleService | null {
     clientSecret: env.TWITCH_CLIENT_SECRET,
     redirectUri: env.TWITCH_REDIRECT_URI,
   });
-  const repository = new TwitchAccountRepository(db, {
+  const accountRepository = new TwitchAccountRepository(db, {
     encryptionKey: decodeTokenEncryptionKey(env.TOKEN_ENCRYPTION_KEY),
     keyVersion: env.TOKEN_ENCRYPTION_KEY_VERSION,
   });
@@ -44,7 +56,79 @@ function createTokenLifecycle(): TwitchTokenLifecycleService | null {
     },
   };
 
-  return new TwitchTokenLifecycleService(repository, oauth, lockRedis, {}, {
+  const lifecycle = new TwitchTokenLifecycleService(accountRepository, oauth, lockRedis, {}, {
+    info: (fields, message) => logger.info({ ...fields }, message),
+    warn: (fields, message) => logger.warn({ ...fields }, message),
+    error: (fields, message) => logger.error({ ...fields }, message),
+  });
+
+  return { lifecycle, accountRepository };
+}
+
+function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubClient | null {
+  if (!env.TWITCH_EVENTSUB_ENABLED) return null;
+
+  const api = new TwitchEventSubApiClient({
+    clientId: env.TWITCH_CLIENT_ID,
+  }, services.lifecycle);
+
+  const streamRedis: TwitchChatEventStreamRedisClient = {
+    eval: async (
+      script,
+      numberOfKeys,
+      streamKey,
+      dedupeKey,
+      payloadJson,
+      maxLength,
+      eventSubMessageId,
+      chatMessageId,
+      dedupeTtlSeconds,
+    ) => {
+      const result = await redis.eval(
+        script,
+        numberOfKeys,
+        streamKey,
+        dedupeKey,
+        payloadJson,
+        maxLength,
+        eventSubMessageId,
+        chatMessageId,
+        dedupeTtlSeconds,
+      );
+      return typeof result === 'number' || typeof result === 'string' ? result : 0;
+    },
+  };
+  const publisher = new TwitchChatEventStreamPublisher(streamRedis);
+
+  return new TwitchEventSubClient({
+    botUserId: env.TWITCH_BOT_USER_ID,
+    broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+  }, {
+    createChatMessageSubscription: async (sessionId) => {
+      await api.createChatMessageSubscription({
+        sessionId,
+        broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+        botUserId: env.TWITCH_BOT_USER_ID,
+      });
+    },
+    onChatMessage: async (message) => {
+      const result = await publisher.publish(message);
+      if (!result.published) {
+        logger.warn(
+          { messageId: message.messageId },
+          'Повторное Twitch EventSub сообщение отброшено по Redis dedupe',
+        );
+      }
+    },
+    onRevocation: async (revocation) => {
+      if (revocation.status === 'authorization_revoked') {
+        await services.accountRepository.markReauthRequired(env.TWITCH_BOT_USER_ID);
+      }
+    },
+    onStateChange: (state) => {
+      logger.info({ state }, 'Изменилось состояние Twitch EventSub');
+    },
+  }, undefined, {
     info: (fields, message) => logger.info({ ...fields }, message),
     warn: (fields, message) => logger.warn({ ...fields }, message),
     error: (fields, message) => logger.error({ ...fields }, message),
@@ -64,7 +148,10 @@ const healthServer = createServer(async (req, res) => {
       status: health.ready ? 'ready' : 'not_ready',
       service: 'runtime',
       phase: 'foundation',
-      workloads: [],
+      workloads: [{
+        name: 'twitchEventSub',
+        status: eventSubClient?.getState() ?? 'disabled',
+      }],
       checks: health.checks,
     }));
     return;
@@ -77,7 +164,8 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'Остановка Runtime Worker');
-  await tokenLifecycle?.stop();
+  await eventSubClient?.stop();
+  await tokenServices?.lifecycle.stop();
   const closeHttp = new Promise<void>((resolve) => healthServer.close(() => resolve()));
   await closeHttp;
   await Promise.allSettled([closeRedis(), closeDatabase()]);
@@ -88,8 +176,21 @@ async function main(): Promise<void> {
   await checkDatabase();
   await connectRedis();
 
-  tokenLifecycle = createTokenLifecycle();
-  if (tokenLifecycle) await tokenLifecycle.start();
+  tokenServices = createTokenServices();
+  if (tokenServices) {
+    await tokenServices.lifecycle.start();
+    eventSubClient = createEventSubClient(tokenServices);
+    if (eventSubClient) {
+      try {
+        await eventSubClient.start();
+      } catch {
+        logger.error(
+          {},
+          'Не удалось запустить Twitch EventSub; Runtime остаётся доступен, повторите запуск после устранения причины',
+        );
+      }
+    }
+  }
 
   await new Promise<void>((resolve, reject) => {
     healthServer.once('error', reject);
@@ -97,7 +198,7 @@ async function main(): Promise<void> {
       healthServer.off('error', reject);
       logger.info(
         { host: env.HOST, port: env.RUNTIME_HEALTH_PORT },
-        'Runtime Worker Foundation запущен; Twitch OAuth lifecycle выполняется на сервере',
+        'Runtime Worker Foundation запущен; Twitch OAuth и EventSub выполняются на сервере',
       );
       resolve();
     });
@@ -108,7 +209,8 @@ process.once('SIGINT', () => void shutdown('SIGINT'));
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
 main().catch(async (error: unknown) => {
   logger.fatal({ err: error }, 'Не удалось запустить Runtime Worker');
-  await tokenLifecycle?.stop();
+  await eventSubClient?.stop();
+  await tokenServices?.lifecycle.stop();
   await Promise.allSettled([closeRedis(), closeDatabase()]);
   process.exit(1);
 });

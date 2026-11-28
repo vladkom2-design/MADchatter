@@ -54,3 +54,24 @@ test('parseEnv requires a token encryption key in production', () => {
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
   }));
 });
+
+
+test('parseEnv keeps EventSub disabled by default and requires its server-side channel identities when enabled', () => {
+  const disabled = parseEnv(base);
+  assert.equal(disabled.TWITCH_EVENTSUB_ENABLED, false);
+
+  assert.throws(() => parseEnv({
+    ...base,
+    TWITCH_EVENTSUB_ENABLED: 'true',
+  }), /TWITCH_BOT_USER_ID и TWITCH_BROADCASTER_USER_ID/);
+
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    TWITCH_EVENTSUB_ENABLED: 'true',
+    TWITCH_CLIENT_ID: 'client-id',
+    TWITCH_CLIENT_SECRET: 'server-client-secret',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
+    TWITCH_BOT_USER_ID: 'bot-123',
+    TWITCH_BROADCASTER_USER_ID: 'broadcaster-456',
+  }));
+});

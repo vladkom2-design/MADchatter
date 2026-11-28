@@ -127,7 +127,7 @@ jobs:
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
 
       - name: Verify server OAuth routes, repositories and token lifecycle against PostgreSQL/Redis
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js dist/chat/eventsub/redisChatEventPublisher.integration.test.js
 
       - name: Start API and Runtime containers
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime

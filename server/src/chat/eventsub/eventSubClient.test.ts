@@ -1,0 +1,252 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  TwitchEventSubClient,
+  TWITCH_EVENTSUB_WEBSOCKET_URL,
+  type TwitchEventSubSocket,
+  type TwitchEventSubSocketClose,
+  type TwitchEventSubSocketMessage,
+} from './eventSubClient.js';
+import type { NormalizedTwitchChatMessage } from './chatMessage.js';
+
+class FakeSocket implements TwitchEventSubSocket {
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: TwitchEventSubSocketMessage) => void) | null = null;
+  onclose: ((event: TwitchEventSubSocketClose) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  readonly sentClose: Array<{ code?: number; reason?: string }> = [];
+
+  constructor(readonly url: string) {}
+
+  message(value: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(value) });
+  }
+
+  malformed(text: string): void {
+    this.onmessage?.({ data: text });
+  }
+
+  serverClose(code = 1006, reason = 'network lost'): void {
+    this.onclose?.({ code, reason });
+  }
+
+  close(code?: number, reason?: string): void {
+    this.sentClose.push({ code, reason });
+  }
+}
+
+function welcome(sessionId: string, keepaliveSeconds = 10) {
+  return {
+    metadata: { message_id: 'welcome-' + sessionId, message_type: 'session_welcome' },
+    payload: {
+      session: {
+        id: sessionId,
+        status: 'connected',
+        keepalive_timeout_seconds: keepaliveSeconds,
+        reconnect_url: null,
+        connected_at: new Date().toISOString(),
+      },
+    },
+  };
+}
+
+function chatNotification(eventSubId: string, messageId = 'chat-message-1') {
+  return {
+    metadata: {
+      message_id: eventSubId,
+      message_type: 'notification',
+      subscription_type: 'channel.chat.message',
+      subscription_version: '1',
+    },
+    payload: {
+      subscription: {
+        id: 'subscription-1',
+        type: 'channel.chat.message',
+        version: '1',
+        status: 'enabled',
+      },
+      event: {
+        broadcaster_user_id: 'broadcaster-1',
+        broadcaster_user_login: 'streamer',
+        broadcaster_user_name: 'Streamer',
+        chatter_user_id: 'viewer-1',
+        chatter_user_login: 'viewer',
+        chatter_user_name: 'Viewer',
+        message_id: messageId,
+        message: { text: 'Hello from EventSub', fragments: [{ type: 'text', text: 'Hello from EventSub' }] },
+        color: '#9147FF',
+        badges: [],
+        message_type: 'text',
+        timestamp: '2026-11-28T01:00:00.000Z',
+      },
+    },
+  };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('Timed out waiting for EventSub state');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function createHarness(overrides: {
+  subscribe?: (sessionId: string) => Promise<void>;
+  onChatMessage?: (message: NormalizedTwitchChatMessage) => Promise<void> | void;
+  onRevocation?: (value: { subscriptionId: string; subscriptionType: string; status: string }) => void;
+  reconnectBaseDelayMs?: number;
+} = {}) {
+  const sockets: FakeSocket[] = [];
+  const subscriptions: string[] = [];
+  const messages: NormalizedTwitchChatMessage[] = [];
+  const revocations: Array<{ subscriptionId: string; subscriptionType: string; status: string }> = [];
+  const states: string[] = [];
+
+  const client = new TwitchEventSubClient({
+    botUserId: 'bot-1',
+    broadcasterUserId: 'broadcaster-1',
+    reconnectBaseDelayMs: overrides.reconnectBaseDelayMs ?? 5,
+    reconnectMaxDelayMs: 20,
+    welcomeTimeoutMs: 500,
+    subscriptionTimeoutMs: 500,
+  }, {
+    createChatMessageSubscription: async (sessionId) => {
+      subscriptions.push(sessionId);
+      await overrides.subscribe?.(sessionId);
+    },
+    onChatMessage: async (message) => {
+      messages.push(message);
+      await overrides.onChatMessage?.(message);
+    },
+    onRevocation: (value) => {
+      revocations.push(value);
+      overrides.onRevocation?.(value);
+    },
+    onStateChange: (state) => states.push(state),
+  }, (url) => {
+    const socket = new FakeSocket(url);
+    sockets.push(socket);
+    return socket;
+  });
+
+  return { client, sockets, subscriptions, messages, revocations, states };
+}
+
+test('connects, waits for welcome and subscribes using the returned session id', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  assert.equal(h.sockets[0]?.url, TWITCH_EVENTSUB_WEBSOCKET_URL);
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  assert.deepEqual(h.subscriptions, ['session-1']);
+  assert.equal(h.client.getState(), 'connected');
+  await h.client.stop();
+  assert.equal(h.client.getState(), 'stopped');
+});
+
+test('normalizes incoming chat and deduplicates replayed EventSub message ids', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.message(chatNotification('eventsub-notification-1'));
+  await waitFor(() => h.messages.length === 1);
+  h.sockets[0]!.message(chatNotification('eventsub-notification-1'));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(h.messages.length, 1);
+  assert.equal(h.messages[0]?.messageId, 'chat-message-1');
+  assert.equal(h.messages[0]?.text, 'Hello from EventSub');
+  assert.equal(h.messages[0]?.broadcasterUserId, 'broadcaster-1');
+  await h.client.stop();
+});
+
+test('handles Twitch graceful reconnect without recreating subscriptions', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  const oldSocket = h.sockets[0]!;
+  oldSocket.message(welcome('session-1'));
+  await started;
+
+  oldSocket.message({
+    metadata: { message_id: 'reconnect-1', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=10' } },
+  });
+  await waitFor(() => h.sockets.length === 2);
+  const replacement = h.sockets[1]!;
+  assert.match(replacement.url, /wss:\/\/eventsub\.wss\.twitch\.tv\/ws\?/);
+
+  replacement.message(welcome('session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && oldSocket.sentClose.length === 1);
+
+  assert.deepEqual(h.subscriptions, ['session-1']);
+  replacement.message(chatNotification('eventsub-notification-after-handoff', 'chat-after-handoff'));
+  await waitFor(() => h.messages.length === 1);
+  assert.equal(h.messages[0]?.messageId, 'chat-after-handoff');
+  await h.client.stop();
+});
+
+test('unexpected connection loss creates a fresh session and subscribes again', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.serverClose(1006);
+  await waitFor(() => h.sockets.length === 2);
+  h.sockets[1]!.message(welcome('session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && h.subscriptions.length === 2);
+
+  assert.deepEqual(h.subscriptions, ['session-1', 'session-2']);
+  await h.client.stop();
+});
+
+test('subscription revocation is surfaced and stops automatic reconnect', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.message({
+    metadata: {
+      message_id: 'revocation-1',
+      message_type: 'revocation',
+      subscription_type: 'channel.chat.message',
+      subscription_version: '1',
+    },
+    payload: {
+      subscription: {
+        id: 'subscription-1',
+        type: 'channel.chat.message',
+        status: 'authorization_revoked',
+      },
+    },
+  });
+  await waitFor(() => h.client.getState() === 'revoked');
+
+  assert.deepEqual(h.revocations, [{
+    subscriptionId: 'subscription-1',
+    subscriptionType: 'channel.chat.message',
+    status: 'authorization_revoked',
+  }]);
+  assert.equal(h.sockets.length, 1);
+});
+
+test('malformed frames and messages for another subscription are ignored', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.malformed('{not-json');
+  h.sockets[0]!.message({
+    metadata: { message_id: 'other-event', message_type: 'notification', subscription_type: 'channel.follow' },
+    payload: { event: {} },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(h.messages.length, 0);
+  await h.client.stop();
+});

@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.12.0" },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev:api": "tsx watch src/api/main.ts",
     "dev:runtime": "tsx watch src/runtime/main.ts",
@@ -13,7 +15,7 @@
     "start:runtime": "node dist/runtime/main.js",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:migrate:prod": "node dist/db/migrate.js",
-    "test": "tsx --test src/auth/tokenCrypto.test.ts src/auth/twitchOAuthClient.test.ts src/auth/tokenLifecycleService.test.ts src/auth/oauthStateStore.test.ts src/auth/sessionCookie.test.ts src/auth/oauthStateCookie.test.ts src/config/env.test.ts src/db/schema.test.ts"
+    "test": "tsx --test src/auth/tokenCrypto.test.ts src/auth/twitchOAuthClient.test.ts src/auth/tokenLifecycleService.test.ts src/chat/eventsub/chatMessage.test.ts src/chat/eventsub/eventSubApiClient.test.ts src/chat/eventsub/eventSubClient.test.ts src/chat/eventsub/redisChatEventPublisher.test.ts src/auth/oauthStateStore.test.ts src/auth/sessionCookie.test.ts src/auth/oauthStateCookie.test.ts src/config/env.test.ts src/db/schema.test.ts"
   },
   "dependencies": {
     "bullmq": "6.7.10",

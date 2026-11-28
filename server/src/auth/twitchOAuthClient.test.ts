@@ -52,7 +52,7 @@ test('buildAuthorizationUrl uses confidential Authorization Code Grant and confi
   assert.equal(url.searchParams.get('client_id'), config.clientId);
   assert.equal(url.searchParams.get('redirect_uri'), config.redirectUri);
   assert.equal(url.searchParams.get('response_type'), 'code');
-  assert.equal(url.searchParams.get('scope'), 'chat:read chat:edit');
+  assert.equal(url.searchParams.get('scope'), 'user:read:chat user:write:chat');
   assert.equal(url.searchParams.get('state'), 'random-one-time-state');
   assert.equal(url.searchParams.get('force_verify'), 'true');
   assert.equal(url.searchParams.has('client_secret'), false);
@@ -179,7 +179,7 @@ test('validate rejects tokens that lack required chat scopes', async () => {
     client_id: config.clientId,
     user_id: '123456789',
     login: 'madchatter_bot',
-    scopes: ['chat:read'],
+    scopes: ['user:read:chat'],
     expires_in: 14_000,
   })));
 
