@@ -70,7 +70,7 @@ jobs:
             | jq -e '
                 (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
                 (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
-                (.services.migrate.environment | has("CORS_ORIGINS"))
+                (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
               '
 
       - name: Build server image
