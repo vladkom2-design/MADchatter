@@ -14,7 +14,7 @@ import {
 
 interface DashboardSessionRow {
   id: string;
-  generation: number;
+  generation: number | string;
   runtime_status: string;
   chat_status: string;
   media_status: string;
@@ -111,7 +111,7 @@ function statusPayload(session: DashboardSessionRow | null): Record<string, unkn
   return {
     available: true,
     sessionId: session.id,
-    generation: session.generation,
+    generation: Number(session.generation),
     runtimeStatus: session.runtime_status,
     chatStatus: session.chat_status,
     mediaStatus: session.media_status,
@@ -184,62 +184,6 @@ function writeEvent(
 
 function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-function statusPayload(session: DashboardSessionRow | null): Record<string, unknown> {
-  if (!session) return { available: false, runtimeStatus: 'stopped', chatStatus: 'disconnected' };
-  return {
-    available: true,
-    sessionId: session.id,
-    generation: session.generation,
-    runtimeStatus: session.runtime_status,
-    chatStatus: session.chat_status,
-    mediaStatus: session.media_status,
-    decisionStatus: session.decision_status,
-    responseStatus: session.response_status,
-    lastErrorCode: safeCode(session.last_error_code),
-    authStatus: session.auth_status,
-    leaseUntil: session.lease_until.toISOString(),
-  };
-}
-
-async function loadOutboxRows(
-  pool: Pool,
-  ownerId: string,
-  cursor: DashboardSseCursor | null,
-): Promise<OutboxRow[]> {
-  if (cursor) {
-    const result = await pool.query<OutboxRow>(
-      `SELECT o.id, o.aggregate_id, cs.generation, o.event_type, o.payload,
-              to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-         FROM outbox_events AS o
-         JOIN channel_sessions AS cs ON cs.id = o.aggregate_id
-         JOIN twitch_accounts AS ta ON ta.id = cs.twitch_account_id
-        WHERE ta.owner_id = $1
-          AND o.aggregate_type = 'channel_session'
-          AND o.event_type = 'twitch.chat.message.received'
-          AND (o.created_at > $2::timestamptz OR (o.created_at = $2::timestamptz AND o.id > $3::uuid))
-        ORDER BY o.created_at ASC, o.id ASC
-        LIMIT $4`,
-      [ownerId, cursor.createdAt, cursor.eventId, MAX_REPLAY_EVENTS],
-    );
-    return result.rows;
-  }
-
-  const result = await pool.query<OutboxRow>(
-    `SELECT o.id, o.aggregate_id, cs.generation, o.event_type, o.payload,
-            to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-       FROM outbox_events AS o
-       JOIN channel_sessions AS cs ON cs.id = o.aggregate_id
-       JOIN twitch_accounts AS ta ON ta.id = cs.twitch_account_id
-      WHERE ta.owner_id = $1
-        AND o.aggregate_type = 'channel_session'
-        AND o.event_type = 'twitch.chat.message.received'
-      ORDER BY o.created_at DESC, o.id DESC
-      LIMIT $2`,
-    [ownerId, MAX_REPLAY_EVENTS],
-  );
-  return result.rows.reverse();
 }
 
 async function streamChatEvents(
