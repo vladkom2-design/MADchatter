@@ -135,3 +135,90 @@ test('production API and Runtime require a dedicated internal control token', ()
     RUNTIME_CONTROL_TOKEN: 'test-runtime-control-token-'.padEnd(40, 'x'),
   }));
 });
+
+
+test('AI provider defaults to disabled and does not require credentials', () => {
+  const config = parseEnv(base);
+  assert.equal(config.AI_PROVIDER, 'disabled');
+  assert.equal(config.AI_MODEL, '');
+  assert.equal(config.AI_API_KEY, '');
+  assert.equal(config.AI_TIMEOUT_MS, 45_000);
+});
+
+test('cloud AI providers require a model and a server-side API key', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai',
+    AI_MODEL: 'gpt-test',
+  }), /AI_API_KEY/);
+
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'gemini',
+    AI_API_KEY: 'test-secret',
+  }), /AI_MODEL/);
+
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'anthropic',
+    AI_MODEL: 'claude-test',
+    AI_API_KEY: 'test-secret',
+  }));
+});
+
+test('OpenAI-compatible endpoints require a safe base URL but can use local no-auth gateways', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai-compatible',
+    AI_MODEL: 'local-model',
+  }), /AI_BASE_URL/);
+
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai-compatible',
+    AI_MODEL: 'local-model',
+    AI_BASE_URL: 'http://127.0.0.1:1234/v1',
+  }));
+
+  for (const AI_BASE_URL of [
+    'file:///etc/passwd',
+    'https://user:password@example.test/v1',
+    'https://example.test/v1?token=secret',
+    'https://example.test/v1#fragment',
+  ]) {
+    assert.throws(() => parseEnv({
+      ...base,
+      AI_PROVIDER: 'openai-compatible',
+      AI_MODEL: 'model',
+      AI_BASE_URL,
+    }), /AI_BASE_URL/);
+  }
+});
+
+test('Ollama gateway does not require an API key', () => {
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'ollama',
+    AI_MODEL: 'llama3.2',
+    OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
+  }));
+});
+
+test('AI provider timeout is bounded and provider secrets never appear in validation errors', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_TIMEOUT_MS: '500',
+  }), /AI_TIMEOUT_MS/);
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_TIMEOUT_MS: '180001',
+  }), /AI_TIMEOUT_MS/);
+
+  const secret = 'never-print-this-ai-key';
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai',
+    AI_MODEL: 'gpt-test',
+    AI_API_KEY: secret,
+  }), (error: unknown) => error instanceof Error && !error.message.includes(secret));
+});

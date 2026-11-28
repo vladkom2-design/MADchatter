@@ -95,3 +95,59 @@ Live Twitch traffic не требуется для проверки dispatcher: 
 - OAuth Redis state/replay test, API и Runtime readiness.
 
 Приёмка 6.1 не означает, что приложение уже обрабатывает сообщения с помощью AI. Application worker и handler намеренно не запущены; production chat outbox не потребляется новым dispatcher. Следующий шаг — Slice 6.2, серверный provider gateway, с сохранением этой границы до готовности полного decision/response flow.
+
+
+## 8. Slice 6.2 — Server Provider Gateway
+
+### Назначение и текущая граница
+
+\`server/src/application/providerGateway.ts\` задаёт единый контракт для серверного text-generation запроса. Gateway принимает системную инструкцию, список user/assistant сообщений, generation limits и режим text/JSON. Он возвращает унифицированные \`text\`, optional parsed \`json\`, usage и finish reason.
+
+Поддержанные адаптеры:
+- **OpenAI** — Chat Completions API;
+- **OpenAI-compatible** — произвольный доверенный HTTP(S) endpoint, например OpenRouter, Groq, Cerebras, LM Studio или vLLM;
+- **Gemini** — generateContent;
+- **Anthropic** — Messages API;
+- **Ollama** — native \`/api/chat\`.
+
+В каждый экземпляр gateway передаётся один явно выбранный provider config. Provider fallback/health scoring, per-channel selection, image input, tool calls и streaming в 6.2 не входят.
+
+### Server-only configuration
+
+Переменные в \`deploy/.env\`:
+- \`AI_PROVIDER\` — \`disabled\` по умолчанию; иначе \`openai\`, \`openai-compatible\`, \`gemini\`, \`anthropic\` или \`ollama\`;
+- \`AI_MODEL\` — обязательна при включённом provider;
+- \`AI_API_KEY\` — обязательна для OpenAI/Gemini/Anthropic; для OpenAI-compatible может быть пустой (например, локальный LM Studio);
+- \`AI_BASE_URL\` — обязательна для OpenAI-compatible, optional override для остальных;
+- \`AI_TIMEOUT_MS\` — 1,000–180,000 ms, default 45,000 ms.
+- Ollama использует существующую \`OLLAMA_BASE_URL\`, если \`AI_BASE_URL\` не задан.
+
+Cloud API keys остаются в environment только server-side. Не создавайте \`VITE_AI_API_KEY\`, не включайте эти значения в client config/API response и не храните их в localStorage/Zustand. Pino redaction включает \`AI_API_KEY\` и \`apiKey\`. Gateway не логирует prompt, completion, provider response body, URL query или credentials.
+
+**Deployment boundary:** текущий Compose намеренно не передаёт \`AI_API_KEY\` в API, Runtime или migration container. Переменные зарезервированы в env example, но application worker пока не развёрнут. Когда worker будет добавлен, grant credentials только ему и отдельно проверяйте конфигурацию Compose; не расширяйте общий base environment для всех контейнеров.
+
+### Common request/response
+
+\`AIProviderGateway.generate(request, signal?)\` принимает 1–64 non-empty user/assistant messages, optional system prompt, temperature 0–2, output token limit 1–32,768 и \`responseFormat: text | json\`. Общий текстовый budget запроса ограничен 256,000 characters, provider response — 2,000,000 characters.
+
+JSON режим включает native JSON mode там, где он поддерживается API: OpenAI-compatible \`response_format\`, Gemini \`responseMimeType\` и Ollama \`format: json\`. Для Anthropic gateway добавляет строгую system-инструкцию и всё равно валидирует результат через \`JSON.parse\`. JSON schema/Zod validation остаётся обязанностью следующего application/context слоя; синтаксически некорректный JSON возвращает \`invalid_json\`.
+
+Usage приводится к \`inputTokens\`, \`outputTokens\`, \`totalTokens\`; если provider не прислал usage, поле будет \`null\`. Native provider finish reason приводится к nullable string.
+
+### Errors, timeout and cancellation
+
+\`AIProviderGatewayError\` exposes только safe \`code\`, \`retryable\` и optional HTTP status. Response body и original provider error не сохраняются в ошибке. 401/403/429/5xx, network failure, timeout, cancellation, invalid envelope и invalid JSON получают отдельные безопасные codes. Caller \`AbortSignal\` объединён с собственным timeout AbortController; отмена не классифицируется как provider failure.
+
+Ошибки не делают автоматический retry. Политика повторов/fallback должна учитывать operation cost, pacing, idempotency и circuit breaker в следующих слоях; один provider call не должен повторяться неявно.
+
+### Slice 6.2 acceptance checklist
+
+- Unit tests всех пяти provider adapters и нормализации usage/finish reason;
+- native/fallback JSON handling и reject malformed JSON;
+- HTTP/network error sanitization и отсутствие API key в тексте ошибок;
+- external cancellation и timeout действительно abort transport;
+- env validation, defaults и безопасная конфигурация local OpenAI-compatible/Ollama endpoints;
+- typecheck, unit suites, production build, Docker/Compose and CI;
+- CI assertion, что \`AI_API_KEY\` не инжектируется в текущие API/Runtime/migration containers.
+
+Gateway пока является инфраструктурой, а не активным consumer. Он не подключён к production outbox и не инициирует AI-generation на живых сообщениях.

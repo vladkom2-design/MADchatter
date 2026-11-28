@@ -226,3 +226,25 @@ const result = await dispatcher.dispatchBatch(async (event, context) => {
 \`\`\`
 
 Delivery is intentionally at-least-once. If a worker crashes after a durable side effect but before acknowledgement, the handler can run again; the handler must deduplicate by \`event.id\`. A separate application worker and provider/AI handler are not started by this slice. Apply migration 0004 with the standard migration runner before using the dispatcher. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the stage plan and deployment boundary.
+
+
+## Server-side AI provider gateway — Stage 6.2
+
+The server-only gateway lives in \`src/application/providerGateway.ts\`. It supports OpenAI Chat Completions, OpenAI-compatible endpoints, Gemini generateContent, Anthropic Messages and native Ollama chat. It normalizes text, JSON-mode output, usage and finish reason. Calls accept an optional AbortSignal and have a bounded timeout. Provider errors contain safe codes/status only; provider response bodies, prompts and credentials are not logged or attached to exceptions.
+
+Example:
+
+\`\`\`ts
+import { env } from '../config/env.js';
+import { createAIProviderGatewayFromEnvironment } from './providerGateway.js';
+
+const gateway = createAIProviderGatewayFromEnvironment(env);
+const result = await gateway.generate({
+  system: 'Return a concise decision.',
+  messages: [{ role: 'user', content: 'Should the bot reply?' }],
+  responseFormat: 'json',
+  maxOutputTokens: 512,
+}, abortSignal);
+\`\`\`
+
+Set \`AI_PROVIDER=disabled\` unless an application worker is deployed and explicitly configured. Cloud providers require \`AI_MODEL\` and \`AI_API_KEY\`; OpenAI-compatible endpoints require \`AI_BASE_URL\` and may omit a key for trusted local services; Ollama uses \`OLLAMA_BASE_URL\` by default. AI credentials are intentionally not passed to the current API, Runtime or migration containers. Grant them only to the future application worker. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the provider and deployment boundary.

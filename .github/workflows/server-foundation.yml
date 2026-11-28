@@ -102,6 +102,15 @@ jobs:
                 (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
               '
 
+      - name: Verify AI credentials are not injected into current service containers
+        run: |
+          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
+            | jq -e '
+                (.services.api.environment | has("AI_API_KEY") | not) and
+                (.services.runtime.environment | has("AI_API_KEY") | not) and
+                (.services.migrate.environment | has("AI_API_KEY") | not)
+              '
+
       - name: Build server image
         run: docker build --file server/Dockerfile --tag madchatter-server:ci .
 
