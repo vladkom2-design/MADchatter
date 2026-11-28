@@ -105,7 +105,7 @@ Live Twitch traffic не требуется для проверки dispatcher: 
 
 Поддержанные адаптеры:
 - **OpenAI** — Chat Completions API;
-- **OpenAI-compatible** — произвольный доверенный HTTP(S) endpoint, например OpenRouter, Groq, Cerebras, LM Studio или vLLM;
+- **OpenAI-compatible** — произвольный доверенный HTTPS endpoint, например OpenRouter, Groq или Cerebras; loopback HTTP endpoint подходит для локального LM Studio/vLLM;
 - **Gemini** — generateContent;
 - **Anthropic** — Messages API;
 - **Ollama** — native \`/api/chat\`.

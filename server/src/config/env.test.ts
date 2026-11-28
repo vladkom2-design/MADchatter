@@ -222,3 +222,19 @@ test('AI provider timeout is bounded and provider secrets never appear in valida
     AI_API_KEY: secret,
   }), (error: unknown) => error instanceof Error && !error.message.includes(secret));
 });
+
+
+test('AI_BASE_URL allows plain HTTP only for loopback hosts', () => {
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai-compatible',
+    AI_MODEL: 'local-model',
+    AI_BASE_URL: 'http://localhost:1234/v1',
+  }));
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER: 'openai-compatible',
+    AI_MODEL: 'remote-model',
+    AI_BASE_URL: 'http://provider.example.test/v1',
+  }), /AI_BASE_URL/);
+});

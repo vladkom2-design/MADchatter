@@ -373,3 +373,20 @@ test('environment factory applies explicit base URL override and timeout configu
   await gateway.generate({ messages: [{ role: 'user', content: 'Ping.' }] });
   assert.equal(capture.url, 'https://compat.example.test/v1/chat/completions');
 });
+
+
+test('gateway rejects unencrypted remote provider endpoints but permits loopback endpoints', () => {
+  assert.throws(() => new AIProviderGateway({
+    provider: 'openai-compatible',
+    model: 'remote-model',
+    baseUrl: 'http://provider.example.test/v1',
+  }), (error: unknown) => error instanceof AIProviderGatewayError && error.code === 'invalid_configuration');
+
+  assert.doesNotThrow(() => new AIProviderGateway({
+    provider: 'openai-compatible',
+    model: 'local-model',
+    baseUrl: 'http://localhost:1234/v1',
+  }, {
+    fetchImpl: createCaptureFetch({ choices: [{ message: { content: 'unused' } }] }, {}),
+  }));
+});

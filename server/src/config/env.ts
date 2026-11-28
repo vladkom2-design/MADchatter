@@ -87,7 +87,8 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
     let aiBaseUrl: URL;
     try { aiBaseUrl = new URL(parsed.AI_BASE_URL); }
     catch { throw new Error('AI_BASE_URL должен быть корректным абсолютным URL.'); }
-    if (!['http:', 'https:'].includes(aiBaseUrl.protocol) || aiBaseUrl.username || aiBaseUrl.password || aiBaseUrl.search || aiBaseUrl.hash) {
+    if (!['http:', 'https:'].includes(aiBaseUrl.protocol) || aiBaseUrl.username || aiBaseUrl.password || aiBaseUrl.search || aiBaseUrl.hash ||
+        (aiBaseUrl.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(aiBaseUrl.hostname.toLowerCase()))) {
       throw new Error('AI_BASE_URL должен быть HTTP(S) URL без credentials, query и fragment.');
     }
   }

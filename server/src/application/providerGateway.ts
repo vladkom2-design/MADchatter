@@ -60,7 +60,7 @@ export type AIProviderErrorCode =
   | 'invalid_json';
 
 export class AIProviderGatewayError extends Error {
-  readonly name = 'AIProviderGatewayError';
+  override readonly name = 'AIProviderGatewayError';
 
   constructor(
     readonly code: AIProviderErrorCode,
@@ -139,6 +139,14 @@ function normalizeBaseUrl(value: string, label: string): string {
     throw new AIProviderGatewayError(
       'invalid_configuration',
       label + ' must be an HTTP(S) URL without credentials, query or fragment.',
+      false,
+    );
+  }
+  const localHttpHosts = ['localhost', '127.0.0.1', '[::1]'];
+  if (parsed.protocol === 'http:' && !localHttpHosts.includes(parsed.hostname.toLowerCase())) {
+    throw new AIProviderGatewayError(
+      'invalid_configuration',
+      label + ' must use HTTPS unless it targets a loopback host.',
       false,
     );
   }
@@ -385,6 +393,10 @@ export class AIProviderGateway {
     request: AIProviderRequest,
     options: { responseFormat: AIResponseFormat; temperature: number; maxOutputTokens: number },
   ): ProviderTransportRequest {
+    const baseUrl = this.baseUrl;
+    if (!baseUrl) {
+      throw new AIProviderGatewayError('not_configured', 'No server-side AI provider is configured.', false);
+    }
     const provider = this.config.provider;
     const model = this.config.model;
     const apiKey = this.config.apiKey?.trim() ?? '';
@@ -410,7 +422,7 @@ export class AIProviderGateway {
       };
       if (system) body.systemInstruction = { parts: [{ text: system }] };
       return {
-        url: this.baseUrl + '/models/' + encodeURIComponent(model) + ':generateContent',
+        url: baseUrl + '/models/' + encodeURIComponent(model) + ':generateContent',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body,
       };
@@ -425,7 +437,7 @@ export class AIProviderGateway {
       };
       if (system) body.system = system;
       return {
-        url: this.baseUrl + '/messages',
+        url: baseUrl + '/messages',
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': apiKey,
@@ -450,7 +462,7 @@ export class AIProviderGateway {
         ...(options.responseFormat === 'json' ? { format: 'json' } : {}),
       };
       return {
-        url: this.baseUrl + '/api/chat',
+        url: baseUrl + '/api/chat',
         headers: { 'Content-Type': 'application/json' },
         body,
       };
@@ -466,9 +478,9 @@ export class AIProviderGateway {
       max_tokens: options.maxOutputTokens,
       ...(options.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
     };
-    const chatCompletionsUrl = this.baseUrl.endsWith('/chat/completions')
-      ? this.baseUrl
-      : this.baseUrl + '/chat/completions';
+    const chatCompletionsUrl = baseUrl.endsWith('/chat/completions')
+      ? baseUrl
+      : baseUrl + '/chat/completions';
     return {
       url: chatCompletionsUrl,
       headers: {
