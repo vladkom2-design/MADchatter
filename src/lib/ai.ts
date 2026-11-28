@@ -3,7 +3,6 @@ import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 import { getApiKey, getKeys, openAiCompatEndpoint, isOpenAICompatibleProvider, TRIAL_PROVIDER } from "./keys";
 import { createTrialFetch, isTrialDailyLimitError, trialSupportsVision } from "./trial";
-import { getTwitchSession } from "./twitch";
 import {
   resolveVisionConfig,
   isIndependentVisionActive,
@@ -379,11 +378,6 @@ export async function generateChat(params: GenerateChatParams): Promise<any> {
   if (!apiKey) throw new Error(`No API key configured for ${rawProvider}. Add it in Settings.`);
 
   const keys = getKeys();
-  // Identity context: prefer the explicitly passed botUsername (multi-bot mode
-  // passes the per-bot identity). Only fall back to the global session when no
-  // botUsername was provided (legacy single-bot callers).
-  const session = params.botUsername ? null : getTwitchSession();
-
   let currentVisualContext = params.visualContext;
   let usage: any = undefined;
   // When independent Ollama vision is active, the screenshot must NOT be sent

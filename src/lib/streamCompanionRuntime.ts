@@ -8,7 +8,7 @@ export function getCompanionControls(now = Date.now(), force = false): Companion
   const state = useAppStore.getState();
   const names = new Set(state.bots.map(b => b.session?.username.toLowerCase()).filter(Boolean));
   if (typeof window !== "undefined") {
-    for (const session of [window.__twitchSession, window.__kickSession, window.__joystickSession]) {
+    for (const session of [window.__serverTwitchIdentity, window.__kickSession, window.__joystickSession]) {
       if (session?.username) names.add(session.username.toLowerCase());
     }
   }
@@ -41,7 +41,7 @@ export function isCompanionHumanMessage(message: { user: string; timestamp: numb
   if (message.marker || now - message.timestamp > 60_000) return false;
   const names = state.bots.map(b => b.session?.username.toLowerCase()).filter(Boolean);
   if (typeof window !== "undefined") {
-    for (const session of [window.__twitchSession, window.__kickSession, window.__joystickSession]) {
+    for (const session of [window.__serverTwitchIdentity, window.__kickSession, window.__joystickSession]) {
       if (session?.username) names.push(session.username.toLowerCase());
     }
   }

@@ -481,7 +481,7 @@ export function MultiBotPanel({ onClose }: { onClose?: () => void }) {
               className="flex items-center justify-center gap-1.5 h-8 rounded-md bg-[#9146FF]/20 hover:bg-[#9146FF]/30 border border-[#9146FF]/40 text-[#c79bff] text-[11px] font-bold uppercase tracking-wider transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add {platform === "kick" ? "Kick" : "Twitch"} Bot
+              Add Kick Bot
             </button>
           )}
           {platform === "joystick" && (

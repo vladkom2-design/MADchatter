@@ -10,7 +10,6 @@ import {
 } from "./directMention";
 import { generateSmartReplies } from "./smartReplies";
 import { notifyMention } from "./notifications";
-import { getTwitchSession } from "./twitch";
 import { getKickSession } from "./kick";
 import { getJoystickBotUsername } from "./joystick";
 import { normalizeSessionChannel } from "./sessionScope";
@@ -26,7 +25,7 @@ function threadKey(event: Pick<MentionEvent, "botId" | "botUsername" | "messageI
 function currentSessionUsername(platform: string): string | undefined {
   if (platform === "kick") return getKickSession()?.username;
   if (platform === "joystick") return getJoystickBotUsername() || undefined;
-  return getTwitchSession()?.username;
+  return typeof window === "undefined" ? undefined : window.__serverTwitchIdentity?.username;
 }
 
 export function resolveDirectMentionTargets(platform: string): MentionTarget[] {

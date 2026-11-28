@@ -84,7 +84,7 @@ export function useRoomModel() {
         const participants: string[] = [];
         const legacy = typeof window === "undefined" ? null : store.platform === "kick"
           ? window.__kickSession?.username : store.platform === "joystick"
-            ? window.__joystickSession?.username : window.__twitchSession?.username;
+            ? window.__joystickSession?.username : window.__serverTwitchIdentity?.username;
         const botNames = new Set(collectBotUsernames(store.bots, legacy));
         let directMention = false;
         for (const m of store.chatLog.slice(-12)) {

@@ -54,7 +54,7 @@ export async function generateSmartReplies(mentionedLines: string[], options?: {
     }
     if (platform === 'kick') return window.__kickSession?.username;
     if (platform === 'joystick') return window.__joystickSession?.username;
-    return window.__twitchSession?.username;
+    return window.__serverTwitchIdentity?.username;
   };
   const botUsername = options?.botUsername || resolveBotUsername();
 

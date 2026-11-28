@@ -91,7 +91,7 @@ scenario("spoken obligations are scoped, consumed once, and reject negative inst
 scenario("legacy voice routing dispatches once and negative speech reaches restraint", () => {
   store.getState().updateStreamMetadata({ channelName: "alpha" });
   store.setState({ multiBotEnabled: false, autoForgeEnabled: true, botsGlobalStop: false });
-  window.__twitchSession = { username: "gremlin" } as typeof window.__twitchSession;
+  window.__serverTwitchIdentity = { username: "gremlin", userId: "12345" };
   let dispatched = 0;
   const listener = () => { dispatched++; };
   window.addEventListener("autoforge-force-check", listener);

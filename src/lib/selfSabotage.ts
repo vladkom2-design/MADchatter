@@ -7,7 +7,6 @@ import { episodicMemory } from "./episodicMemory";
 import { formatChatLog } from "./chatUtils";
 import { getActiveProvider, getApiKey } from "./keys";
 import { getPlatformSendFn } from "./platformSend";
-import { getTwitchSession } from "./twitch";
 import { getKickSession } from "./kick";
 import { getJoystickSession } from "./joystick";
 import { captureSessionScope, isSessionScopeCurrent } from "./sessionScope";
@@ -38,7 +37,7 @@ function singletonSession(platform: ReturnType<typeof useAppStore.getState>["pla
     const session = getJoystickSession();
     return session ? { username: session.username, userId: session.channelId } : null;
   }
-  return getTwitchSession();
+  return typeof window === "undefined" ? null : window.__serverTwitchIdentity ?? null;
 }
 
 function candidateFromBot(bot: Bot): SelfSabotageParticipant {
