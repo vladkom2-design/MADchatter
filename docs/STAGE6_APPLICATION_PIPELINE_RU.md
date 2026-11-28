@@ -526,3 +526,28 @@ Integration coverage проверяет:
 - миграции, typecheck/build, Compose credential boundary и API/Runtime readiness.
 
 Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment example и CI. AI key передаётся только Runtime. CI использует mocked provider и локальные PostgreSQL/Redis; реальные AI API и Twitch chat не вызываются. Production rollout требует отдельного осознанного изменения Runtime env и явного channel opt-in после проверки расходов и наблюдаемости.
+
+### Приёмка Slice 6.7
+
+**Slice 6.7 принят по коду и CI — 2026-11-29.**
+
+Реализация принята со следующими гарантиями:
+- Runtime запускает и останавливает consumer вместе с конкретной активной Twitch session; shutdown сначала прекращает и дожидается application consumer, затем закрывает response delivery и transport;
+- provider execution защищён двумя независимыми default-off gates: Runtime-wide `AI_APPLICATION_ENABLED` и channel-level `channel_settings.ai_config.enabled`; выключенный pipeline сохраняет durable suppression и подтверждает source event;
+- одна запись decision/evaluation claim на `outbox_event_id` исключает повторный provider call при redelivery; неопределённый результат после истечения evaluation lease не переисполняется автоматически;
+- AI evaluation budget ограничен 20 вызовами на канал за 10 минут и 60 за час, общий для разных Runtime generations; проверка сериализуется блокировкой строки канала;
+- policy, authorization, generation/session, STOP, self-message и manual-mode проверки выполняются до provider call, а response policy и Runtime dispatcher повторно проверяют актуальные ограничения перед отправкой.
+
+**Кодовый commit:** `0326a389d952bda30c444ec4539c3d583bafbcd6`.
+**GitHub Actions:** [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630), завершён с результатом **success** на кодовом commit.
+
+Подтверждённые результаты CI:
+- Dashboard regression suites: **77/77**;
+- Server unit tests: **181/181**;
+- PostgreSQL/Redis integration tests: **13/13**, включая outbox consumer и response policy;
+- Dashboard и server TypeScript checks, оба production builds, Docker image build и Compose validation;
+- PostgreSQL migrations **5/5**; повторный запуск migration runner сохранил все пять применённых миграций;
+- OAuth state/token lifecycle проверены с реальным Redis и PostgreSQL; API и Runtime containers прошли readiness; в БД обнаружены ожидаемые 12 Foundation/application tables;
+- CI проверил OAuth environment boundary и то, что AI credentials не передаются в API/migration containers, а глобальная AI activation остаётся выключенной.
+
+В CI использовался mocked AI provider и временные PostgreSQL/Redis. Реальные AI API requests и Twitch chat messages не отправлялись. **Приёмка Slice 6.7 не означает production rollout:** `AI_APPLICATION_ENABLED=false` остаётся безопасным default; запуск автоматизации требует отдельной конфигурации Runtime provider и явного channel opt-in.
