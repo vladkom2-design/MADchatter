@@ -155,3 +155,43 @@ Multi-bot UI и multi-platform (Kick/Joystick) не удаляются из ис
 - [Validating tokens](https://dev.twitch.tv/docs/authentication/validate-tokens/)
 - [Refreshing access tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/)
 
+
+
+## 9. Реализация 4.1 — Token Crypto (2026-11-28)
+
+**Статус: реализовано и проверено.**
+
+Добавлены файлы:
+
+- server/src/auth/tokenCrypto.ts
+- server/src/auth/tokenCrypto.test.ts
+
+API модуля:
+
+- decodeTokenEncryptionKey(encodedKey): проверяет canonical base64 и декодирует ровно 32 bytes.
+- encryptTwitchToken(plaintext, key, context): AES-256-GCM encryption.
+- decryptTwitchToken(payload, key, context): authenticated decryption.
+
+Формат binary payload: 12-byte random IV || 16-byte GCM authentication tag || ciphertext.
+
+AAD формируется из Twitch user id, purpose (access/refresh) и key version. Это связывает ciphertext с конкретным account и конкретным видом токена. Key version хранится в поле twitch_accounts.encryption_key_version; само значение токена не включается в AAD или логи.
+
+Проверки в tokenCrypto.test.ts:
+
+1. Только canonical base64 key, decoded length ровно 32 bytes.
+2. Encrypt/decrypt round-trip; plaintext не встречается в ciphertext.
+3. Каждый encrypt использует новый random IV.
+4. Decryption другого Twitch user id или token purpose отвергается.
+5. Tampering и другой encryption key отвергаются GCM authentication.
+
+GitHub Actions run 46086329668 завершился success на HEAD af1e3e8128e2260435c938163769308d912732c2:
+
+- npm ci — PASS.
+- TypeScript typecheck — PASS.
+- Unit tests — PASS.
+- Production build — PASS.
+- Docker image build — PASS.
+- Foundation PostgreSQL/Redis/API/Runtime integration — PASS.
+
+Эти функции пока являются независимым криптографическим слоем; они ещё не подключены к OAuth routes или Twitch account repository. TOKEN_ENCRYPTION_KEY не читается автоматически этим helper — сервисный слой должен вызвать decodeTokenEncryptionKey(config.TOKEN_ENCRYPTION_KEY) и передавать context с правильным user id, purpose и key version.
+
