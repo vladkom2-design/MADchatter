@@ -305,7 +305,7 @@ The PostgreSQL outbox is the durable handoff to the future application/AI pipeli
 
 ## Stage 5.4 implementation — API event delivery and thin Dashboard adapter
 
-The Stage 5.4 server slice adds two Dashboard-facing endpoints and one private Runtime endpoint. The old browser Twitch/TMI path remains untouched until Stage 5.5.
+The Stage 5.4 server slice adds two Dashboard-facing endpoints and one private Runtime endpoint. At the Stage 5.4 acceptance point the old browser Twitch/TMI path was still active; Stage 5.5 below records its subsequent replacement.
 
 ### Authenticated event stream
 
@@ -329,7 +329,7 @@ The Stage 5.4 server slice adds two Dashboard-facing endpoints and one private R
 - Migration `0003_outbox_dashboard_chat_cursor.sql` adds a partial cursor index for session chat events; existing outbox/inbox semantics are unchanged.
 - Outbox rows are not marked globally published because multiple Dashboard sessions may independently reconnect and replay. Each browser owns its opaque cursor.
 - The send queue and rate limiter remain single-Runtime/process-local as documented in Stage 5.2. Do not scale multiple Runtime replicas for the same bot identity yet.
-- Keep `TWITCH_EVENTSUB_ENABLED=false` in the live deployment until Stage 5.4 CI acceptance and the Stage 5.5 coordinated frontend cutover/live one-channel smoke test are complete. No live Twitch messages are sent by the automated tests.
+- Stage 5.4 CI acceptance and the Stage 5.5 Dashboard cutover are complete in code. Keep `TWITCH_EVENTSUB_ENABLED=false` in the live deployment until the manual one-channel smoke test below passes and deployment is explicitly approved. No live Twitch messages are sent by automated tests.
 
 ### Routes
 
@@ -371,4 +371,21 @@ The Dashboard's Twitch chat path now uses the server-owned browser session and R
 - The MVP exposes one server-managed Twitch bot identity per owner. Twitch multi-bot slots are disabled; Kick multi-bot, Kick Pusher and Joystick browser transport are unchanged.
 - Local Vite development proxies `/api/chat`, `/api/auth`, `/api/me` and `/auth/twitch` to the new API on port 8080. Production reverse proxies must route those same paths to the API service; remaining legacy `/api` paths may continue to target the legacy backend.
 
-The automated workflow must continue to mock provider HTTP/WebSocket interactions and must not send live Twitch messages. A real one-channel deployment smoke test is still required to verify login popup/cookie flow, replay and message delivery. **Do not set `TWITCH_EVENTSUB_ENABLED=true` before that smoke test and explicit deployment approval.** Stage 5.5 is code-complete only after Dashboard and server CI pass; operational/live acceptance remains pending that manual smoke test.
+The automated workflow must continue to mock provider HTTP/WebSocket interactions and must not send live Twitch messages. The Stage 5.5 code cutover is accepted by CI; operational/live acceptance remains pending a manual one-channel smoke test to verify login popup/cookie flow, chat event replay, incoming message rendering and outgoing Helix delivery.
+
+**Stage 5.5 code acceptance:** GitHub Actions run [46152594397](https://github.com/vladkom2-design/MADchatter/actions/runs/46152594397), commit `8cfa9319cc815ae1c0289f26338d1a218f390e1f`, completed with **success**.
+
+Verified by CI:
+- Dashboard TypeScript check, **76/76** Dashboard regression suites and frontend production build;
+- server TypeScript check, **120/120** server unit tests and server production build;
+- **8/8** PostgreSQL/Redis integration tests;
+- Docker image build, Compose configuration validation, three SQL migrations (including idempotent rerun), Redis OAuth state/replay protection and API/Runtime readiness checks;
+- new Stage 5.5 fixtures exercise server-cookie auth metadata, unknown/reauth status handling, safe logout failure, removal of browser token persistence, Twitch send adapter, cancellation/STOP behavior, and preserved Kick/Joystick transports. All provider HTTP/WebSocket calls in automated tests remain mocked.
+
+**Remaining operational acceptance — manual, on the deployed environment:**
+1. Configure the public reverse proxy to send `/api/auth/*`, `/api/me`, `/auth/twitch/callback` and `/api/chat/*` to the new API service. Keep other legacy `/api/*` routes on the legacy backend where still needed.
+2. Confirm the Dashboard/API public origins match the configured allowlist, the OAuth callback URL in Twitch Developer Console is the public `/auth/twitch/callback`, and secure cookie settings are correct for HTTPS.
+3. Sign in through the popup, verify the Dashboard receives only safe account metadata and the HttpOnly browser session works after refresh.
+4. Start the Runtime for the owner channel; verify SSE status and incoming chat replay, then send one deliberate test message from Dashboard and verify it arrives through Helix. Check logout/disconnect and reconnect.
+
+**Do not set `TWITCH_EVENTSUB_ENABLED=true` before this manual smoke test passes and deployment is explicitly approved.** No production/live smoke test was performed by CI or by this implementation run.
