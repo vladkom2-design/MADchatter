@@ -105,7 +105,7 @@ Only after 5.1–5.4 pass integration:
  
 ## Stage 5.1 — EventSub WebSocket transport
 
-Runtime supports one configured bot identity and one broadcaster channel. Enable it only after OAuth reauthorization:
+Runtime supports one configured bot identity and one broadcaster channel. The following settings are for deployment preparation only. **Keep `TWITCH_EVENTSUB_ENABLED=false` in production until Stage 5.3 adds a durable consumer and Stage 5.4 adds authenticated Dashboard event delivery.** Stage 5.1 currently appends to a bounded Redis Stream; it does not yet run the existing application/AI pipeline, persist unconsumed events durably, or expose them to the UI. Do not enable the receiver merely to test live chat in production.
 
 ```dotenv
 TWITCH_EVENTSUB_ENABLED=true
@@ -120,7 +120,7 @@ The implementation consists of:
 - `server/src/chat/eventsub/redisChatEventPublisher.ts` — atomically writes normalized events to a bounded Redis Stream and records a 24-hour EventSub message-ID dedupe key in the same Lua script.
 - Fake WebSocket and HTTP tests cover welcome/subscription, notification normalization, duplicate delivery, graceful reconnect without resubscribe, unexpected-close fresh session and resubscription, revocation, API 401 refresh and safe provider errors.
 
-Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged only when it is WSS on the exact official host `eventsub.wss.twitch.tv` and path `/ws`; subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
+Twitch graceful reconnect is different from ordinary network loss: the reconnect URL is used unchanged only when it is WSS on the exact official host `eventsub.wss.twitch.tv`, standard WSS port, and either root path `/` (as shown in Twitch's reconnect example) or `/ws` (the initial connection path); subscriptions are carried to the new socket, and the old socket is closed only after the new socket welcomes. Unexpected close/keepalive expiry creates a new WebSocket session and a new Helix subscription. Twitch does not replay notifications missed while a completely new session is being established.
 
 Current stage deliberately stops at the Redis Stream boundary. It does not yet run the existing app chat/AI pipeline or expose chat to the Dashboard. Stage 5.3 will attach a consumer group and dispatch; 5.4 will stream sanitized events to the Dashboard. Redis stream is capped near 10,000 entries, with EventSub dedupe markers expiring after 24 hours.
 
@@ -193,3 +193,39 @@ Added unit tests for normal sends, replies, exact request identity, one-time 401
 
 Official API reference: https://dev.twitch.tv/docs/api/reference/chat
 Rate limits: https://dev.twitch.tv/docs/chat
+
+
+## Pre-Stage 5.3 audit fixes
+
+- Reconnect URL validation now accepts both the documented root-path form `wss://eventsub.wss.twitch.tv?... ` and the explicit `/ws` form, while rejecting userinfo, non-standard ports, fragments and non-Twitch hosts. The URL is passed to WebSocket unchanged.
+- `TwitchChatSendQueue` closes the AbortSignal listener-registration race so a cancellation at enqueue/rate-wait boundaries cannot be missed.
+- `TwitchHelixChatSender` preserves `reauth_required` as a typed outcome rather than collapsing it into a generic 401; token storage/database/refresh failures have distinct safe error codes.
+- Runtime's send queue remains single-process and volatile; durable outbox and channel-generation fencing are deliberately reserved for Stage 5.3.
+
+
+## Audit note — operational enablement boundary
+
+OAuth reauthorization is necessary but not sufficient to enable EventSub on the live deployment. Until Stage 5.3 exists, a successful notification is only published to the bounded Redis Stream; there is no consumer group acknowledging it or dispatching it into the application chat/AI pipeline. A Redis outage during publication can still lose the live notification because Twitch does not replay events for a completely new session. Keep EventSub disabled in the live deployment until Stage 5.3 adds recovery semantics and the Runtime consumer. Stage 5.4 adds the authenticated, sanitized Dashboard event channel.
+
+
+## Audit corrections before Stage 5.3
+
+The pre-5.3 audit closed several issues that were not covered by the earlier acceptance suites:
+
+1. Twitch EventSub reconnect URL validation accepts both the documented root path and the initial /ws path, but only on the exact official host, standard WSS port, without userinfo or fragments. The reconnect URL is used unchanged.
+2. EventSub graceful handoff now returns state to connected when the replacement socket closes or its constructor fails while the old socket remains active. A transient initial WebSocket constructor failure now schedules backoff retry.
+3. EventSub subscription errors preserve the typed OAuth state. A reauth_required result stops repeated reconnect/subscription attempts and surfaces Runtime state as an error; transient token/database/network failures remain retryable.
+4. The Helix sender preserves reauth_required instead of collapsing it into a generic 401; token retrieval and refresh failures have separate error categories.
+5. The send queue closes the AbortSignal listener-registration race.
+6. Runtime can now receive the Twitch OAuth credentials in Compose. These three settings were previously only passed to API, so Runtime could not initialize its token lifecycle after deployment. CI now asserts all three variables exist in both API and Runtime service configurations.
+7. Explicit Twitch account disconnect is separate from dashboard logout. The server verifies Origin/session, revokes the access token, marks the account revoked and clears live ciphertext. A transient Twitch outage leaves local encrypted credentials intact for retry; an already-invalid access token still allows local disconnect.
+8. Production environment validation requires HTTPS CORS origins and HTTPS Twitch callback URI. CI's production-style Compose environment was updated accordingly.
+9. CI now reapplies the production migration runner after the fresh install and verifies that the two migration records remain unchanged, covering idempotence as well as first application.
+
+Remaining known boundaries are intentionally assigned to later stages:
+- The EventSub Redis Stream still has no consumer group/application-pipeline dispatcher. Until Stage 5.3 this is not a complete chat reader.
+- If Redis becomes unavailable while a notification is being published, the current 5.1 callback cannot make Twitch replay that message. Stage 5.3 must implement explicit backpressure/retry or durable inbox semantics and acknowledge only after the pipeline commit.
+- The 5.2 outgoing queue is in-memory and its rate limiter is process-local. Stage 5.3 must bind sends to the session owner and generation; shared rate coordination is required before multiple Runtime replicas for one bot identity.
+- Disconnecting a bot must stop/fence its active Runtime session and pending sends in Stage 5.3. The new API endpoint revokes credentials, but no session control channel exists yet.
+- Stage 5.4 still needs authenticated, sanitized server-to-Dashboard event delivery. Stage 5.5 remains the only point to remove browser TMI/IRC and browser token consumers.
+- No live Twitch messages were sent during these checks; provider HTTP/WebSocket is mocked. Live Twitch validation remains a deployment smoke-test item after end-to-end session control is implemented.

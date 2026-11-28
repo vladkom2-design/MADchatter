@@ -6,6 +6,7 @@ import {
   TwitchHelixChatSender,
 } from './helixChatSender.js';
 import type { TwitchFetch } from '../auth/twitchOAuthClient.js';
+import { TwitchTokenLifecycleError } from '../auth/tokenLifecycleService.js';
 
 const config = {
   clientId: 'madchatter-client-id',
@@ -227,4 +228,38 @@ test('propagates active request cancellation and does not refresh on abort', asy
     (error: unknown) => error instanceof TwitchChatSendError &&
       (error.code === 'request_aborted' || error.code === 'network_error'));
   assert.equal(refreshCalls, 0);
+});
+
+
+test('preserves reauthorization state instead of reporting it as a generic HTTP unauthorized error', async () => {
+  const sender = new TwitchHelixChatSender(config, {
+    async getAccessToken() { throw new TwitchTokenLifecycleError('reauth_required'); },
+    async refreshAfterUnauthorized() { throw new Error('must not refresh'); },
+  }, async () => {
+    throw new Error('network must not be called');
+  });
+
+  await assert.rejects(
+    sender.sendMessage({ message: 'Requires reauthorization' }),
+    (error: unknown) =>
+      error instanceof TwitchChatSendError &&
+      error.code === 'reauth_required' &&
+      error.status === 401,
+  );
+});
+
+
+test('preserves reauthorization-required state during the reactive 401 refresh', async () => {
+  const sender = new TwitchHelixChatSender(config, {
+    async getAccessToken() { return 'expired-access'; },
+    async refreshAfterUnauthorized() { throw new TwitchTokenLifecycleError('reauth_required'); },
+  }, async () => new Response(null, { status: 401 }));
+
+  await assert.rejects(
+    sender.sendMessage({ message: 'Requires reauthorization after Twitch 401' }),
+    (error: unknown) =>
+      error instanceof TwitchChatSendError &&
+      error.code === 'reauth_required' &&
+      error.status === 401,
+  );
 });

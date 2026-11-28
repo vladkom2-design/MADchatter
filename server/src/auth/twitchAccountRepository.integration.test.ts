@@ -120,7 +120,24 @@ test('Twitch account repository stores encrypted pairs, preserves ownership and 
     .limit(1);
   assert.equal(stillOwnedByOriginal?.ownerId, owner.ownerId);
 
+  await repository.markReauthRequired(botProfile.id);
+  await assert.rejects(repository.loadCredentials(botProfile.id),
+    (error: unknown) => error instanceof TwitchAccountRepositoryError &&
+      error.code === 'reauth_required');
+  const revocationCredentials = await repository.loadCredentials(botProfile.id, { allowReauthRequired: true });
+  assert.equal(revocationCredentials.accessToken, refreshedTokens.accessToken);
+
   await repository.markRevoked(botProfile.id);
+  const [revokedRow] = await db.select({
+    accessTokenCiphertext: twitchAccounts.accessTokenCiphertext,
+    refreshTokenCiphertext: twitchAccounts.refreshTokenCiphertext,
+    revokedAt: twitchAccounts.revokedAt,
+    authStatus: twitchAccounts.authStatus,
+  }).from(twitchAccounts).where(eq(twitchAccounts.twitchUserId, botProfile.id)).limit(1);
+  assert.ok(revokedRow?.revokedAt instanceof Date);
+  assert.equal(revokedRow?.accessTokenCiphertext.length, 0);
+  assert.equal(revokedRow?.refreshTokenCiphertext.length, 0);
+  assert.equal(revokedRow?.authStatus, 'active');
   await assert.rejects(repository.loadCredentials(botProfile.id),
     (error: unknown) => error instanceof TwitchAccountRepositoryError &&
       error.code === 'account_not_found');

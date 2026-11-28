@@ -75,3 +75,26 @@ test('parseEnv keeps EventSub disabled by default and requires its server-side c
     TWITCH_BROADCASTER_USER_ID: 'broadcaster-456',
   }));
 });
+
+
+test('production requires HTTPS dashboard origins and Twitch OAuth redirect URI', () => {
+  const validProduction = {
+    ...base,
+    NODE_ENV: 'production',
+    SESSION_COOKIE_SECURE: 'true',
+    CORS_ORIGINS: 'https://dashboard.example.test',
+    TWITCH_REDIRECT_URI: 'https://api.example.test/auth/twitch/callback',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString('base64'),
+  };
+  assert.doesNotThrow(() => parseEnv(validProduction));
+
+  assert.throws(() => parseEnv({
+    ...validProduction,
+    CORS_ORIGINS: 'http://dashboard.example.test',
+  }), /CORS_ORIGINS должны использовать HTTPS/);
+
+  assert.throws(() => parseEnv({
+    ...validProduction,
+    TWITCH_REDIRECT_URI: 'http://api.example.test/auth/twitch/callback',
+  }), /TWITCH_REDIRECT_URI должен использовать HTTPS/);
+});

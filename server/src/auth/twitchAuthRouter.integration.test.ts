@@ -23,6 +23,7 @@ const dashboardOrigin = 'http://dashboard.local.test';
 const tokenEndpoint = 'https://id.twitch.tv/oauth2/token';
 const validateEndpoint = 'https://id.twitch.tv/oauth2/validate';
 const usersEndpoint = 'https://api.twitch.tv/helix/users';
+const revokeEndpoint = 'https://id.twitch.tv/oauth2/revoke';
 const cookieConfig = { name: 'madchatter_session', secure: true, ttlDays: 1 };
 
 function jsonResponse(value: unknown): Response {
@@ -42,9 +43,18 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
 
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
   let server: Server | undefined;
+  let revokeCalls = 0;
+  let revokeStatus = 200;
 
-  const fakeTwitchFetch: typeof fetch = async (input, _init) => {
+  const fakeTwitchFetch: typeof fetch = async (input, init) => {
     const url = String(input);
+    if (url === revokeEndpoint) {
+      revokeCalls += 1;
+      const body = new URLSearchParams(String(init?.body));
+      assert.equal(body.get('client_id'), 'route-test-client-id');
+      assert.equal(body.get('token'), accessToken);
+      return new Response(null, { status: revokeStatus });
+    }
     if (url === tokenEndpoint) {
       return jsonResponse({
         access_token: accessToken,
@@ -191,6 +201,65 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
     assert.equal(meBody.includes(sessionSecret), false);
     assert.equal(meBody.includes('accessToken'), false);
     assert.equal(meBody.includes('refreshToken'), false);
+
+    const blockedDisconnect = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://attacker.example',
+        Cookie: sessionCookiePair,
+      },
+    });
+    assert.equal(blockedDisconnect.status, 403);
+    assert.equal(revokeCalls, 0);
+
+    // A transient Twitch outage must not clear locally stored credentials.
+    revokeStatus = 503;
+    const temporaryDisconnectFailure = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
+      method: 'POST',
+      headers: {
+        Origin: dashboardOrigin,
+        Cookie: sessionCookiePair,
+      },
+    });
+    assert.equal(temporaryDisconnectFailure.status, 503);
+    assert.equal(revokeCalls, 1);
+
+    const stillConnectedMe = await fetch(baseUrl + '/api/me', {
+      headers: { Cookie: sessionCookiePair },
+    });
+    assert.equal(stillConnectedMe.status, 200);
+    const stillConnectedBody = await stillConnectedMe.json() as { botAccount: { twitchUserId: string } | null };
+    assert.equal(stillConnectedBody.botAccount?.twitchUserId, twitchUserId);
+
+    revokeStatus = 200;
+    const disconnectResponse = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
+      method: 'POST',
+      headers: {
+        Origin: dashboardOrigin,
+        Cookie: sessionCookiePair,
+      },
+    });
+    assert.equal(disconnectResponse.status, 200);
+    const disconnectBody = await disconnectResponse.text();
+    assert.deepEqual(JSON.parse(disconnectBody), { success: true, disconnected: true });
+    assert.equal(disconnectBody.includes(accessToken), false);
+    assert.equal(disconnectBody.includes(refreshToken), false);
+    assert.equal(revokeCalls, 2);
+
+    const repeatedDisconnect = await fetch(baseUrl + '/api/auth/twitch/disconnect', {
+      method: 'POST',
+      headers: { Origin: dashboardOrigin, Cookie: sessionCookiePair },
+    });
+    assert.equal(repeatedDisconnect.status, 200);
+    assert.deepEqual(await repeatedDisconnect.json(), { success: true, disconnected: false });
+    assert.equal(revokeCalls, 2);
+
+    const afterDisconnectMe = await fetch(baseUrl + '/api/me', {
+      headers: { Cookie: sessionCookiePair },
+    });
+    assert.equal(afterDisconnectMe.status, 200);
+    const afterDisconnectMeBody = await afterDisconnectMe.json() as { botAccount: unknown };
+    assert.equal(afterDisconnectMeBody.botAccount, null);
 
     const logoutResponse = await fetch(baseUrl + '/api/auth/logout', {
       method: 'POST',

@@ -133,7 +133,11 @@ function validReconnectUrl(value: string): boolean {
     const url = new URL(value);
     return url.protocol === 'wss:' &&
       url.hostname === 'eventsub.wss.twitch.tv' &&
-      url.pathname === '/ws';
+      !url.username &&
+      !url.password &&
+      url.port === '' &&
+      !url.hash &&
+      (url.pathname === '/' || url.pathname === '/ws');
   } catch {
     return false;
   }
@@ -142,7 +146,7 @@ function validReconnectUrl(value: string): boolean {
 function isFatalSubscriptionError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) return false;
   const code = String((error as { code: unknown }).code);
-  return ['unauthorized', 'forbidden', 'invalid_request', 'invalid_response', 'invalid_argument', 'invalid_configuration'].includes(code);
+  return ['unauthorized', 'reauth_required', 'forbidden', 'invalid_request', 'invalid_response', 'invalid_argument', 'invalid_configuration'].includes(code);
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -226,8 +230,10 @@ export class TwitchEventSubClient {
     try {
       connection = this.openConnection(this.config.websocketUrl, 'fresh', null);
     } catch (error) {
-      this.started = false;
-      this.setState('error');
+      // A transient WebSocket constructor failure should not permanently
+      // disable Runtime chat; retain the client and retry with backoff.
+      this.setState('reconnecting');
+      this.scheduleFreshReconnect();
       throw error instanceof Error ? error : new Error('Twitch EventSub socket creation failed');
     }
     this.activeConnection = connection;
@@ -459,10 +465,17 @@ export class TwitchEventSubClient {
     }
 
     this.setState('reconnecting');
-    const pending = this.openConnection(reconnectUrl, 'handoff', connection);
-    this.pendingConnection = pending;
-    // The original socket remains active until the replacement welcomes.
-    this.logger.info({}, 'Twitch EventSub graceful reconnect requested');
+    try {
+      const pending = this.openConnection(reconnectUrl, 'handoff', connection);
+      this.pendingConnection = pending;
+      // The original socket remains active until the replacement welcomes.
+      this.logger.info({}, 'Twitch EventSub graceful reconnect requested');
+    } catch {
+      // Keep using the old socket. Twitch will close it at the end of the
+      // grace period; the close handler then starts a fresh session.
+      this.setState('connected');
+      this.logger.warn({}, 'Unable to create EventSub handoff socket; preserving the active session');
+    }
   }
 
   private async handleNotification(envelope: EventSubEnvelope): Promise<void> {
@@ -582,6 +595,10 @@ export class TwitchEventSubClient {
       if (!this.activeConnection) {
         this.setState('reconnecting');
         this.scheduleFreshReconnect();
+      } else {
+        // A failed handoff must not report the still-active old socket as
+        // disconnected; it continues delivering until Twitch closes it.
+        this.setState('connected');
       }
       return;
     }

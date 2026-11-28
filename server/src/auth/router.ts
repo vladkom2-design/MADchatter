@@ -19,7 +19,7 @@ import {
   serializeOAuthStateCookie,
 } from './oauthStateCookie.js';
 import type { OAuthStateStore } from './oauthStateStore.js';
-import type { TwitchOAuthClient } from './twitchOAuthClient.js';
+import { TwitchOAuthError, type TwitchOAuthClient } from './twitchOAuthClient.js';
 import type { TwitchAccountRepository } from './twitchAccountRepository.js';
 import type { BrowserSessionRepository } from './browserSessionRepository.js';
 
@@ -266,6 +266,75 @@ export function createTwitchAuthRouter(options: TwitchAuthRouterOptions) {
         error: {
           code: 'session_lookup_unavailable',
           message: 'Не удалось проверить сессию. Попробуйте ещё раз.',
+        },
+      });
+    }
+  });
+
+  router.post('/api/auth/twitch/disconnect', async (req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    const origin = req.header('origin');
+    if (!origin || origin !== options.dashboardOrigin) {
+      res.status(403).json({ error: { code: 'origin_not_allowed', message: 'Origin не разрешён.' } });
+      return;
+    }
+
+    const secret = readSessionCookie(req.headers.cookie, options.sessionCookie);
+    if (!secret) {
+      res.status(401).json({ error: { code: 'unauthenticated', message: 'Требуется авторизация.' } });
+      return;
+    }
+    if (!options.oauthClient || !options.accountRepository) {
+      res.status(503).json({
+        error: {
+          code: 'oauth_not_configured',
+          message: 'Twitch OAuth is not configured on the server.',
+        },
+      });
+      return;
+    }
+
+    try {
+      const session = await options.sessionRepository.resolve(secret);
+      if (!session) {
+        res.setHeader('Set-Cookie', serializeClearedSessionCookie(options.sessionCookie));
+        res.status(401).json({ error: { code: 'session_expired', message: 'Сессия истекла.' } });
+        return;
+      }
+
+      const account = await options.accountRepository.getActiveAccountForOwner(session.ownerId);
+      if (!account) {
+        res.status(200).json({ success: true, disconnected: false });
+        return;
+      }
+
+      // Reauthorization may be required because the grant lost scopes or its
+      // refresh token expired. The access token is still decrypted only here
+      // so an explicit disconnect can revoke it where Twitch still accepts it.
+      const credentials = await options.accountRepository.loadCredentials(
+        account.twitchUserId,
+        { allowReauthRequired: true },
+      );
+
+      try {
+        await options.oauthClient.revokeAccessToken(credentials.accessToken);
+      } catch (error) {
+        // A 400/401 from the revoke endpoint means Twitch no longer recognizes
+        // this access token. Local disconnection is still safe and idempotent.
+        const tokenAlreadyInvalid =
+          error instanceof TwitchOAuthError &&
+          error.code === 'oauth_rejected' &&
+          (error.status === 400 || error.status === 401);
+        if (!tokenAlreadyInvalid) throw error;
+      }
+
+      await options.accountRepository.markRevoked(account.twitchUserId);
+      res.status(200).json({ success: true, disconnected: true });
+    } catch {
+      res.status(503).json({
+        error: {
+          code: 'twitch_disconnect_unavailable',
+          message: 'Не удалось отключить Twitch-аккаунт. Попробуйте ещё раз.',
         },
       });
     }

@@ -259,7 +259,10 @@ export class TwitchAccountRepository {
    * Runtime-only read. Credentials are only returned for a non-revoked
    * account whose auth_status is active.
    */
-  async loadCredentials(twitchUserId: string): Promise<TwitchAccountCredentials> {
+  async loadCredentials(
+    twitchUserId: string,
+    options: { allowReauthRequired?: boolean } = {},
+  ): Promise<TwitchAccountCredentials> {
     if (!isNonEmptyString(twitchUserId)) {
       throw new TwitchAccountRepositoryError('invalid_account_data');
     }
@@ -302,7 +305,7 @@ export class TwitchAccountRepository {
     }
 
     if (!account) throw new TwitchAccountRepositoryError('account_not_found');
-    if (account.authStatus !== 'active') {
+    if (account.authStatus !== 'active' && !options.allowReauthRequired) {
       throw new TwitchAccountRepositoryError('reauth_required');
     }
     if (account.encryptionKeyVersion !== this.config.keyVersion) {
@@ -408,7 +411,7 @@ export class TwitchAccountRepository {
         .where(and(
           eq(twitchAccounts.twitchUserId, twitchUserId),
           isNull(twitchAccounts.revokedAt),
-          eq(twitchAccounts.authStatus, 'active'),
+          ...(options.allowReauthRequired ? [] : [eq(twitchAccounts.authStatus, 'active')]),
         ))
         .returning({ id: twitchAccounts.id });
 
@@ -491,7 +494,14 @@ export class TwitchAccountRepository {
       const updated = await this.database
         .update(twitchAccounts)
         .set({
+          // BYTEA is NOT NULL in the Foundation schema. Empty the current
+          // encrypted values so a disconnected account no longer retains
+          // usable OAuth credentials in its live row.
+          accessTokenCiphertext: Buffer.alloc(0),
+          refreshTokenCiphertext: Buffer.alloc(0),
           revokedAt: new Date(),
+          authStatus: 'active',
+          reauthRequiredAt: null,
           updatedAt: new Date(),
         })
         .where(and(

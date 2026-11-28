@@ -1,4 +1,6 @@
 import type { TwitchFetch } from '../auth/twitchOAuthClient.js';
+import { TwitchAccountRepositoryError } from '../auth/twitchAccountRepository.js';
+import { TwitchTokenLifecycleError } from '../auth/tokenLifecycleService.js';
 
 export const TWITCH_SEND_CHAT_MESSAGE_ENDPOINT =
   'https://api.twitch.tv/helix/chat/messages';
@@ -39,6 +41,9 @@ export type TwitchChatSendErrorCode =
   | 'invalid_configuration'
   | 'invalid_argument'
   | 'unauthorized'
+  | 'reauth_required'
+  | 'token_unavailable'
+  | 'token_refresh_failed'
   | 'forbidden'
   | 'invalid_request'
   | 'message_too_large'
@@ -172,9 +177,15 @@ export class TwitchHelixChatSender {
     let accessToken: string;
     try {
       accessToken = await this.tokenLifecycle.getAccessToken(this.senderUserId);
-    } catch {
+    } catch (error) {
       if (signal?.aborted) throw new TwitchChatSendError('request_aborted');
-      throw new TwitchChatSendError('unauthorized', 401);
+      if (
+        (error instanceof TwitchTokenLifecycleError && error.code === 'reauth_required') ||
+        (error instanceof TwitchAccountRepositoryError && error.code === 'reauth_required')
+      ) {
+        throw new TwitchChatSendError('reauth_required', 401);
+      }
+      throw new TwitchChatSendError('token_unavailable', 503);
     }
     throwIfAborted(signal);
 
@@ -186,8 +197,15 @@ export class TwitchHelixChatSender {
           this.senderUserId,
           accessToken,
         );
-      } catch {
-        throw new TwitchChatSendError('unauthorized', 401);
+      } catch (error) {
+        if (signal?.aborted) throw new TwitchChatSendError('request_aborted');
+        if (
+          error instanceof TwitchTokenLifecycleError &&
+          error.code === 'reauth_required'
+        ) {
+          throw new TwitchChatSendError('reauth_required', 401);
+        }
+        throw new TwitchChatSendError('token_refresh_failed', 503);
       }
       throwIfAborted(signal);
       response = await this.sendRequest(accessToken, input, signal);

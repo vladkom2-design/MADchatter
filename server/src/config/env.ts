@@ -49,6 +49,14 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
       throw new Error(`CORS origin должен быть точным http(s) origin без пути: ${origin}`);
     }
   }
+  if (parsed.NODE_ENV === 'production') {
+    if (corsOrigins.some((origin) => new URL(origin).protocol !== 'https:')) {
+      throw new Error('В production все CORS_ORIGINS должны использовать HTTPS.');
+    }
+    if (new URL(parsed.TWITCH_REDIRECT_URI).protocol !== 'https:') {
+      throw new Error('В production TWITCH_REDIRECT_URI должен использовать HTTPS.');
+    }
+  }
   if (parsed.NODE_ENV === 'production' && !parsed.SESSION_COOKIE_SECURE) {
     throw new Error('В production SESSION_COOKIE_SECURE должен быть true.');
   }

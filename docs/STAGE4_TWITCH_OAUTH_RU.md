@@ -526,3 +526,30 @@ The EventSub WebSocket flow uses a User Access Token belonging to the configured
 ## Stage 5.1 acceptance
 
 Stage 5.1 — Runtime EventSub WebSocket receiver — is implemented and CI-verified (GitHub Actions run 46092656388, success). The current next slice is Stage 5.2, Helix Send Chat Message. See [Stage 5 Twitch Chat plan](STAGE5_TWITCH_CHAT_RU.md).
+
+
+## Дополнение по итогам pre-Stage 5.3 audit — disconnect Twitch account
+
+Отдельно от `POST /api/auth/logout` добавлен `POST /api/auth/twitch/disconnect`.
+
+- Оба POST требуют точный Dashboard `Origin` и действующую HttpOnly browser session.
+- `/api/auth/logout` отзывает только browser session. Он намеренно не отключает Twitch bot account и не останавливает серверный runtime.
+- `/api/auth/twitch/disconnect` отзывает Twitch access token через OAuth revoke endpoint, затем помечает bot account как revoked.
+- Если Twitch сообщает, что access token уже недействителен (400/401), локальный disconnect всё равно завершается; временные network/429/5xx ошибки не стирают локальные credentials, чтобы операцию можно было повторить.
+- После локального revoke зашифрованные access/refresh поля текущей DB row очищаются (пустой BYTEA); runtime больше не может получить эти credentials. Повторный OAuth callback создаёт новую пару ciphertext и снимает revoked state.
+- Аккаунт в `reauth_required` также можно явно отключить: специальная repository опция разрешает Runtime/API расшифровать его только для revoke-процедуры, но обычные callers по-прежнему не получают его credentials.
+
+Integration test проверяет отказ чужого Origin, успешный revoke через fake Twitch endpoint, отсутствие токенов в JSON, отсутствие bot account в `/api/me` после disconnect и независимость dashboard logout.
+
+## Production origin validation
+
+Production config теперь требует HTTPS для всех `CORS_ORIGINS` и для `TWITCH_REDIRECT_URI`. Local HTTP callback остаётся разрешён только в development/test окружениях. Production также продолжает требовать `SESSION_COOKIE_SECURE=true`.
+
+
+### Pre-Stage 5.3 audit corrections
+
+- Added POST /api/auth/twitch/disconnect for explicitly revoking the Twitch bot account. It is independent of browser session logout.
+- Local disconnect clears the encrypted token values after Twitch revoke (or when Twitch already considers the token invalid). Temporary Twitch failure leaves the local account intact.
+- Production requires HTTPS for Dashboard CORS origins and Twitch callback.
+- Runtime's EventSub revocation handler tolerates a Twitch revocation push arriving after the account was already disconnected locally.
+- Docker Compose now supplies Twitch OAuth credentials to Runtime as well as API; the migration service does not receive Twitch app secrets.

@@ -194,3 +194,13 @@ CI временно использует `npm install`, потому что `ser
 Это следующие этапы, а не незавершённые функции Foundation.
 
 **Статус:** Foundation — завершён и принят. Следующий запланированный этап — Этап 4: перенос существующей Twitch OAuth Authorization Code Flow на сервер с encrypted token storage, refresh и HttpOnly browser session.
+
+
+## Дополнение по итогам pre-Stage 5.3 audit
+
+CI workflow теперь повторно запускает production migration runner после первичного применения двух миграций и проверяет, что повторный запуск оставляет ровно две записи в `schema_migrations`. Это дополняет fresh-database migration test проверкой идемпотентности migration path.
+
+
+### Дополнение: проверка Compose Runtime OAuth wiring
+
+Pre-Stage 5.3 audit обнаружил, что TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET и TWITCH_REDIRECT_URI присутствовали в environment API, но отсутствовали в Runtime. Добавлена явная передача этих значений в Runtime service (без передачи Twitch secrets в migration service) и CI assertion по rendered Compose JSON. Это закрывает deployment wiring gap Stage 4.7 / Stage 5.1.

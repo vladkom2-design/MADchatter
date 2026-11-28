@@ -63,6 +63,15 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --quiet
 
+      - name: Verify Twitch OAuth environment is present in API and Runtime containers
+        shell: bash
+        run: |
+          docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
+            | jq -e '
+                (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
+                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI"))
+              '
+
       - name: Build server image
         run: docker build --file server/Dockerfile --tag madchatter-server:ci .
 
@@ -73,7 +82,7 @@ jobs:
           cat > deploy/.env <<EOF
           POSTGRES_PASSWORD=$(openssl rand -hex 32)
           TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
-          CORS_ORIGINS=http://localhost:5173
+          CORS_ORIGINS=https://localhost:5173
           API_PORT=8080
           LOG_LEVEL=debug
           TWITCH_CLIENT_ID=
@@ -125,6 +134,13 @@ jobs:
 
       - name: Apply PostgreSQL migrations
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
+
+      - name: Verify PostgreSQL migration runner is idempotent
+        run: |
+          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --rm migrate
+          migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
+          test "$migration_count" = "2"
+          echo "Re-running the migration runner preserved the two applied migration records."
 
       - name: Verify server OAuth routes, repositories and token lifecycle against PostgreSQL/Redis
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js dist/chat/eventsub/redisChatEventPublisher.integration.test.js

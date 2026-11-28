@@ -5,7 +5,7 @@ import { connectRedis, closeRedis, redis } from '../redis/client.js';
 import { logger } from '../observability/logger.js';
 import { getReadiness } from '../health/probes.js';
 import { decodeTokenEncryptionKey } from '../auth/tokenCrypto.js';
-import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
+import { TwitchAccountRepository, TwitchAccountRepositoryError } from '../auth/twitchAccountRepository.js';
 import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import {
   TwitchTokenLifecycleService,
@@ -145,7 +145,23 @@ function createEventSubClient(services: RuntimeTokenServices): TwitchEventSubCli
     },
     onRevocation: async (revocation) => {
       if (revocation.status === 'authorization_revoked') {
-        await services.accountRepository.markReauthRequired(env.TWITCH_BOT_USER_ID);
+        try {
+          await services.accountRepository.markReauthRequired(env.TWITCH_BOT_USER_ID);
+        } catch (error) {
+          // A deliberate /api/auth/twitch/disconnect marks the account revoked
+          // and clears its credentials before Twitch closes the subscription.
+          if (
+            error instanceof TwitchAccountRepositoryError &&
+            error.code === 'account_not_found'
+          ) {
+            logger.info(
+              { status: revocation.status },
+              'EventSub revoked after the bot account was already disconnected locally',
+            );
+            return;
+          }
+          throw error;
+        }
       }
     },
     onStateChange: (state) => {

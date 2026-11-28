@@ -73,6 +73,9 @@ const defaultRuntime: TwitchChatSendQueueRuntime = {
       reject(new TwitchChatSendQueueError('cancelled'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
+    // Close the race where the signal aborts after the first check but before
+    // the abort listener is registered.
+    if (signal.aborted) onAbort();
   }),
 };
 

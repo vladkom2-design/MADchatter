@@ -1,4 +1,6 @@
 import type { TwitchFetch } from '../../auth/twitchOAuthClient.js';
+import { TwitchAccountRepositoryError } from '../../auth/twitchAccountRepository.js';
+import { TwitchTokenLifecycleError } from '../../auth/tokenLifecycleService.js';
 
 export const TWITCH_EVENTSUB_SUBSCRIPTIONS_ENDPOINT =
   'https://api.twitch.tv/helix/eventsub/subscriptions';
@@ -30,6 +32,9 @@ export type TwitchEventSubApiErrorCode =
   | 'network_error'
   | 'request_timeout'
   | 'unauthorized'
+  | 'reauth_required'
+  | 'token_unavailable'
+  | 'token_refresh_failed'
   | 'forbidden'
   | 'invalid_request'
   | 'rate_limited'
@@ -98,8 +103,14 @@ export class TwitchEventSubApiClient {
     let accessToken: string;
     try {
       accessToken = await this.tokenLifecycle.getAccessToken(input.botUserId);
-    } catch {
-      throw new TwitchEventSubApiError('unauthorized', 401);
+    } catch (error) {
+      if (
+        (error instanceof TwitchTokenLifecycleError && error.code === 'reauth_required') ||
+        (error instanceof TwitchAccountRepositoryError && error.code === 'reauth_required')
+      ) {
+        throw new TwitchEventSubApiError('reauth_required', 401);
+      }
+      throw new TwitchEventSubApiError('token_unavailable', 503);
     }
 
     let response = await this.sendSubscriptionRequest(accessToken, input);
@@ -109,8 +120,14 @@ export class TwitchEventSubApiClient {
           input.botUserId,
           accessToken,
         );
-      } catch {
-        throw new TwitchEventSubApiError('unauthorized', 401);
+      } catch (error) {
+        if (
+          error instanceof TwitchTokenLifecycleError &&
+          error.code === 'reauth_required'
+        ) {
+          throw new TwitchEventSubApiError('reauth_required', 401);
+        }
+        throw new TwitchEventSubApiError('token_refresh_failed', 503);
       }
       response = await this.sendSubscriptionRequest(accessToken, input);
     }

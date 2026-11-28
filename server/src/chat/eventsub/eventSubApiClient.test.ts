@@ -6,6 +6,7 @@ import {
   TwitchEventSubApiError,
 } from './eventSubApiClient.js';
 import type { TwitchFetch } from '../../auth/twitchOAuthClient.js';
+import { TwitchTokenLifecycleError } from '../../auth/tokenLifecycleService.js';
 
 const config = { clientId: 'madchatter-client-id', requestTimeoutMs: 2_000 };
 
@@ -148,5 +149,47 @@ test('rejects malformed or disabled subscription responses', async () => {
       botUserId: 'bot-1',
     }),
     (error: unknown) => error instanceof TwitchEventSubApiError && error.code === 'invalid_response',
+  );
+});
+
+
+test('preserves reauthorization-required state when creating an EventSub subscription', async () => {
+  const tokens = {
+    async getAccessToken() { throw new TwitchTokenLifecycleError('reauth_required'); },
+    async refreshAfterUnauthorized() { throw new Error('must not refresh'); },
+  };
+  const client = new TwitchEventSubApiClient(config, tokens, async () => {
+    throw new Error('HTTP must not be called without a valid token');
+  });
+
+  await assert.rejects(
+    client.createChatMessageSubscription({
+      sessionId: 'session',
+      broadcasterUserId: 'broadcaster-1',
+      botUserId: 'bot-1',
+    }),
+    (error: unknown) =>
+      error instanceof TwitchEventSubApiError &&
+      error.code === 'reauth_required' &&
+      error.status === 401,
+  );
+});
+
+test('preserves reauthorization-required state when a 401 refresh is rejected', async () => {
+  const client = new TwitchEventSubApiClient(config, {
+    async getAccessToken() { return 'expired'; },
+    async refreshAfterUnauthorized() { throw new TwitchTokenLifecycleError('reauth_required'); },
+  }, async () => new Response(null, { status: 401 }));
+
+  await assert.rejects(
+    client.createChatMessageSubscription({
+      sessionId: 'session',
+      broadcasterUserId: 'broadcaster-1',
+      botUserId: 'bot-1',
+    }),
+    (error: unknown) =>
+      error instanceof TwitchEventSubApiError &&
+      error.code === 'reauth_required' &&
+      error.status === 401,
   );
 });

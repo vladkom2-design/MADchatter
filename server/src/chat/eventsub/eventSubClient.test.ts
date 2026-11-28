@@ -8,6 +8,7 @@ import {
   type TwitchEventSubSocketMessage,
 } from './eventSubClient.js';
 import type { NormalizedTwitchChatMessage } from './chatMessage.js';
+import { TwitchEventSubApiError } from './eventSubApiClient.js';
 
 class FakeSocket implements TwitchEventSubSocket {
   onopen: ((event: unknown) => void) | null = null;
@@ -176,7 +177,7 @@ test('handles Twitch graceful reconnect without recreating subscriptions', async
 
   oldSocket.message({
     metadata: { message_id: 'reconnect-1', message_type: 'session_reconnect' },
-    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=10' } },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv?keepalive_timeout_seconds=10' } },
   });
   await waitFor(() => h.sockets.length === 2);
   const replacement = h.sockets[1]!;
@@ -273,4 +274,155 @@ test('rejects reconnect URLs outside the official EventSub WebSocket host and re
 
   assert.deepEqual(h.subscriptions, ['session-1', 'session-2']);
   await h.client.stop();
+});
+
+
+test('accepts Twitch documented reconnect URLs without an explicit /ws path and preserves the URL unchanged', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  const reconnectUrl = 'wss://eventsub.wss.twitch.tv?opaque_reconnect_token=keep-exactly';
+  h.sockets[0]!.message({
+    metadata: { message_id: 'reconnect-root-path', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: reconnectUrl } },
+  });
+
+  await waitFor(() => h.sockets.length === 2);
+  assert.equal(h.sockets[1]?.url, reconnectUrl);
+  h.sockets[1]!.message(welcome('session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && h.sockets[0]!.sentClose.length === 1);
+  assert.deepEqual(h.subscriptions, ['session-1']);
+  await h.client.stop();
+});
+
+test('rejects EventSub reconnect URLs on non-standard ports even on the official hostname', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  h.sockets[0]!.message({
+    metadata: { message_id: 'reconnect-untrusted-port', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv:444/ws?token=x' } },
+  });
+
+  await waitFor(() => h.sockets.length === 2);
+  assert.equal(h.sockets[1]?.url, TWITCH_EVENTSUB_WEBSOCKET_URL);
+  h.sockets[1]!.message(welcome('session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && h.subscriptions.length === 2);
+  await h.client.stop();
+});
+
+
+test('keeps the active session healthy when a graceful reconnect candidate closes before Welcome', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  const active = h.sockets[0]!;
+  active.message(welcome('session-1'));
+  await started;
+
+  active.message({
+    metadata: { message_id: 'reconnect-candidate-fails', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv?token=graceful-handoff' } },
+  });
+  await waitFor(() => h.sockets.length === 2);
+  h.sockets[1]!.serverClose(1006, 'candidate connection failed');
+
+  await waitFor(() => h.client.getState() === 'connected');
+  active.message(chatNotification('message-after-candidate-failed', 'chat-after-candidate-failed'));
+  await waitFor(() => h.messages.length === 1);
+  assert.equal(h.messages[0]?.messageId, 'chat-after-candidate-failed');
+  assert.deepEqual(h.subscriptions, ['session-1']);
+  await h.client.stop();
+});
+
+
+test('retries after the initial WebSocket constructor throws transiently', async () => {
+  const sockets: FakeSocket[] = [];
+  let factoryCalls = 0;
+  const client = new TwitchEventSubClient({
+    botUserId: 'bot-1',
+    broadcasterUserId: 'broadcaster-1',
+    reconnectBaseDelayMs: 5,
+    reconnectMaxDelayMs: 20,
+    welcomeTimeoutMs: 500,
+  }, {
+    createChatMessageSubscription: async () => undefined,
+    onChatMessage: () => undefined,
+  }, (url) => {
+    factoryCalls += 1;
+    if (factoryCalls === 1) throw new Error('temporary constructor failure');
+    const socket = new FakeSocket(url);
+    sockets.push(socket);
+    return socket;
+  });
+
+  await assert.rejects(client.start(), /temporary constructor failure/);
+  await waitFor(() => sockets.length === 1);
+  sockets[0]!.message(welcome('session-after-retry'));
+  await waitFor(() => client.getState() === 'connected');
+  assert.equal(factoryCalls, 2);
+  await client.stop();
+});
+
+test('preserves the current socket if constructing the graceful handoff socket throws', async () => {
+  const sockets: FakeSocket[] = [];
+  let factoryCalls = 0;
+  const messages: NormalizedTwitchChatMessage[] = [];
+  const subscriptions: string[] = [];
+  const client = new TwitchEventSubClient({
+    botUserId: 'bot-1',
+    broadcasterUserId: 'broadcaster-1',
+    reconnectBaseDelayMs: 5,
+    reconnectMaxDelayMs: 20,
+    welcomeTimeoutMs: 500,
+  }, {
+    createChatMessageSubscription: async (id) => { subscriptions.push(id); },
+    onChatMessage: (message) => { messages.push(message); },
+  }, (url) => {
+    factoryCalls += 1;
+    if (factoryCalls === 2) throw new Error('temporary handoff constructor failure');
+    const socket = new FakeSocket(url);
+    sockets.push(socket);
+    return socket;
+  });
+
+  const started = client.start();
+  sockets[0]!.message(welcome('session-1'));
+  await started;
+
+  sockets[0]!.message({
+    metadata: { message_id: 'reconnect-create-fails', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv?token=handoff' } },
+  });
+  await waitFor(() => client.getState() === 'connected');
+
+  sockets[0]!.message(chatNotification('message-after-handoff-constructor-failed'));
+  await waitFor(() => messages.length === 1);
+  assert.equal(messages[0]?.messageId, 'chat-message-1');
+
+  sockets[0]!.serverClose(4004, 'graceful reconnect expired');
+  await waitFor(() => sockets.length === 2);
+  sockets[1]!.message(welcome('session-2'));
+  await waitFor(() => client.getState() === 'connected' && subscriptions.length === 2);
+  assert.equal(factoryCalls, 3);
+  await client.stop();
+});
+
+
+test('stops reconnect attempts when subscription creation requires OAuth reauthorization', async () => {
+  const h = createHarness({
+    subscribe: async () => {
+      throw new TwitchEventSubApiError('reauth_required', 401);
+    },
+  });
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-reauth-required'));
+
+  await assert.rejects(started, /reauth_required/);
+  assert.equal(h.client.getState(), 'error');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(h.sockets.length, 1);
 });
