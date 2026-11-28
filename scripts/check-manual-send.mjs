@@ -38,7 +38,7 @@ assert.equal(calls.at(-1)[2].details.source, 'smart_reply');
 assert.equal(calls.find(([name]) => name === 'addBotSentMessage')[2].source, 'smart_reply');
 assert.ok(!calls.some(([name]) => name === 'addSentMessage'));
 
-reset({ multiBotEnabled: true, platform: 'kick', bots: [bot('wrong', 'kick'), bot('inactive', 'kick', false), bot('valid')] });
+reset({ multiBotEnabled: true, platform: 'kick', bots: [bot('wrong', 'joystick'), bot('inactive', 'kick', false), bot('valid')] });
 await send();
 assert.equal(deliveries[0].botId, 'valid');
 await assert.rejects(send({ botId: 'wrong' }), /active, signed-in bot/);

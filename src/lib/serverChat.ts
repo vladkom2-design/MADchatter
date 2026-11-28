@@ -1,4 +1,5 @@
 import { resolveServerApiUrl } from "./serverApi";
+import { SendCancelledError } from "./sendCancellation";
 
 export interface ServerChatBadge {
   setId: string;
@@ -293,6 +294,7 @@ export async function sendServerChatMessage(
       ...(options.signal ? { signal: options.signal } : {}),
     });
   } catch {
+    if (options.signal?.aborted) throw new SendCancelledError();
     throw new ServerChatRequestError('api_unavailable', 'Сервер чата временно недоступен.', 0);
   }
 

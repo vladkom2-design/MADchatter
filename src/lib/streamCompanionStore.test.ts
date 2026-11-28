@@ -137,6 +137,7 @@ scenario("Sensor stages veto stale output while the surviving lane stays useful"
 });
 scenario("Uncertain mixed audio cannot train spoken engagement; attributable source can", () => {
   streamCompanion.reset(); spokenCallouts.reset("alpha");
+  store.getState().setPlatform("kick");
   store.setState({ multiBotEnabled: false, bots: [], chatLog: [], perceptionSummary: null });
   (window as any).__serverTwitchIdentity = { username: "fixturebot", userId: "local1" };
   const sentAt = Date.now() - 1000;
@@ -152,7 +153,6 @@ scenario("Uncertain mixed audio cannot train spoken engagement; attributable sou
   assert.equal(streamCompanion.getSpokenEngagement(sentAt, "legacy")?.provenance, "confirmed_spoken_response");
 });
 scenario("UI's direct roster actions invalidate permission while retaining real usage", () => {
-  store.getState().setPlatform("kick");
   store.getState().enableMultiBot();
   assert.equal(getCompanionReceipt().eligible, false);
   const controls = { enabled: true, paused: false, stopped: false, quiet: false, offline: false, eventFloor: false, humanConversation: false, minCooldownMs: 15_000 };

@@ -33,7 +33,7 @@ globalThis.fetch = async (url, options) => {
   return kickDeliver(JSON.parse(options.body).content);
 };
 const { sendServerChatMessage, ServerChatRequestError, kickSendManager, joystickSendManager } = await import(
-  `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text + '\\n//# sourceURL=platform-send-fixture.mjs').toString('base64')}`
+  `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text + String.fromCharCode(10) + '//# sourceURL=platform-send-fixture.mjs').toString('base64')}`
 );
 let scenarios = 0;
 

@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { getEventListeners } from 'node:events';
 
-// Real send managers, routing, store, session scopes and retry queue. All I/O
-// terminates at these local fakes; no authenticated connection is created.
+// Exercise the real Dashboard send coordinator and store against local
+// cancellable provider adapters. Twitch is represented by the authenticated
+// server API adapter; no browser TMI client or live provider I/O is created.
 const storage = new Map();
 globalThis.localStorage = {
   getItem: key => storage.get(key) ?? null,
@@ -14,281 +12,274 @@ globalThis.localStorage = {
   removeItem: key => storage.delete(key),
 };
 globalThis.window = Object.assign(new EventTarget(), { localStorage });
-const fx = globalThis.__sendTest = { clients: [], writes: [], requests: [] };
+const fx = globalThis.__sendTest = {
+  session: { username: 'fixture', userId: 'owner-1' },
+  kickSession: { username: 'kick-fixture', userId: 'kick-1', accessToken: 'local-only' },
+  requests: [],
+  writes: [],
+  completions: [],
+  kickWrites: [],
+  joystickWrites: [],
+};
+const mocks = {
+  sonner: `export const toast = { error() {}, info() {}, success() {}, warning() {} };`,
+  serverTwitchAuth: `
+    export function getServerTwitchIdentity() { return globalThis.__sendTest.session; }
+    export async function refreshServerTwitchAuth() {}
+  `,
+  serverChat: `
+    export class ServerChatRequestError extends Error {
+      constructor(code, message, status) { super(message); this.code = code; this.status = status; }
+    }
+    export async function sendServerChatMessage(input, options = {}) {
+      const f = globalThis.__sendTest;
+      const signal = options.signal;
+      f.requests.push({ input, signal });
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => signal?.removeEventListener('abort', cancel);
+        const cancel = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new f.Cancelled());
+        };
+        const complete = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          f.writes.push(input.message);
+          resolve({ status: 'sent', messageId: 'fixture-server-message' });
+        };
+        f.completions.push(complete);
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
+      });
+    }
+  `,
+  kick: `
+    export function getKickSession() { return globalThis.__sendTest.kickSession; }
+    export async function sendKickMessage(channel, message, signal) {
+      if (signal?.aborted) throw new globalThis.__sendTest.Cancelled();
+      globalThis.__sendTest.kickWrites.push({ botId: null, channel, message });
+    }
+    export async function sendKickMessageAsBot(botId, channel, message, signal) {
+      if (signal?.aborted) throw new globalThis.__sendTest.Cancelled();
+      globalThis.__sendTest.kickWrites.push({ botId, channel, message });
+    }
+  `,
+  joystick: `
+    export function getJoystickSession() {
+      return { username: 'joystick-fixture', channelId: 'joystick-1' };
+    }
+    export async function sendJoystickMessage(channel, message, client, signal) {
+      if (signal?.aborted) throw new globalThis.__sendTest.Cancelled();
+      globalThis.__sendTest.joystickWrites.push({ channel, message });
+    }
+  `,
+};
+const stdin = [
+  "export { useAppStore } from './src/store';",
+  "export { getPlatformSendFn } from './src/lib/platformSend';",
+  "export { SendCancelledError } from './src/lib/sendCancellation';",
+  "export { createAutoForgeExecutionGuard } from './src/lib/sessionScope';",
+].join(String.fromCharCode(10));
 const bundle = await build({
-  stdin: { contents: `
-    export { useAppStore } from './src/store';
-    export { getPlatformSendFn } from './src/lib/platformSend';
-    export { tmiSendManager, sendGuard, setTwitchSession } from './src/lib/twitch';
-    export { kickSendManager, setKickSession, getKickSession } from './src/lib/kick';
-    export { joystickSendManager } from './src/lib/joystick';
-    export { MessageQueue } from './src/lib/messageQueue';
-    export { SendCancelledError } from './src/lib/sendCancellation';
-    export { createAutoForgeExecutionGuard } from './src/lib/sessionScope';
-    export { sendManualMessage } from './src/lib/manualSend';
-  `, resolveDir: process.cwd() },
-  bundle: true, write: false, platform: 'node', format: 'esm', packages: 'external',
+  stdin: { contents: stdin, resolveDir: process.cwd() },
+  bundle: true,
+  write: false,
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
   define: { 'import.meta.env': '{}' },
-  plugins: [{ name: 'local-delivery', setup(builder) {
-    builder.onResolve({ filter: /^(tmi\.js|sonner)$/ }, ({ path }) => ({ path, namespace: 'fake' }));
-    builder.onLoad({ filter: /.*/, namespace: 'fake' }, ({ path }) => ({ contents:
-      path === 'sonner' ? 'export const toast = { error() {}, info() {}, success() {}, warning() {} };'
-        : `import { EventEmitter } from 'node:events';
-          export default { Client: class extends EventEmitter {
-            constructor(options) { super(); this.channel = options.channels[0]; globalThis.__sendTest.clients.push(this); }
-            connect() { return globalThis.__sendTest.connect(this); }
-            disconnect() { this.emit('disconnected'); return Promise.resolve(); }
-            say(channel, message) { return globalThis.__sendTest.write('say', message); }
-            raw(message) { return globalThis.__sendTest.write('raw', message); }
-          } };`,
-    }));
-  } }],
+  plugins: [{
+    name: 'local-send-boundaries',
+    setup(builder) {
+      builder.onResolve({
+        filter: /^(sonner|\.\/serverChat|\.\/serverTwitchAuth|\.\/kick|\.\/joystick)$/,
+      }, ({ path }) => ({ path, namespace: 'send-fixture' }));
+      builder.onLoad({ filter: /.*/, namespace: 'send-fixture' }, ({ path }) => ({
+        contents: mocks[path.replace(/^\.\//, '')] ?? mocks[path],
+        loader: 'js',
+      }));
+    },
+  }],
 });
-const workspace = resolve(process.cwd());
-const directory = await mkdtemp(join(workspace, '.send-cancellation-check-'));
-let api;
-try {
-  const outfile = join(directory, 'fixture.mjs');
-  await writeFile(outfile, bundle.outputFiles[0].text);
-  api = await import(pathToFileURL(outfile).href);
-} finally {
-  if (dirname(resolve(directory)) !== workspace) throw new Error('Unexpected test output directory');
-  await rm(directory, { recursive: true, force: true });
-}
+const source = bundle.outputFiles[0].text;
+const api = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 const { useAppStore: store, getPlatformSendFn: send, SendCancelledError: Cancelled } = api;
+fx.Cancelled = Cancelled;
 const initial = store.getState();
 let activeSubscriptions = 0;
-const subscribe = store.subscribe;
+const originalSubscribe = store.subscribe;
 store.subscribe = listener => {
   activeSubscriptions++;
-  const unsubscribe = subscribe(listener);
+  const unsubscribe = originalSubscribe(listener);
   return () => { activeSubscriptions--; unsubscribe(); };
 };
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-function abortable(signal) {
-  return new Promise((_, reject) => {
-    const cancel = () => reject(new DOMException('Aborted', 'AbortError'));
-    if (signal.aborted) cancel(); else signal.addEventListener('abort', cancel, { once: true });
-  });
-}
+
 async function reset(platform = 'twitch') {
-  await api.tmiSendManager.disconnect();
   store.setState(initial, true);
-  store.setState({ platform, multiBotEnabled: false, sessionRevision: 0 });
+  store.setState({
+    platform,
+    sessionRevision: 0,
+    multiBotEnabled: false,
+    botsGlobalStop: false,
+    autoForgeEnabled: false,
+    autoForgeAutoCheckEnabled: false,
+  });
   store.getState().updateStreamMetadata({ channelName: 'alpha' });
-  api.setTwitchSession({ username: 'fixture', userId: '1', accessToken: 'local-only' });
-  api.setKickSession({ username: 'fixture', userId: '1', accessToken: 'local-only' });
-  for (const manager of [api.sendGuard, api.kickSendManager, api.joystickSendManager]) {
-    manager.sendTimestamps = []; manager.recentMessages.clear();
-  }
-  api.kickSendManager.channelInfoCache.clear();
-  fx.clients = []; fx.writes = []; fx.requests = [];
-  fx.connect = client => { queueMicrotask(() => client.emit('join', '#' + client.channel, 'fixture', true)); return Promise.resolve(); };
-  fx.write = async (kind, message) => { fx.writes.push({ kind, message }); };
-  fx.fetch = async url => String(url).includes('/channels/')
-    ? Response.json({ chatroom: { id: 2 }, user_id: 3 }) : Response.json({});
-  globalThis.fetch = (url, options = {}) => { fx.requests.push({ url: String(url), signal: options.signal }); return fx.fetch(url, options); };
+  fx.session = { username: 'fixture', userId: 'owner-1' };
+  fx.requests = [];
+  fx.writes = [];
+  fx.completions = [];
+  fx.kickWrites = [];
+  fx.joystickWrites = [];
+  storage.clear();
 }
+
 let passed = 0;
 async function scenario(name, run) {
   await run();
   assert.equal(activeSubscriptions, 0, 'store subscriptions must be released');
-  assert.equal(getEventListeners(window, 'storage').length, 0);
-  assert.equal(getEventListeners(window, 'send-identity-changed').length, 0);
-  passed++; console.log(`PASS ${name}`);
+  assert.equal(getEventListeners(window, 'storage').length, 0, 'storage listener must be released');
+  assert.equal(getEventListeners(window, 'send-identity-changed').length, 0, 'identity listener must be released');
+  passed++;
+  console.log('PASS ' + name);
+}
+function completeNext() {
+  const complete = fx.completions.shift();
+  assert.ok(complete, 'an in-flight server send should be registered');
+  complete();
 }
 
-await scenario('STOP cancels an admitted rate wait even after immediate resume', async () => {
+await scenario('Twitch sends through the server adapter using a safe identity', async () => {
   await reset();
-  api.sendGuard.sendTimestamps = Array(20).fill(Date.now());
-  const pending = assert.rejects(send('twitch')('alpha', 'stopped while waiting'), Cancelled);
+  const pending = send('twitch')('alpha', 'server-owned send');
   await tick();
+  assert.equal(fx.requests.length, 1);
+  assert.deepEqual(fx.requests[0].input, { message: 'server-owned send' });
+  assert.ok(fx.requests[0].signal instanceof AbortSignal);
+  completeNext();
+  await pending;
+  assert.deepEqual(fx.writes, ['server-owned send']);
+});
+
+await scenario('an absent server identity blocks Twitch sends before the API', async () => {
+  await reset();
+  fx.session = null;
+  await assert.rejects(send('twitch')('alpha', 'must not send'), /server-managed Twitch account/i);
+  assert.equal(fx.requests.length, 0);
+});
+
+await scenario('Twitch per-bot sends are rejected; one owner identity is authoritative', async () => {
+  await reset();
+  await assert.rejects(send('twitch', 'legacy-twitch-slot')('alpha', 'must not send'), /server-managed Twitch account/i);
+  assert.equal(fx.requests.length, 0);
+});
+
+await scenario('global STOP blocks automation but permits explicit manual delivery', async () => {
+  await reset();
+  store.getState().setBotsGlobalStop(true);
+  await assert.rejects(send('twitch')('alpha', 'blocked automation'), Cancelled);
+  assert.equal(fx.requests.length, 0);
+  const pending = send('twitch', undefined, { bypassGlobalStop: true })('alpha', 'operator message');
+  await tick();
+  completeNext();
+  await pending;
+  assert.deepEqual(fx.writes, ['operator message']);
+});
+
+await scenario('STOP permanently cancels an active request even after immediate resume', async () => {
+  await reset();
+  const pending = assert.rejects(send('twitch')('alpha', 'stopped in flight'), Cancelled);
+  await tick();
+  assert.equal(fx.requests.length, 1);
   store.getState().setBotsGlobalStop(true);
   store.getState().setBotsGlobalStop(false);
   await pending;
-  assert.equal(fx.writes.length, 0);
+  assert.deepEqual(fx.writes, []);
 });
-await scenario('STOP blocks automation but preserves explicit manual delivery', async () => {
-  await reset(); store.getState().setBotsGlobalStop(true);
-  await assert.rejects(send('twitch')('alpha', 'blocked'), Cancelled);
-  await send('twitch', undefined, { bypassGlobalStop: true })('alpha', 'operator message');
-  assert.deepEqual(fx.writes.map(w => w.message), ['operator message']);
+
+await scenario('external cancellation aborts the server request and prevents delivery', async () => {
+  await reset();
+  const controller = new AbortController();
+  const pending = assert.rejects(send('twitch')('alpha', 'cancelled', controller.signal), Cancelled);
+  await tick();
+  controller.abort();
+  await pending;
+  assert.deepEqual(fx.writes, []);
 });
-await scenario('STOP permanently invalidates an active AutoForge run', async () => {
-  await reset(); store.setState({ autoForgeEnabled: true });
+
+await scenario('channel change cancels an in-flight server send', async () => {
+  await reset();
+  const pending = assert.rejects(send('twitch')('alpha', 'old channel'), Cancelled);
+  await tick();
+  store.getState().updateStreamMetadata({ channelName: 'beta' });
+  await pending;
+  assert.deepEqual(fx.writes, []);
+});
+
+await scenario('server identity replacement cancels an in-flight request', async () => {
+  await reset();
+  const pending = assert.rejects(send('twitch')('alpha', 'old identity'), Cancelled);
+  await tick();
+  fx.session = { username: 'replacement', userId: 'owner-2' };
+  window.dispatchEvent(new Event('send-identity-changed'));
+  await pending;
+  assert.deepEqual(fx.writes, []);
+});
+
+await scenario('AutoForge OFF/ON keeps cancellation sticky for the active request', async () => {
+  await reset();
+  store.setState({ autoForgeEnabled: true, autoForgeAutoCheckEnabled: true });
   const guard = api.createAutoForgeExecutionGuard(() => true);
-  store.getState().setBotsGlobalStop(true); store.getState().setBotsGlobalStop(false);
-  assert.equal(guard.isCurrent(), false); assert.equal(guard.signal.aborted, true);
+  const pending = assert.rejects(send('twitch')('alpha', 'autoforge request', guard.signal), Cancelled);
+  await tick();
+  store.getState().setAutoForgeEnabled(false);
+  store.getState().setAutoForgeEnabled(true);
+  await pending;
   guard.dispose();
+  assert.equal(guard.signal.aborted, true);
+  assert.deepEqual(fx.writes, []);
 });
-await scenario('Twitch connection cancellation prevents late join/send and permits recovery', async () => {
-  await reset(); const connected = deferred(); fx.connect = () => connected.promise;
-  const controller = new AbortController();
-  const pending = assert.rejects(send('twitch')('alpha', 'withdrawn', controller.signal), Cancelled);
-  await tick(); const retired = fx.clients[0]; controller.abort(); await pending; await tick();
-  assert.equal(retired.listenerCount('join'), 0);
-  fx.connect = client => { queueMicrotask(() => client.emit('join', '#alpha', 'fixture', true)); return Promise.resolve(); };
-  await send('twitch')('alpha', 'new');
-  connected.resolve(); retired.emit('join', '#alpha', 'fixture', true); retired.emit('disconnected'); await tick();
-  assert.equal(api.tmiSendManager.getState(), 'connected');
-  assert.deepEqual(fx.writes.map(w => w.message), ['new']);
-});
-await scenario('Twitch socket connection alone cannot admit a send before self-join', async () => {
-  await reset(); fx.connect = async client => { client.emit('connected'); };
-  const controller = new AbortController();
-  const pending = assert.rejects(send('twitch')('alpha', 'waiting for join', controller.signal), Cancelled);
-  await tick(); assert.equal(fx.writes.length, 0); controller.abort(); await pending; await tick();
-  assert.equal(fx.clients[0].listenerCount('join'), 0);
-});
-await scenario('Twitch synchronous connect failure leaves the manager reusable', async () => {
-  await reset(); fx.connect = () => { throw new Error('local connect failure'); };
-  await assert.rejects(send('twitch')('alpha', 'failed connection'), /local connect failure/);
-  fx.connect = client => { queueMicrotask(() => client.emit('join', '#alpha', 'fixture', true)); return Promise.resolve(); };
-  await send('twitch')('alpha', 'recovered');
-  assert.deepEqual(fx.writes.map(w => w.message), ['recovered']);
-});
-await scenario('Twitch join deadline retires listeners and a later request can reconnect', async () => {
-  await reset(); fx.connect = async () => {};
-  const realTimer = globalThis.setTimeout;
-  let timeout;
-  globalThis.setTimeout = (callback, ms, ...args) => ms === 8000
-    ? (timeout = callback, realTimer(() => {}, 8000)) : realTimer(callback, ms, ...args);
-  try {
-    const pending = assert.rejects(send('twitch')('alpha', 'join timeout'), /within 8 seconds/);
-    await tick(); timeout(); await pending;
-    assert.equal(fx.clients[0].listenerCount('join'), 0);
-    assert.equal(api.tmiSendManager.getState(), 'error');
-  } finally { globalThis.setTimeout = realTimer; }
-  fx.connect = client => { queueMicrotask(() => client.emit('join', '#alpha', 'fixture', true)); return Promise.resolve(); };
-  await send('twitch')('alpha', 'after timeout');
-});
-await scenario('Twitch cancelled raw reply does not fall back to say', async () => {
-  await reset(); const write = deferred(); fx.write = async kind => { fx.writes.push({ kind }); return write.promise; };
-  const controller = new AbortController();
-  const pending = assert.rejects(api.tmiSendManager.send('alpha', 'reply', 'parent', controller.signal), Cancelled);
-  await tick(); controller.abort(); write.reject(new Error('raw failed')); await pending;
-  assert.deepEqual(fx.writes.map(w => w.kind), ['raw']);
-});
-for (const change of ['channel round trip', 'mode round trip', 'base identity']) {
-  await scenario(`routing cancels queued send on ${change}`, async () => {
-    await reset(); const write = deferred(); fx.write = () => write.promise;
-    const first = assert.rejects(send('twitch')('alpha', 'in flight'), Cancelled);
-    await tick();
-    const queued = assert.rejects(send('twitch')('alpha', 'queued'), Cancelled);
-    if (change === 'channel round trip') {
-      store.getState().updateStreamMetadata({ channelName: 'beta' });
-      store.getState().updateStreamMetadata({ channelName: 'alpha' });
-    } else if (change === 'mode round trip') { store.setState({ multiBotEnabled: true }); store.setState({ multiBotEnabled: false }); }
-    else api.setTwitchSession({ username: 'replacement', userId: '2', accessToken: 'local-only' });
-    await Promise.all([first, queued]); write.resolve(); await tick();
-    assert.equal(api.sendGuard.getRateStatus().used, 1, 'queued cancellation uses no capacity');
+
+await scenario('Kick multi-bot delivery remains local and independent', async () => {
+  await reset('kick');
+  const botId = store.getState().addBot({
+    label: 'Kick fixture',
+    platform: 'kick',
+    active: true,
+    session: { username: 'kick-bot', userId: 'kick-bot-1', accessToken: 'local-only' },
   });
-}
-await scenario('per-bot identity replacement cancels connection preparation', async () => {
-  await reset(); store.setState({ multiBotEnabled: true });
-  const botId = store.getState().addBot({ label: 'Fixture', active: true, platform: 'twitch', session: { username: 'bot', userId: '1', accessToken: 'local-only' } });
-  const connect = deferred(); fx.connect = () => connect.promise;
-  const pending = assert.rejects(send('twitch', botId)('alpha', 'old identity'), Cancelled);
-  await tick(); store.setState({ bots: store.getState().bots.map(bot => ({ ...bot, session: { ...bot.session, userId: 'replacement' } })) });
-  await pending; connect.resolve(); await tick(); assert.equal(fx.writes.length, 0);
+  store.setState({ multiBotEnabled: true });
+  await send('kick', botId)('alpha', 'kick message');
+  assert.deepEqual(fx.kickWrites, [{ botId, channel: 'alpha', message: 'kick message' }]);
+  assert.equal(fx.requests.length, 0);
 });
-await scenario('an initially inactive bot cannot enter delivery', async () => {
-  await reset(); store.setState({ multiBotEnabled: true });
-  const botId = store.getState().addBot({ label: 'Inactive', active: false, platform: 'twitch', session: { username: 'bot', userId: '1', accessToken: 'local-only' } });
-  await assert.rejects(send('twitch', botId)('alpha', 'inactive'), Cancelled);
-  assert.equal(fx.clients.length, 0);
+
+await scenario('Joystick keeps its existing browser-side send path', async () => {
+  await reset('joystick');
+  window.__joystickChatClient = { getChannelId: () => 'joystick-1', sendMessage: () => true };
+  await send('joystick')('alpha', 'joystick message');
+  assert.deepEqual(fx.joystickWrites, [{ channel: 'alpha', message: 'joystick message' }]);
+  assert.equal(fx.requests.length, 0);
+  delete window.__joystickChatClient;
 });
-await scenario('AutoForge off/on propagates sticky cancellation to rate waits', async () => {
-  await reset(); store.setState({ autoForgeEnabled: true });
-  const guard = api.createAutoForgeExecutionGuard(() => true);
-  api.sendGuard.sendTimestamps = Array(20).fill(Date.now());
-  const pending = assert.rejects(send('twitch')('alpha', 'waiting', guard.signal), Cancelled);
-  await tick(); store.getState().setAutoForgeEnabled(false); store.getState().setAutoForgeEnabled(true);
-  await pending; guard.dispose(); assert.equal(guard.signal.aborted, true); assert.equal(fx.writes.length, 0);
-});
-for (const stage of ['lookup', 'direct', 'proxy', 'refresh', 'initial refresh']) {
-  await scenario(`Kick cancellation during ${stage} prevents later fallback/retry`, async () => {
-    await reset('kick');
-    api.setKickSession({ username: 'fixture', userId: '1', accessToken: 'local-only', refreshToken: 'local-refresh', ...(stage === 'initial refresh' ? { expiresAt: 1 } : {}) });
-    let reached = false;
-    fx.fetch = async (url, options) => {
-      const path = String(url);
-      const lookup = path.includes('/channels/');
-      const direct = path.includes('api.kick.com') && path.endsWith('/chat');
-      const refresh = path.endsWith('/refresh');
-      if ((stage === 'lookup' && lookup) || (stage === 'direct' && direct) ||
-        (stage === 'proxy' && !direct && path.endsWith('/chat')) || ((stage === 'refresh' || stage === 'initial refresh') && refresh)) {
-        reached = true; return abortable(options.signal);
-      }
-      if (lookup) return Response.json({ chatroom: { id: 2 }, user_id: 3 });
-      return new Response('', { status: 401 });
-    };
-    const controller = new AbortController();
-    const pending = assert.rejects(send('kick')('alpha', 'cancel-' + stage, controller.signal), Cancelled);
-    await tick(); assert.ok(reached); const count = fx.requests.length;
-    controller.abort(); await pending; await tick();
-    assert.equal(fx.requests.length, count);
-    assert.ok(fx.requests.every(request => request.signal instanceof AbortSignal));
-    assert.equal(api.getKickSession().accessToken, 'local-only');
-  });
-}
-await scenario('Kick ordinary proxy fallback and refresh retry remain available', async () => {
-  await reset('kick'); api.setKickSession({ username: 'fixture', userId: '1', accessToken: 'local-only', refreshToken: 'local-refresh' });
-  let chats = 0;
-  fx.fetch = async url => {
-    if (String(url).includes('/channels/')) return Response.json({ chatroom: { id: 2 }, user_id: 3 });
-    if (String(url).endsWith('/refresh')) return Response.json({ access_token: 'local-renewed' });
-    chats++; return new Response('', { status: chats < 3 ? 401 : 200 });
-  };
-  await send('kick')('alpha', 'normal retry'); assert.equal(chats, 3); assert.equal(api.getKickSession().accessToken, 'local-renewed');
-});
-await scenario('Kick late confirmed success preserves duplicate protection after cancellation', async () => {
-  await reset('kick'); const response = deferred();
-  fx.fetch = async url => String(url).includes('/channels/')
-    ? Response.json({ chatroom: { id: 2 }, user_id: 3 }) : response.promise;
+
+await scenario('retrying after a cancelled send uses a fresh authenticated request', async () => {
+  await reset();
   const controller = new AbortController();
-  const pending = assert.rejects(send('kick')('alpha', 'confirmed', controller.signal), Cancelled);
-  await tick(); controller.abort(); await pending;
-  response.resolve(Response.json({})); await tick();
-  await assert.rejects(send('kick')('alpha', 'confirmed'), /Duplicate message/);
-  assert.equal(fx.requests.filter(request => request.url.endsWith('/chat')).length, 1);
+  const first = assert.rejects(send('twitch')('alpha', 'retry me', controller.signal), Cancelled);
+  await tick();
+  controller.abort();
+  await first;
+  const second = send('twitch')('alpha', 'retry me');
+  await tick();
+  completeNext();
+  await second;
+  assert.deepEqual(fx.writes, ['retry me']);
 });
-await scenario('Joystick cancelled rate wait never writes to WebSocket', async () => {
-  await reset('joystick'); api.joystickSendManager.sendTimestamps = Array(20).fill(Date.now());
-  window.__joystickChatClient = { getChannelId: () => 'fixture', sendMessage: () => { assert.fail('cancelled WebSocket send'); } };
-  const controller = new AbortController();
-  const pending = assert.rejects(send('joystick')('alpha', 'waiting', controller.signal), Cancelled);
-  await tick(); controller.abort(); await pending;
-  assert.equal(api.joystickSendManager.getRateStatus().used, 20);
-});
-await scenario('retry queue clear cancels active wait and abandons ready snapshot', async () => {
-  await reset(); api.sendGuard.sendTimestamps = Array(20).fill(Date.now());
-  const queue = new api.MessageQueue(); queue.enqueue('first', 'alpha', 'twitch'); queue.enqueue('second', 'alpha', 'twitch');
-  const processing = queue.processQueue(); await tick(); queue.clear(); await processing;
-  assert.equal(queue.getDepth(), 0); assert.equal(fx.writes.length, 0);
-  api.sendGuard.sendTimestamps = [];
-  queue.enqueue('new', 'alpha', 'twitch'); await queue.processQueue(); assert.equal(queue.getDepth(), 0);
-  assert.deepEqual(fx.writes.map(w => w.message), ['new']);
-});
-await scenario('session-cancelled retry entry is dropped rather than scheduled again', async () => {
-  await reset(); api.sendGuard.sendTimestamps = Array(20).fill(Date.now());
-  const queue = new api.MessageQueue(); queue.enqueue('old', 'alpha', 'twitch');
-  queue.enqueue('also old', 'alpha', 'twitch');
-  const pending = queue.processQueue(); await tick(); store.getState().updateStreamMetadata({ channelName: 'beta' }); await pending;
-  assert.equal(queue.getDepth(), 0); assert.equal(fx.writes.length, 0);
-});
-await scenario('manual cancellation leaves history untouched and releases its pending-send lock', async () => {
-  await reset(); api.sendGuard.sendTimestamps = Array(20).fill(Date.now());
-  const before = store.getState().sentMessages.length;
-  const pending = assert.rejects(api.sendManualMessage({ channel: 'alpha', message: 'manual fixture' }), Cancelled);
-  await tick(); api.setTwitchSession(null); await pending;
-  assert.equal(store.getState().sentMessages.length, before);
-  api.setTwitchSession({ username: 'fixture', userId: '1', accessToken: 'local-only' });
-  api.sendGuard.sendTimestamps = [];
-  await api.sendManualMessage({ channel: 'alpha', message: 'manual fixture' });
-  assert.equal(store.getState().sentMessages.length, before + 1);
-  assert.deepEqual(fx.writes.map(w => w.message), ['manual fixture']);
-});
-await api.tmiSendManager.disconnect();
-console.log(`${passed} send-cancellation integration scenarios passed; zero network calls.`);
+
+console.log(passed + ' send-cancellation integration scenarios passed; no live provider calls.');

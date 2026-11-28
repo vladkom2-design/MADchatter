@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { SendCancelledError } from './sendCancellation';
 import test from 'node:test';
 
 import {
@@ -217,5 +218,23 @@ test('sendServerChatMessage returns safe API error codes without exposing creden
     }),
     (error: unknown) => error instanceof ServerChatRequestError &&
       error.code === 'chat_session_unavailable' && error.status === 409,
+  );
+});
+
+
+test("aborted send requests remain cancellation and are not rewritten as API outages", async () => {
+  const controller = new AbortController();
+  await assert.rejects(
+    sendServerChatMessage(
+      { message: "cancel this request" },
+      {
+        signal: controller.signal,
+        fetchImplementation: async () => {
+          controller.abort();
+          throw new DOMException("The operation was aborted", "AbortError");
+        },
+      },
+    ),
+    SendCancelledError,
   );
 });
