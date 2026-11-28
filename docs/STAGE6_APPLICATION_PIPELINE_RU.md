@@ -295,3 +295,26 @@ System prompt decision и generation различаются. Decision prompt з�
 - typecheck, unit suites, production build, Docker/Compose and full Foundation CI;
 - no live AI provider, Twitch API, outbox consumption or chat send in CI.
 
+
+## 13. Slice 6.4 acceptance
+
+**Slice 6.4 accepted by code and CI — 2026-11-28.**
+
+Implemented §ChannelDecisionGenerationPipeline§ with a two-call model flow:
+- a structured decision pass selects one action, confidence, rationale, bounded next-evaluation interval and context evidence IDs;
+- a separate generation pass creates one draft for ordinary actions or up to three candidates for §full_forge§;
+- deterministic gates block global STOP, inactive bot authorization, disconnected chat, own-bot events, and manual quiet/direct-only participation without a direct address;
+- strict Zod validation rejects invalid action/intent pairs, unknown evidence IDs, extra fields, oversized/duplicate candidates, em dash and Unicode pictographic emoji;
+- token usage is aggregated across both passes; provider cancellation/errors remain distinguishable.
+
+Verified:
+- Dashboard regression suites: **76/76**;
+- Server unit tests: **166 passed, 0 failed**;
+- PostgreSQL/Redis integration batch: **10 passed, 0 failed**;
+- Dashboard and Server typechecks and production builds;
+- Docker image build, Compose validation and AI credential boundary assertions;
+- PostgreSQL migrations **4/4**, idempotent rerun, Redis OAuth state/replay and API/Runtime readiness.
+
+**CI:** [GitHub Actions run 46182108306](https://github.com/vladkom2-design/MADchatter/actions/runs/46182108306), code commit §777ddc2efafdf06d54135e4341966869d4280302§, completed with **success**.
+
+This acceptance does not start an application worker. No live AI provider, Twitch API, production outbox consumption or chat send was performed. Decisions and generated candidates are not persisted as durable decision records; at-least-once retries could repeat model calls. Do not connect this primitive to production outbox until durable deduplication/cost-safe handoff and Slice 6.5 response policy/send intent are implemented.
