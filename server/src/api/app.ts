@@ -14,6 +14,7 @@ import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
 import { createTwitchAuthRouter } from '../auth/router.js';
 import { createDashboardChatRouter } from '../chat/dashboardChatRouter.js';
+import { createDashboardApplicationRouter } from '../application/dashboardApplicationRouter.js';
 
 export function createApiApp() {
   const app = express();
@@ -95,6 +96,16 @@ export function createApiApp() {
     dashboardOrigin,
     runtimeInternalUrl: env.RUNTIME_INTERNAL_URL,
     runtimeControlToken: env.RUNTIME_CONTROL_TOKEN,
+  }));
+  app.use(createDashboardApplicationRouter({
+    pool,
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
   }));
   app.get('/api/foundation', (_req, res) => res.status(200).json({
     name: 'MADchatter Server', phase: 'foundation', status: 'scaffold',

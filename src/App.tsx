@@ -80,6 +80,7 @@ const TutorialWalkthrough = lazy(() => import('./components/TutorialWalkthrough'
 const MemoryPanel = lazy(() => import('./components/MemoryPanel').then(m => ({ default: m.MemoryPanel })));
 const AnalyticsPanel = lazy(() => import('./components/AnalyticsPanel').then(m => ({ default: m.AnalyticsPanel })));
 const VisualHistoryOverlay = lazy(() => import('./components/VisualHistoryOverlay').then(m => ({ default: m.VisualHistoryOverlay })));
+const ServerApplicationPanel = lazy(() => import('./components/ServerApplicationPanel').then(m => ({ default: m.ServerApplicationPanel })));
 
 export default function App() {
   const [openCommand, setOpenCommand] = React.useState(false);
@@ -1132,6 +1133,7 @@ export default function App() {
       )}
 
       <AutoForgeHUD />
+      <Suspense fallback={null}><ServerApplicationPanel /></Suspense>
       <SelfSabotageHUD />
       <Suspense fallback={null}><AutoForgeReport /></Suspense>
       <Suspense fallback={null}><MemoryPanel /></Suspense>

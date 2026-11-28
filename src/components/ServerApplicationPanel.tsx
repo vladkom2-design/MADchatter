@@ -1,0 +1,358 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Activity, BrainCircuit, Check, ChevronDown, ChevronUp, CircleAlert,
+  Clock3, RefreshCw, ShieldAlert, ShieldCheck, X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { cn } from "../lib/utils";
+import { useAppStore } from "../store";
+import { useTwitchAuth } from "../hooks/useTwitchAuth";
+import {
+  getServerApplicationState,
+  updateServerApplicationSettings,
+  type ServerApplicationState,
+} from "../lib/serverApplication";
+
+function dateLabel(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : "—";
+}
+function decisionLabel(value: string | null): string {
+  if (!value) return "Решение без названия";
+  const labels: Record<string, string> = {
+    deliberate_silence: "Осознанное молчание",
+    short_reaction: "Короткая реакция",
+    emote_only: "Только эмоция",
+    quick_followup: "Короткое продолжение",
+    meta_observation: "Наблюдение",
+    full_forge: "Полный ответ",
+  };
+  return labels[value] ?? value;
+}
+function statusLabel(value: string): string {
+  const labels: Record<string, string> = {
+    suppressed: "Подавлено",
+    intent_created: "Ответ подготовлен",
+    indeterminate: "Неопределённо",
+    evaluating: "Оценивается",
+    pending: "Ожидает",
+    dispatching: "Отправляется",
+    sent: "Отправлено",
+    dropped: "Отклонено",
+    unknown: "Неизвестно",
+    cancelled: "Отменено",
+  };
+  return labels[value] ?? value;
+}
+function reasonLabel(value: string | null): string {
+  const labels: Record<string, string> = {
+    deliberate_silence: "Модель решила промолчать",
+    global_stop: "Включён глобальный STOP",
+    manual_mode: "Текущий режим участия запрещает ответ",
+    low_confidence: "Недостаточная уверенность",
+    rate_limit: "Ограничение частоты сообщений",
+    duplicate_content: "Повтор уже отправленного текста",
+    duplicate_recent_message: "Слишком похожее недавнее сообщение",
+    invalid_candidate: "Ответ не прошёл проверку",
+    candidate_too_long: "Ответ превышает лимит длины",
+    bot_authorization_unavailable: "Недоступна авторизация бота",
+    chat_not_connected: "Чат не подключён",
+    pipeline_skipped: "Обработка пропущена",
+    missing_candidate: "Нет подходящего ответа",
+    self_message: "Собственное сообщение бота",
+    session_not_active: "Сессия не активна",
+    evaluation_interrupted: "Оценка прервана",
+    lease_lost: "Потеряна аренда сессии",
+  };
+  return value ? (labels[value] ?? value) : "Причина не указана";
+}
+
+export function ServerApplicationPanel() {
+  const { account, loading: authLoading } = useTwitchAuth();
+  const platform = useAppStore((state) => state.platform);
+  const [open, setOpen] = useState(false);
+  const [expandedLog, setExpandedLog] = useState(true);
+  const [state, setState] = useState<ServerApplicationState | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setState(await getServerApplicationState());
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось загрузить состояние.";
+      setError(message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && !state && !loading) void refresh();
+  }, [open, state, loading, refresh]);
+
+  const syncDashboardSettings = async () => {
+    const current = useAppStore.getState();
+    const config = current.config;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateServerApplicationSettings({
+        persona: {
+          identityMode: current.botIdentityMode,
+          identityStory: current.botIdentityStory,
+          activePersonaId: current.activePersonaId,
+          customDirectives: config.customDirectives,
+          additionalInstructions: config.additionalInstructions,
+          humorLevel: config.humorLevel,
+          chaosLevel: config.chaosLevel,
+          activeProfiles: config.activeProfiles,
+          primaryProfile: config.primaryProfile,
+          emoteDensity: config.emoteDensity === "minimal" || config.emoteDensity === "heavy"
+            ? config.emoteDensity : "moderate",
+          toxicityFilter: config.toxicityFilter === "family" || config.toxicityFilter === "unfiltered"
+            ? config.toxicityFilter : "standard",
+          lengthPreference: config.lengthPreference,
+          generationMode: config.generationMode,
+        },
+        participation: {
+          profile: current.participationProfile,
+          manualMode: current.participationManualMode,
+          awarenessEnabled: current.participationAwarenessEnabled,
+          globalStop: current.botsGlobalStop,
+        },
+      });
+      setState(updated);
+      toast.success("Настройки Dashboard сохранены на сервере");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось сохранить настройки.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateParticipation = async (patch: {
+    manualMode?: "auto" | "quiet" | "direct_only";
+    globalStop?: boolean;
+  }) => {
+    const current = useAppStore.getState();
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateServerApplicationSettings({ participation: patch });
+      if (patch.manualMode) current.setParticipationManualMode(patch.manualMode);
+      if (patch.globalStop !== undefined) current.setBotsGlobalStop(patch.globalStop);
+      setState(updated);
+      toast.success("Серверные ограничения обновлены");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось обновить настройки.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (authLoading || !account || platform !== "twitch") return null;
+
+  const participation = state?.settings.participation ?? {};
+  const manualMode = participation.manualMode === "quiet" || participation.manualMode === "direct_only"
+    ? participation.manualMode : "auto";
+  const globalStop = participation.globalStop === true;
+  const session = state?.session;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="fixed bottom-5 right-5 z-[9000] flex min-h-11 items-center gap-2 rounded-full border border-cyan-400/25 bg-[#11131b]/95 px-4 text-[11px] font-bold text-cyan-200 shadow-xl shadow-black/40 backdrop-blur transition-colors hover:border-cyan-300/50 hover:bg-[#1b202b] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
+        aria-label="Открыть серверный контур MADchatter"
+      >
+        <BrainCircuit className="h-4 w-4" />
+        Серверный контур
+      </button>
+
+      {open && (
+        <div className="fixed inset-0 z-[9100] flex items-end justify-center bg-black/70 p-2 backdrop-blur-sm sm:items-center sm:p-5"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="server-application-title"
+            className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-cyan-400/20 bg-[#10121a] text-gray-100 shadow-2xl shadow-black/60"
+          >
+            <header className="flex items-center gap-3 border-b border-white/[0.07] px-4 py-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-300">
+                <BrainCircuit className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 id="server-application-title" className="text-sm font-bold">Серверный контур MADchatter</h2>
+                <p className="truncate text-[10px] text-gray-500">
+                  {account.displayName} · настройки и журнал решений
+                </p>
+              </div>
+              <button type="button" onClick={() => setOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-400 hover:bg-white/5 hover:text-white"
+                aria-label="Закрыть панель"><X className="h-4 w-4" /></button>
+            </header>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              <div className="flex items-center gap-2">
+                <div className={cn("h-2 w-2 rounded-full", session?.available ? "bg-emerald-400" : "bg-amber-400")} />
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold">
+                  {session?.available ? state?.channel?.displayName ?? "Серверная сессия активна" : "Нет активной серверной сессии"}
+                </span>
+                <button type="button" disabled={loading || saving} onClick={() => void refresh()}
+                  className="flex min-h-10 items-center gap-1.5 rounded-lg border border-white/10 px-3 text-[10px] text-gray-300 hover:bg-white/5 disabled:opacity-40">
+                  <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} /> Обновить
+                </button>
+              </div>
+
+              {error && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-[11px] text-amber-200">
+                  <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" /> {error}
+                </div>
+              )}
+
+              {state && (
+                <>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {[
+                      ["Runtime", session?.runtimeStatus ?? "—"],
+                      ["Чат", session?.chatStatus ?? "—"],
+                      ["Решения", session?.decisionStatus ?? "—"],
+                      ["Ответы", session?.responseStatus ?? "—"],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-lg border border-white/[0.07] bg-white/[0.025] p-2">
+                        <div className="text-[9px] uppercase tracking-wider text-gray-500">{label}</div>
+                        <div className="mt-1 truncate text-[11px] font-semibold text-gray-200">{value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <section className="space-y-3 rounded-xl border border-white/[0.08] p-3">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-cyan-300" />
+                      <h3 className="text-xs font-bold">Управление участием</h3>
+                      <span className="ml-auto text-[9px] text-gray-500">синхронизировано с сервером</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        ["auto", "Авто"],
+                        ["quiet", "Тихо"],
+                        ["direct_only", "Только обращения"],
+                      ] as const).map(([mode, label]) => (
+                        <button key={mode} type="button" disabled={saving || !state.available}
+                          onClick={() => void updateParticipation({ manualMode: mode })}
+                          aria-pressed={manualMode === mode}
+                          className={cn("min-h-11 rounded-lg border px-2 text-[10px] font-semibold transition-colors disabled:opacity-40",
+                            manualMode === mode ? "border-cyan-400/40 bg-cyan-400/10 text-cyan-200" : "border-white/10 bg-white/[0.02] text-gray-400 hover:bg-white/5")}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" disabled={saving || !state.available}
+                      onClick={() => void updateParticipation({ globalStop: !globalStop })}
+                      aria-pressed={globalStop}
+                      className={cn("flex min-h-11 w-full items-center justify-between rounded-lg border px-3 text-left text-[11px] font-bold disabled:opacity-40",
+                        globalStop ? "border-red-400/30 bg-red-400/10 text-red-200" : "border-white/10 text-gray-300 hover:bg-white/5")}>
+                      <span className="flex items-center gap-2"><ShieldAlert className="h-4 w-4" /> Глобальный STOP</span>
+                      <span>{globalStop ? "ВКЛЮЧЁН" : "выключен"}</span>
+                    </button>
+                    <p className="text-[10px] leading-relaxed text-gray-500">
+                      Эти ограничения сохраняются в channel_settings и повторно проверяются перед выдачей intent в Runtime.
+                    </p>
+                  </section>
+
+                  <section className="space-y-2 rounded-xl border border-white/[0.08] p-3">
+                    <div className="flex items-center gap-2">
+                      <Activity className="h-4 w-4 text-violet-300" />
+                      <h3 className="text-xs font-bold">Настройки персонажа</h3>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-gray-400">
+                      Передать текущие persona и participation параметры из локального Dashboard в серверный профиль канала.
+                      Ключи и выбранный AI-провайдер браузеру не передаются.
+                    </p>
+                    <button type="button" disabled={saving || !state.available} onClick={() => void syncDashboardSettings()}
+                      className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-violet-400/25 bg-violet-400/[0.07] px-3 text-[10px] font-bold text-violet-200 hover:bg-violet-400/[0.13] disabled:opacity-40">
+                      {saving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                      Синхронизировать настройки Dashboard
+                    </button>
+                    <div className="text-[9px] text-gray-600">Последнее серверное сохранение: {dateLabel(state.settings.updatedAt)}</div>
+                  </section>
+
+                  <section className="space-y-2 rounded-xl border border-amber-400/15 bg-amber-400/[0.035] p-3">
+                    <div className="flex items-center gap-2 text-amber-200">
+                      <ShieldAlert className="h-4 w-4" />
+                      <h3 className="text-xs font-bold">AI-обработка входящего чата</h3>
+                      <span className="ml-auto rounded-full border border-amber-300/20 px-2 py-0.5 text-[9px]">выключена</span>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-amber-100/70">
+                      {state.automation.reason === "application_worker_not_connected"
+                        ? "Application outbox consumer ещё не подключён. Сервер сохраняет решения и статусы, но не запускает AI-ответы автоматически."
+                        : "Автоматическая обработка пока не активирована для этой серверной сессии."}
+                    </p>
+                  </section>
+
+                  <section className="overflow-hidden rounded-xl border border-white/[0.08]">
+                    <button type="button" onClick={() => setExpandedLog((value) => !value)}
+                      className="flex min-h-11 w-full items-center gap-2 px-3 text-left hover:bg-white/[0.025]">
+                      <Clock3 className="h-4 w-4 text-gray-400" />
+                      <span className="text-xs font-bold">Журнал решений и доставок</span>
+                      <span className="ml-auto text-[9px] text-gray-500">{state.decisions.length} / {state.sendIntents.length}</span>
+                      {expandedLog ? <ChevronUp className="h-4 w-4 text-gray-500" /> : <ChevronDown className="h-4 w-4 text-gray-500" />}
+                    </button>
+                    {expandedLog && (
+                      <div className="divide-y divide-white/[0.06] border-t border-white/[0.06]">
+                        {state.decisions.length === 0 && state.sendIntents.length === 0 && (
+                          <p className="p-3 text-[10px] text-gray-500">В этой сессии пока нет записей. Это нормально, пока application worker выключен.</p>
+                        )}
+                        {state.decisions.map((decision) => (
+                          <div key={decision.id} className="space-y-1 px-3 py-2.5">
+                            <div className="flex items-center gap-2 text-[10px]">
+                              <span className="font-semibold text-gray-200">{decisionLabel(decision.action)}</span>
+                              <span className="ml-auto text-gray-500">{statusLabel(decision.status)}</span>
+                            </div>
+                            <div className="flex flex-wrap gap-x-3 text-[9px] text-gray-500">
+                              <span>{reasonLabel(decision.reasonCode)}</span>
+                              {decision.confidence !== null && <span>confidence {(decision.confidence * 100).toFixed(0)}%</span>}
+                              <span>{dateLabel(decision.createdAt)}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {state.sendIntents.map((intent) => (
+                          <div key={intent.id} className="flex items-center gap-2 px-3 py-2.5 text-[10px]">
+                            <span className="min-w-0 flex-1 truncate text-gray-300">Intent · {intent.id.slice(0, 8)}</span>
+                            <span className="text-gray-400">{statusLabel(intent.status)}</span>
+                            <span className="text-gray-600">{dateLabel(intent.sentAt ?? intent.createdAt)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+
+              {!state && !loading && !error && (
+                <p className="rounded-lg border border-white/[0.07] p-4 text-xs text-gray-400">
+                  Нет серверного канала. Сначала подключи Twitch и запусти серверную сессию чата.
+                </p>
+              )}
+            </div>
+            <footer className="flex items-center justify-between border-t border-white/[0.07] px-4 py-2.5 text-[9px] text-gray-600">
+              <span>Owner-scoped API · HttpOnly session</span>
+              <span>Stage 6.6</span>
+            </footer>
+          </section>
+        </div>
+      )}
+    </>
+  );
+}

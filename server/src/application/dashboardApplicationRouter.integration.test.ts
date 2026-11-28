@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import test from 'node:test';
+import express from 'express';
+import { eq } from 'drizzle-orm';
+
+import { closeDatabase, db, pool } from '../db/client.js';
+import {
+  appUsers,
+  channelDecisions,
+  channelSettings,
+  channels,
+  channelSessions,
+  outboxEvents,
+  responseSendIntents,
+  twitchAccounts,
+  webSessions,
+} from '../db/schema.js';
+import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
+import { createDashboardApplicationRouter } from './dashboardApplicationRouter.js';
+
+const suffix = randomUUID().replaceAll('-', '');
+const origin = 'http://dashboard.application.test';
+const cookieName = '__Host-madchatter_session';
+const sessionRepository = new BrowserSessionRepository(db, { ttlDays: 1 });
+
+function cookiePair(secret: string): string {
+  return cookieName + '=' + secret;
+}
+
+test('Dashboard application API is owner-scoped, persists allowlisted settings and exposes sanitized read models', async () => {
+  let server: Server | undefined;
+  const ownerId = randomUUID();
+  const accountId = randomUUID();
+  const channelId = randomUUID();
+  const sessionId = randomUUID();
+  const eventId = randomUUID();
+  let browserSessionId: string | null = null;
+  let secret = '';
+
+  try {
+    await db.insert(appUsers).values({
+      id: ownerId,
+      twitchUserId: 'owner-' + suffix,
+      login: 'owner_' + suffix.slice(0, 10),
+      displayName: 'Application Owner',
+      role: 'owner',
+      status: 'active',
+    });
+    await db.insert(twitchAccounts).values({
+      id: accountId,
+      ownerId,
+      twitchUserId: 'bot-' + suffix,
+      login: 'madchatter_' + suffix.slice(0, 8),
+      displayName: 'MADchatter',
+      scopes: ['user:read:chat', 'user:write:chat'],
+      accessTokenCiphertext: Buffer.from('encrypted-access-placeholder'),
+      refreshTokenCiphertext: Buffer.from('encrypted-refresh-placeholder'),
+      encryptionKeyVersion: 'integration-v1',
+      authStatus: 'active',
+    });
+    await db.insert(channels).values({
+      id: channelId,
+      broadcasterId: 'broadcaster-' + suffix,
+      login: 'streamer_' + suffix.slice(0, 10),
+      displayName: 'Application Channel',
+    });
+    await db.insert(channelSessions).values({
+      id: sessionId,
+      channelId,
+      twitchAccountId: accountId,
+      desiredState: 'running',
+      runtimeStatus: 'running',
+      chatStatus: 'connected',
+      generation: 7,
+      leaseOwner: 'application-integration',
+      leaseUntil: new Date(Date.now() + 60_000),
+      startedAt: new Date(),
+    });
+    await db.insert(outboxEvents).values({
+      id: eventId,
+      aggregateType: 'channel_session',
+      aggregateId: sessionId,
+      eventType: 'twitch.chat.message.received',
+      payload: { sessionId, generation: 7, message: { messageId: 'integration-message' } },
+    });
+    await db.insert(channelSettings).values({
+      channelId,
+      language: 'ru',
+      personaConfig: {
+        botIdentityMode: 'admit',
+        botIdentityStory: 'A regular viewer.',
+        apiKey: 'must-never-be-returned',
+        internalDebugPayload: { secret: 'must-never-be-returned' },
+      },
+      participationConfig: { manualMode: 'auto', globalStop: false, awarenessEnabled: true },
+      aiConfig: { enabled: false, provider: 'disabled', apiKey: 'must-never-be-returned' },
+    });
+    const [decision] = await db.insert(channelDecisions).values({
+      outboxEventId: eventId,
+      channelSessionId: sessionId,
+      sessionGeneration: 7,
+      status: 'suppressed',
+      action: 'deliberate_silence',
+      confidence: '0.910',
+      reasonCode: 'deliberate_silence',
+      decisionPayload: { prompt: 'must-never-be-returned' },
+    }).returning({ id: channelDecisions.id });
+    assert.ok(decision);
+    await db.insert(responseSendIntents).values({
+      decisionId: decision.id,
+      outboxEventId: eventId,
+      channelSessionId: sessionId,
+      sessionGeneration: 7,
+      message: 'generated private response must never be returned',
+      contentHash: 'a'.repeat(64),
+      status: 'sent',
+      attemptCount: 1,
+      twitchMessageId: 'helix-message-' + suffix,
+      sentAt: new Date(),
+    });
+
+    const browserSession = await sessionRepository.create(ownerId, 'application integration');
+    browserSessionId = browserSession.id;
+    secret = browserSession.secret;
+
+    const app = express();
+    app.use(express.json({ limit: '1mb' }));
+    app.use(createDashboardApplicationRouter({
+      pool,
+      sessionRepository,
+      sessionCookie: { name: cookieName, secure: true, ttlDays: 1 },
+      dashboardOrigin: origin,
+    }));
+    server = createServer(app).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const baseUrl = 'http://127.0.0.1:' + address.port;
+    const cookie = cookiePair(secret);
+
+    const blockedOrigin = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: 'https://attacker.example', Cookie: cookie },
+    });
+    assert.equal(blockedOrigin.status, 403);
+
+    const unauthenticated = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: origin },
+    });
+    assert.equal(unauthenticated.status, 401);
+
+    const initial = await fetch(baseUrl + '/api/application/state', {
+      headers: { Origin: origin, Cookie: cookie },
+    });
+    assert.equal(initial.status, 200);
+    const initialState = await initial.json() as Record<string, any>;
+    assert.equal(initialState.session.available, true);
+    assert.equal(initialState.session.generation, 7);
+    assert.equal(initialState.automation.enabled, false);
+    assert.equal(initialState.decisions[0].reasonCode, 'deliberate_silence');
+    assert.equal(initialState.sendIntents[0].status, 'sent');
+    const serialized = JSON.stringify(initialState);
+    assert.equal(serialized.includes('generated private response'), false);
+    assert.equal(serialized.includes('must-never-be-returned'), false);
+    assert.equal(serialized.includes('decisionPayload'), false);
+
+    const saved = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        persona: { identityMode: 'custom', identityStory: 'Server-side persona', humorLevel: 68 },
+        participation: { manualMode: 'direct_only', globalStop: true, awarenessEnabled: false },
+      }),
+    });
+    assert.equal(saved.status, 200);
+    const savedState = await saved.json() as Record<string, any>;
+    assert.equal(savedState.settings.persona.botIdentityMode, 'custom');
+    assert.equal(savedState.settings.persona.botIdentityStory, 'Server-side persona');
+    assert.equal(savedState.settings.persona.humorLevel, 68);
+    assert.equal(savedState.settings.participation.manualMode, 'direct_only');
+    assert.equal(savedState.settings.participation.globalStop, true);
+    assert.equal(savedState.settings.participation.awarenessEnabled, false);
+    assert.equal(savedState.automation.enabled, false);
+
+    const invalid = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiConfig: { enabled: true, apiKey: 'nope' } }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const csrfBlocked = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: 'https://attacker.example', Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participation: { globalStop: false } }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    const persisted = await pool.query<{ global_stop: boolean; manual_mode: string; identity_story: string }>(
+      `SELECT participation_config->>'globalStop' = 'true' AS global_stop,
+              participation_config->>'manualMode' AS manual_mode,
+              persona_config->>'botIdentityStory' AS identity_story
+         FROM channel_settings WHERE channel_id = $1`,
+      [channelId],
+    );
+    assert.equal(persisted.rows[0]?.global_stop, true);
+    assert.equal(persisted.rows[0]?.manual_mode, 'direct_only');
+    assert.equal(persisted.rows[0]?.identity_story, 'Server-side persona');
+  } finally {
+    if (server) await new Promise<void>((resolve, reject) =>
+      server!.close((error) => error ? reject(error) : resolve()));
+    await db.delete(responseSendIntents).where(eq(responseSendIntents.channelSessionId, sessionId)).catch(() => undefined);
+    await db.delete(channelDecisions).where(eq(channelDecisions.channelSessionId, sessionId)).catch(() => undefined);
+    await db.delete(channelSettings).where(eq(channelSettings.channelId, channelId)).catch(() => undefined);
+    await db.delete(channelSessions).where(eq(channelSessions.id, sessionId)).catch(() => undefined);
+    await db.delete(outboxEvents).where(eq(outboxEvents.id, eventId)).catch(() => undefined);
+    await db.delete(channels).where(eq(channels.id, channelId)).catch(() => undefined);
+    if (browserSessionId) await db.delete(webSessions).where(eq(webSessions.id, browserSessionId)).catch(() => undefined);
+    await db.delete(twitchAccounts).where(eq(twitchAccounts.id, accountId)).catch(() => undefined);
+    await db.delete(appUsers).where(eq(appUsers.id, ownerId)).catch(() => undefined);
+    await closeDatabase();
+  }
+});
