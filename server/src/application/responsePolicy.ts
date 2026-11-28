@@ -1,0 +1,542 @@
+import { createHash } from 'node:crypto';
+import type { Pool } from 'pg';
+import type { ChannelContext } from './channelContextAssembler.js';
+import type {
+  ChannelDecisionGenerationPipeline,
+  ChannelDecisionPipelineResult,
+} from './channelDecisionPipeline.js';
+
+export type ResponsePolicyReason =
+  | 'global_stop' | 'bot_authorization_unavailable' | 'chat_not_connected'
+  | 'self_message' | 'manual_mode' | 'pipeline_skipped' | 'deliberate_silence'
+  | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
+  | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
+  | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost';
+
+export type ResponsePolicyEvaluation =
+  | { status: 'suppressed'; reasonCode: ResponsePolicyReason; action: string; confidence: number }
+  | {
+      status: 'approved'; reasonCode: 'approved'; action: string; confidence: number;
+      message: string; contentHash: string; directlyAddressed: boolean;
+    };
+
+export interface ResponsePolicyConfig {
+  workerId: string;
+  minimumConfidence?: number;
+  minimumIntervalMs?: number;
+  companionMinimumIntervalMs?: number;
+  messagesPerTenMinutes?: number;
+  messagesPerHour?: number;
+  evaluationLeaseMs?: number;
+}
+
+export interface BeginResponseEvaluationInput {
+  eventId: string;
+  sessionId: string;
+  generation: number;
+  broadcasterUserId: string;
+  workerId?: string;
+}
+
+export type BeginResponseEvaluationResult =
+  | { status: 'claimed'; decisionId: string }
+  | { status: 'in_progress' }
+  | { status: 'duplicate' }
+  | { status: 'indeterminate' };
+
+export interface CompleteResponseEvaluationInput {
+  context: ChannelContext;
+  result: ChannelDecisionPipelineResult;
+  workerId?: string;
+}
+
+export type CompleteResponseEvaluationResult =
+  | { status: 'suppressed'; reasonCode: ResponsePolicyReason; decisionId: string }
+  | { status: 'intent_created'; decisionId: string; intentId: string; message: string }
+  | { status: 'lease_lost' };
+
+export type ResponseApplicationResult =
+  | { status: 'not_claimed'; claim: Exclude<BeginResponseEvaluationResult, { status: 'claimed' }> }
+  | {
+      status: 'evaluated';
+      pipeline: ChannelDecisionPipelineResult;
+      persistence: CompleteResponseEvaluationResult;
+    };
+
+interface DecisionRow {
+  id: string;
+  status: 'evaluating' | 'suppressed' | 'intent_created' | 'indeterminate';
+  lease_owner: string | null;
+  lease_active: boolean;
+  channel_session_id?: string;
+  session_generation?: number | string;
+}
+
+interface SessionPolicyRow {
+  id: string;
+  generation: number | string;
+  desired_state: string;
+  chat_status: string;
+  lease_active: boolean;
+  auth_status: string;
+  revoked_at: Date | string | null;
+  owner_status: string;
+  participation_config: unknown;
+}
+
+interface RateRow {
+  last_ten_minutes: number | string;
+  last_hour: number | string;
+  followups_since_latest_opener: number | string;
+  milliseconds_since_latest: number | string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return isRecord(parsed) ? parsed : {};
+    } catch { return {}; }
+  }
+  return isRecord(value) ? value : {};
+}
+
+function directAddress(context: ChannelContext): boolean {
+  const login = context.bot.login.trim();
+  if (!login) return false;
+  const escaped = login.replace(/[.*+?^()|[\]\\]/g, '\\$&');
+  const mention = new RegExp('(^|[^a-z0-9_])@' + escaped + '(?=$|[^a-z0-9_])', 'i');
+  return mention.test(context.event.currentMessage.text) ||
+    context.event.currentMessage.replyTo?.login.toLowerCase() === login.toLowerCase();
+}
+
+function normalizedText(value: string): string {
+  return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US');
+}
+
+function hashContent(value: string): string {
+  return createHash('sha256').update(normalizedText(value)).digest('hex');
+}
+
+function suppressed(
+  reasonCode: ResponsePolicyReason,
+  result: ChannelDecisionPipelineResult,
+): ResponsePolicyEvaluation {
+  return { status: 'suppressed', reasonCode, action: result.decision.action, confidence: result.decision.confidence };
+}
+
+/** Pure final gate: a model candidate is never permission to send by itself. */
+export function evaluateResponsePolicy(
+  context: ChannelContext,
+  result: ChannelDecisionPipelineResult,
+  config: Pick<ResponsePolicyConfig, 'minimumConfidence'> = {},
+): ResponsePolicyEvaluation {
+  if (!context || result.eventId !== context.event.id) return suppressed('pipeline_skipped', result);
+  if (context.participation.globalStop) return suppressed('global_stop', result);
+  if (context.bot.authorizationStatus !== 'active') return suppressed('bot_authorization_unavailable', result);
+  if (context.session.chatStatus !== 'connected') return suppressed('chat_not_connected', result);
+  if (context.event.currentMessage.role === 'bot') return suppressed('self_message', result);
+
+  const addressed = directAddress(context);
+  if (context.participation.manualMode !== 'auto' && !addressed) return suppressed('manual_mode', result);
+  if (result.status !== 'completed' || result.source !== 'model') return suppressed('pipeline_skipped', result);
+  if (result.decision.action === 'deliberate_silence') return suppressed('deliberate_silence', result);
+  if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? 0.65)) {
+    return suppressed('low_confidence', result);
+  }
+  if (result.generation.status !== 'generated') return suppressed('missing_candidate', result);
+
+  const candidate = result.generation.candidates[0]?.trim();
+  if (!candidate) return suppressed('missing_candidate', result);
+  if (candidate.includes('—') || /\p{Extended_Pictographic}/u.test(candidate) ||
+      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(candidate)) {
+    return suppressed('invalid_candidate', result);
+  }
+  if ([...candidate].length > 500) return suppressed('candidate_too_long', result);
+
+  const normalizedCandidate = normalizedText(candidate);
+  if (!normalizedCandidate ||
+      context.recentChat.some((message) => normalizedText(message.text) === normalizedCandidate)) {
+    return suppressed('duplicate_recent_message', result);
+  }
+
+  return {
+    status: 'approved', reasonCode: 'approved',
+    action: result.decision.action, confidence: result.decision.confidence,
+    message: candidate, contentHash: hashContent(candidate), directlyAddressed: addressed,
+  };
+}
+
+function safeWorkerId(value: string): string {
+  const workerId = value.trim();
+  if (!workerId || workerId.length > 160) throw new Error('Invalid response policy worker ID');
+  return workerId;
+}
+
+function manualMode(config: Record<string, unknown>): string {
+  const value = config.manualMode ?? config.participationManualMode;
+  return value === 'quiet' || value === 'direct_only' ? value : 'auto';
+}
+
+function decisionPayload(
+  context: ChannelContext,
+  result: ChannelDecisionPipelineResult,
+  evaluation: ResponsePolicyEvaluation,
+): string {
+  return JSON.stringify({
+    action: result.decision.action,
+    confidence: result.decision.confidence,
+    rationale: result.decision.reason.slice(0, 500),
+    responseIntent: result.decision.responseIntent,
+    evidenceMessageIds: result.decision.evidenceMessageIds.slice(0, 5),
+    skipReason: result.skipReason,
+    policyReason: evaluation.reasonCode,
+    directlyAddressed: evaluation.status === 'approved' && evaluation.directlyAddressed,
+    currentMessageId: context.event.currentMessage.messageId,
+  });
+}
+
+/**
+ * Persists one evaluation per source outbox event. Expired evaluations become
+ * indeterminate instead of calling the provider again after an uncertain crash.
+ */
+export class ResponseDecisionRepository {
+  private readonly workerId: string;
+  private readonly evaluationLeaseMs: number;
+  private readonly minimumConfidence: number;
+  private readonly minimumIntervalMs: number;
+  private readonly companionMinimumIntervalMs: number;
+  private readonly messagesPerTenMinutes: number;
+  private readonly messagesPerHour: number;
+
+  constructor(private readonly pool: Pool, config: ResponsePolicyConfig) {
+    this.workerId = safeWorkerId(config.workerId);
+    this.evaluationLeaseMs = config.evaluationLeaseMs ?? 300_000;
+    this.minimumConfidence = config.minimumConfidence ?? 0.65;
+    this.minimumIntervalMs = config.minimumIntervalMs ?? 15_000;
+    this.companionMinimumIntervalMs = config.companionMinimumIntervalMs ?? 90_000;
+    this.messagesPerTenMinutes = config.messagesPerTenMinutes ?? 8;
+    this.messagesPerHour = config.messagesPerHour ?? 30;
+
+    if (!Number.isSafeInteger(this.evaluationLeaseMs) || this.evaluationLeaseMs < 30_000 ||
+        this.evaluationLeaseMs > 900_000 ||
+        !Number.isFinite(this.minimumConfidence) || this.minimumConfidence < 0 || this.minimumConfidence > 1 ||
+        !Number.isSafeInteger(this.minimumIntervalMs) || this.minimumIntervalMs < 1_000 ||
+        !Number.isSafeInteger(this.companionMinimumIntervalMs) ||
+        this.companionMinimumIntervalMs < this.minimumIntervalMs ||
+        !Number.isSafeInteger(this.messagesPerTenMinutes) || this.messagesPerTenMinutes < 1 ||
+        !Number.isSafeInteger(this.messagesPerHour) || this.messagesPerHour < this.messagesPerTenMinutes) {
+      throw new Error('Invalid response policy configuration');
+    }
+  }
+
+  async beginEvaluation(input: BeginResponseEvaluationInput): Promise<BeginResponseEvaluationResult> {
+    const workerId = safeWorkerId(input.workerId ?? this.workerId);
+    if (!input.eventId.trim() || !input.sessionId.trim() || !input.broadcasterUserId.trim() ||
+        !Number.isSafeInteger(input.generation) || input.generation < 1) {
+      throw new Error('Invalid response evaluation identity');
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO channel_decisions (
+           outbox_event_id, channel_session_id, session_generation,
+           status, lease_owner, lease_until
+         )
+         SELECT source.id, session.id, session.generation, 'evaluating', $4,
+                NOW() + ($5::bigint * INTERVAL '1 millisecond')
+           FROM outbox_events AS source
+           JOIN channel_sessions AS session
+             ON session.id = $2 AND session.generation = $3
+           JOIN channels AS channel ON channel.id = session.channel_id
+          WHERE source.id = $1
+            AND source.aggregate_type = 'channel_session'
+            AND source.aggregate_id = session.id
+            AND source.event_type = 'twitch.chat.message.received'
+            AND source.payload->>'sessionId' = session.id::text
+            AND source.payload->>'generation' = session.generation::text
+            AND source.payload->'message'->>'broadcasterUserId' = channel.broadcaster_id
+         ON CONFLICT (outbox_event_id) DO NOTHING
+         RETURNING id`,
+        [input.eventId, input.sessionId, input.generation, workerId, this.evaluationLeaseMs],
+      );
+      const created = inserted.rows[0];
+      if (created) {
+        await client.query('COMMIT');
+        return { status: 'claimed', decisionId: created.id };
+      }
+
+      const existing = await client.query<DecisionRow>(
+        `SELECT id, status, lease_owner, channel_session_id, session_generation,
+                (lease_until > NOW()) AS lease_active
+           FROM channel_decisions
+          WHERE outbox_event_id = $1
+          FOR UPDATE`,
+        [input.eventId],
+      );
+      const row = existing.rows[0];
+      if (!row) throw new Error('Response evaluation source event is missing or does not match its channel session');
+      if (row.channel_session_id !== input.sessionId || Number(row.session_generation) !== input.generation) {
+        throw new Error('Response decision event is already bound to another channel session generation');
+      }
+      if (row.status === 'evaluating' && !row.lease_active) {
+        await client.query(
+          `UPDATE channel_decisions
+              SET status = 'indeterminate', reason_code = 'evaluation_interrupted',
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND status = 'evaluating' AND lease_until <= NOW()`,
+          [row.id],
+        );
+        await client.query('COMMIT');
+        return { status: 'indeterminate' };
+      }
+      await client.query('COMMIT');
+      return row.status === 'evaluating' ? { status: 'in_progress' } : { status: 'duplicate' };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async completeEvaluation(
+    input: CompleteResponseEvaluationInput,
+  ): Promise<CompleteResponseEvaluationResult> {
+    const { context, result } = input;
+    const workerId = safeWorkerId(input.workerId ?? this.workerId);
+    const evaluation = evaluateResponsePolicy(context, result, { minimumConfidence: this.minimumConfidence });
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+      const claim = await client.query<DecisionRow>(
+        `SELECT id, status, lease_owner, (lease_until > NOW()) AS lease_active
+           FROM channel_decisions WHERE outbox_event_id = $1 FOR UPDATE`,
+        [context.event.id],
+      );
+      const decision = claim.rows[0];
+      if (!decision || decision.status !== 'evaluating' ||
+          decision.lease_owner !== workerId || !decision.lease_active) {
+        await client.query('ROLLBACK');
+        return { status: 'lease_lost' };
+      }
+
+      const activeSession = await client.query<SessionPolicyRow>(
+        `SELECT session.id, session.generation, session.desired_state, session.chat_status,
+                (session.lease_until > NOW()) AS lease_active,
+                account.auth_status, account.revoked_at, owner.status AS owner_status,
+                settings.participation_config
+           FROM channel_sessions AS session
+           JOIN channels AS channel ON channel.id = session.channel_id
+           JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
+           JOIN app_users AS owner ON owner.id = account.owner_id
+           LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
+          WHERE session.id = $1 AND channel.broadcaster_id = $2
+          FOR UPDATE OF session`,
+        [context.session.id, context.channel.broadcasterId],
+      );
+      const session = activeSession.rows[0];
+      let reasonCode: ResponsePolicyReason | null =
+        evaluation.status === 'suppressed' ? evaluation.reasonCode : null;
+
+      if (!session || Number(session.generation) !== context.session.generation ||
+          session.desired_state !== 'running' || session.chat_status !== 'connected' ||
+          !session.lease_active || session.auth_status !== 'active' ||
+          session.revoked_at !== null || session.owner_status !== 'active') {
+        reasonCode = 'session_not_active';
+      }
+
+      const currentParticipation = asRecord(session?.participation_config);
+      if (currentParticipation.globalStop === true || currentParticipation.botsGlobalStop === true) {
+        reasonCode = 'global_stop';
+      }
+      const mode = manualMode(currentParticipation);
+      const addressed = evaluation.status === 'approved' && evaluation.directlyAddressed;
+      if ((mode === 'quiet' || mode === 'direct_only') && !addressed) reasonCode = 'manual_mode';
+
+      if (reasonCode) {
+        await client.query(
+          `UPDATE channel_decisions
+              SET status = 'suppressed', action = $3, confidence = $4,
+                  reason_code = $5, decision_payload = $6::jsonb,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND lease_owner = $2`,
+          [decision.id, workerId, result.decision.action, result.decision.confidence, reasonCode,
+            decisionPayload(context, result, {
+              status: 'suppressed', reasonCode, action: result.decision.action,
+              confidence: result.decision.confidence,
+            })],
+        );
+        await client.query('COMMIT');
+        return { status: 'suppressed', reasonCode, decisionId: decision.id };
+      }
+
+      const approved = evaluation as Extract<ResponsePolicyEvaluation, { status: 'approved' }>;
+      const rate = await client.query<RateRow>(
+        `SELECT
+           COUNT(*) FILTER (WHERE intent.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+           COUNT(*) FILTER (WHERE intent.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
+           COUNT(*) FILTER (
+             WHERE decision.action = 'quick_followup'
+               AND intent.created_at > COALESCE((
+                 SELECT MAX(opener.created_at)
+                   FROM response_send_intents AS opener
+                   JOIN channel_decisions AS opener_decision ON opener_decision.id = opener.decision_id
+                  WHERE opener.channel_session_id = $1
+                    AND opener.session_generation = $2
+                    AND opener.status <> 'cancelled'
+                    AND opener_decision.action <> 'quick_followup'
+               ), '-infinity'::timestamptz)
+           ) AS followups_since_latest_opener,
+           EXTRACT(EPOCH FROM (NOW() - MAX(intent.created_at))) * 1000 AS milliseconds_since_latest
+           FROM response_send_intents AS intent
+           JOIN channel_decisions AS decision ON decision.id = intent.decision_id
+          WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
+            AND intent.status <> 'cancelled'`,
+        [context.session.id, context.session.generation],
+      );
+      const counts = rate.rows[0];
+      const isCompanion = context.participation.profile === 'stream_companion';
+      const isFollowup = result.decision.action === 'quick_followup';
+      const minimumGap = isCompanion
+        ? (isFollowup ? 15_000 : this.companionMinimumIntervalMs)
+        : this.minimumIntervalMs;
+      const followupLimitReached = isCompanion && isFollowup &&
+        Number(counts?.followups_since_latest_opener ?? 0) >= 2;
+      if (Number(counts?.last_ten_minutes ?? 0) >= this.messagesPerTenMinutes ||
+          Number(counts?.last_hour ?? 0) >= this.messagesPerHour ||
+          followupLimitReached ||
+          Number(counts?.milliseconds_since_latest ?? Number.POSITIVE_INFINITY) < minimumGap) {
+        await client.query(
+          `UPDATE channel_decisions
+              SET status = 'suppressed', action = $3, confidence = $4,
+                  reason_code = 'rate_limit', decision_payload = $5::jsonb,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND lease_owner = $2`,
+          [decision.id, workerId, approved.action, approved.confidence,
+            decisionPayload(context, result, {
+              status: 'suppressed', reasonCode: 'rate_limit',
+              action: approved.action, confidence: approved.confidence,
+            })],
+        );
+        await client.query('COMMIT');
+        return { status: 'suppressed', reasonCode: 'rate_limit', decisionId: decision.id };
+      }
+
+      const duplicate = await client.query(
+        `SELECT 1 FROM response_send_intents
+          WHERE channel_session_id = $1 AND session_generation = $2
+            AND content_hash = $3 AND status <> 'cancelled'
+          LIMIT 1`,
+        [context.session.id, context.session.generation, approved.contentHash],
+      );
+      if (duplicate.rowCount) {
+        await client.query(
+          `UPDATE channel_decisions
+              SET status = 'suppressed', action = $3, confidence = $4,
+                  reason_code = 'duplicate_content', decision_payload = $5::jsonb,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND lease_owner = $2`,
+          [decision.id, workerId, approved.action, approved.confidence,
+            decisionPayload(context, result, {
+              status: 'suppressed', reasonCode: 'duplicate_content',
+              action: approved.action, confidence: approved.confidence,
+            })],
+        );
+        await client.query('COMMIT');
+        return { status: 'suppressed', reasonCode: 'duplicate_content', decisionId: decision.id };
+      }
+
+      const insertedIntent = await client.query<{ id: string }>(
+        `INSERT INTO response_send_intents (
+           decision_id, outbox_event_id, channel_session_id, session_generation,
+           message, content_hash, directly_addressed, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+         RETURNING id`,
+        [decision.id, context.event.id, context.session.id, context.session.generation,
+          approved.message, approved.contentHash, approved.directlyAddressed],
+      );
+      const intent = insertedIntent.rows[0];
+      if (!intent) throw new Error('Response send intent insert returned no row');
+
+      await client.query(
+        `UPDATE channel_decisions
+            SET status = 'intent_created', action = $3, confidence = $4,
+                reason_code = 'approved', decision_payload = $5::jsonb,
+                lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+          WHERE id = $1 AND lease_owner = $2`,
+        [decision.id, workerId, approved.action, approved.confidence,
+          decisionPayload(context, result, evaluation)],
+      );
+      await client.query('COMMIT');
+      return { status: 'intent_created', decisionId: decision.id, intentId: intent.id, message: approved.message };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async markIndeterminate(
+    eventId: string,
+    workerId = this.workerId,
+    reasonCode = 'evaluation_failed',
+  ): Promise<boolean> {
+    const code = /^[a-z0-9_]{1,80}$/i.test(reasonCode) ? reasonCode : 'evaluation_failed';
+    const result = await this.pool.query(
+      `UPDATE channel_decisions
+          SET status = 'indeterminate', reason_code = $3,
+              lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+        WHERE outbox_event_id = $1 AND status = 'evaluating'
+          AND lease_owner = $2 AND lease_until > NOW()`,
+      [eventId, safeWorkerId(workerId), code],
+    );
+    return result.rowCount === 1;
+  }
+}
+
+export class ResponseEvaluationInProgressError extends Error {
+  readonly code = 'evaluation_in_progress';
+
+  constructor() {
+    super('Another worker currently owns this response evaluation.');
+    this.name = 'ResponseEvaluationInProgressError';
+  }
+}
+
+/** Enforces the order: durable claim -> model calls -> final policy -> atomic send intent. */
+export class ResponsePolicyApplicationService {
+  constructor(
+    private readonly decisions: ResponseDecisionRepository,
+    private readonly pipeline: ChannelDecisionGenerationPipeline,
+    private readonly workerId: string,
+  ) {
+    safeWorkerId(workerId);
+  }
+
+  async process(context: ChannelContext, signal?: AbortSignal): Promise<ResponseApplicationResult> {
+    const claim = await this.decisions.beginEvaluation({
+      eventId: context.event.id,
+      sessionId: context.session.id,
+      generation: context.session.generation,
+      broadcasterUserId: context.channel.broadcasterId,
+      workerId: this.workerId,
+    });
+    if (claim.status === 'in_progress') throw new ResponseEvaluationInProgressError();
+    if (claim.status !== 'claimed') return { status: 'not_claimed', claim };
+
+    try {
+      const pipeline = await this.pipeline.process(context, signal);
+      const persistence = await this.decisions.completeEvaluation({
+        context, result: pipeline, workerId: this.workerId,
+      });
+      return { status: 'evaluated', pipeline, persistence };
+    } catch (error) {
+      await this.decisions.markIndeterminate(context.event.id, this.workerId);
+      throw error;
+    }
+  }
+}

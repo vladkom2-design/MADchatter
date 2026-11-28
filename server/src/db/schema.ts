@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, customType, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, primaryKey } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, check, customType, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid, primaryKey } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
@@ -166,6 +166,65 @@ export const outboxConsumerDeliveries = pgTable('outbox_consumer_deliveries', {
   check('outbox_consumer_deliveries_dead_letter_check', sql`(\${table.status} = 'dead_letter' AND \${table.deadLetteredAt} IS NOT NULL) OR (\${table.status} <> 'dead_letter' AND \${table.deadLetteredAt} IS NULL)`),
 ]);
 
+
+export const channelDecisions = pgTable('channel_decisions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  outboxEventId: uuid('outbox_event_id').notNull().unique().references(() => outboxEvents.id, { onDelete: 'cascade' }),
+  channelSessionId: uuid('channel_session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  status: text('status').$type<'evaluating' | 'suppressed' | 'intent_created' | 'indeterminate'>().notNull().default('evaluating'),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  action: text('action'),
+  confidence: numeric('confidence', { precision: 4, scale: 3 }),
+  reasonCode: text('reason_code'),
+  decisionPayload: jsonb('decision_payload').notNull().default(sql`'{}'::jsonb`),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index('channel_decisions_session_created_idx').on(table.channelSessionId, table.createdAt.desc()),
+  check('channel_decisions_generation_check', sql`${table.sessionGeneration} >= 1`),
+  check('channel_decisions_status_check', sql`${table.status} IN ('evaluating', 'suppressed', 'intent_created', 'indeterminate')`),
+  check('channel_decisions_confidence_check', sql`${table.confidence} IS NULL OR ${table.confidence} BETWEEN 0 AND 1`),
+  check('channel_decisions_lease_check', sql`(${table.status} = 'evaluating' AND ${table.leaseOwner} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL) OR (${table.status} <> 'evaluating' AND ${table.leaseOwner} IS NULL AND ${table.leaseUntil} IS NULL)`),
+]);
+
+export const responseSendIntents = pgTable('response_send_intents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  decisionId: uuid('decision_id').notNull().unique().references(() => channelDecisions.id, { onDelete: 'cascade' }),
+  outboxEventId: uuid('outbox_event_id').notNull().unique().references(() => outboxEvents.id, { onDelete: 'cascade' }),
+  channelSessionId: uuid('channel_session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  message: text('message').notNull(),
+  contentHash: char('content_hash', { length: 64 }).notNull(),
+  directlyAddressed: boolean('directly_addressed').notNull().default(false),
+  status: text('status').$type<'pending' | 'dispatching' | 'sent' | 'dropped' | 'unknown' | 'cancelled'>().notNull().default('pending'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  twitchMessageId: text('twitch_message_id'),
+  lastErrorCode: text('last_error_code'),
+  dispatchStartedAt: timestamp('dispatch_started_at', { withTimezone: true }),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('response_send_intents_session_content_uq')
+    .on(table.channelSessionId, table.sessionGeneration, table.contentHash)
+    .where(sql`${table.status} <> 'cancelled'`),
+  index('response_send_intents_pending_idx')
+    .on(table.channelSessionId, table.sessionGeneration, table.createdAt, table.id)
+    .where(sql`${table.status} = 'pending'`),
+  index('response_send_intents_dispatch_lease_idx').on(table.leaseUntil)
+    .where(sql`${table.status} = 'dispatching'`),
+  check('response_send_intents_generation_check', sql`${table.sessionGeneration} >= 1`),
+  check('response_send_intents_message_check', sql`length(${table.message}) BETWEEN 1 AND 500`),
+  check('response_send_intents_attempt_count_check', sql`${table.attemptCount} BETWEEN 0 AND 1`),
+  check('response_send_intents_status_check', sql`${table.status} IN ('pending', 'dispatching', 'sent', 'dropped', 'unknown', 'cancelled')`),
+  check('response_send_intents_lease_check', sql`(${table.status} = 'dispatching' AND ${table.leaseOwner} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL) OR (${table.status} <> 'dispatching' AND ${table.leaseOwner} IS NULL AND ${table.leaseUntil} IS NULL)`),
+  check('response_send_intents_sent_check', sql`(${table.status} = 'sent' AND ${table.sentAt} IS NOT NULL AND ${table.twitchMessageId} IS NOT NULL) OR (${table.status} <> 'sent' AND ${table.sentAt} IS NULL AND ${table.twitchMessageId} IS NULL)`),
+]);
+
 export const runtimeInbox = pgTable('runtime_inbox', {
   eventId: text('event_id').primaryKey(),
   consumer: text('consumer').notNull(),
@@ -173,4 +232,4 @@ export const runtimeInbox = pgTable('runtime_inbox', {
   resultCode: text('result_code').notNull(),
 });
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, outboxConsumerDeliveries, runtimeInbox };
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };

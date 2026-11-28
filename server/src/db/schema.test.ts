@@ -9,6 +9,7 @@ const migrationPath = join(currentDirectory, '../../migrations/0001_foundation.s
 const lifecycleMigrationPath = join(currentDirectory, '../../migrations/0002_twitch_account_auth_status.sql');
 const dashboardCursorMigrationPath = join(currentDirectory, '../../migrations/0003_outbox_dashboard_chat_cursor.sql');
 const outboxDeliveryMigrationPath = join(currentDirectory, '../../migrations/0004_outbox_consumer_deliveries.sql');
+const responsePolicyMigrationPath = join(currentDirectory, '../../migrations/0005_response_policy_delivery.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -96,4 +97,22 @@ test('Outbox consumer delivery migration and Drizzle schema enforce leased, cons
   assert.ok(drizzleSchema.includes("pgTable('outbox_consumer_deliveries'"));
   assert.ok(drizzleSchema.includes("primaryKey({ name: 'outbox_consumer_deliveries_pkey'"));
   assert.ok(drizzleSchema.includes("index('outbox_consumer_deliveries_pending_idx')"));
+});
+
+test('Response policy migration persists unique decisions and one-shot send intents with safe lifecycle constraints', async () => {
+  const sql = await readFile(responsePolicyMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('CREATE TABLE channel_decisions'));
+  assert.ok(sql.includes('outbox_event_id UUID NOT NULL UNIQUE'));
+  assert.ok(sql.includes("CHECK (status IN ('evaluating', 'suppressed', 'intent_created', 'indeterminate'))"));
+  assert.ok(sql.includes('CREATE TABLE response_send_intents'));
+  assert.ok(sql.includes("CHECK (attempt_count BETWEEN 0 AND 1)"));
+  assert.ok(sql.includes("CHECK (status IN ('pending', 'dispatching', 'sent', 'dropped', 'unknown', 'cancelled'))"));
+  assert.ok(sql.includes('message TEXT NOT NULL CHECK (length(message) BETWEEN 1 AND 500)'));
+  assert.ok(sql.includes('response_send_intents_session_content_uq'));
+  assert.ok(sql.includes('response_send_intents_dispatch_lease_idx'));
+  assert.ok(drizzleSchema.includes("pgTable('channel_decisions'"));
+  assert.ok(drizzleSchema.includes("pgTable('response_send_intents'"));
+  assert.ok(drizzleSchema.includes("check('response_send_intents_attempt_count_check'"));
 });

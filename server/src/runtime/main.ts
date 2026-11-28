@@ -30,6 +30,7 @@ import {
 } from '../chat/index.js';
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
+import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
 
 interface RuntimeTokenServices {
   lifecycle: TwitchTokenLifecycleService;
@@ -43,6 +44,8 @@ interface ActiveRuntimeSession {
   eventSub: TwitchEventSubClient;
   consumer: TwitchChatStreamConsumer;
   sendQueue: TwitchChatSendQueue;
+  responseIntentDispatcher: PostgresResponseIntentDispatcher;
+  responseIntentTimer: NodeJS.Timeout;
   heartbeatTimer: NodeJS.Timeout;
 }
 
@@ -198,6 +201,7 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
       { sessionId: session.identity.id, generation: session.identity.generation, reason },
       'Остановка Twitch Runtime Chat Session',
     );
+    clearInterval(session.responseIntentTimer);
     await session.sendQueue.close().catch(() => undefined);
     await session.eventSub.stop().catch(() => undefined);
     await session.consumer.stop().catch(() => undefined);
@@ -272,6 +276,9 @@ async function startRuntimeSession(): Promise<void> {
       const pipeline = new PostgresTwitchChatEventPipeline(pool);
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
       const sendQueue = createChatSendQueue(tokenServices!);
+      const responseIntentDispatcher = new PostgresResponseIntentDispatcher(
+        pool, 'runtime-response-' + workerId, 600_000,
+      );
       const publisher = createStreamPublisher();
 
       const api = new TwitchEventSubApiClient({
@@ -432,12 +439,26 @@ async function startRuntimeSession(): Promise<void> {
       }, SESSION_HEARTBEAT_MS);
       heartbeatTimer.unref();
 
+      const responseIntentTimer = setInterval(() => {
+        const current = activeSession;
+        if (!current || current.identity.id !== identity.id) return;
+        void current.responseIntentDispatcher.dispatchOne(identity, sendQueue).catch((error: unknown) => {
+          logger.warn(
+            { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'response_dispatch_failed' },
+            'Не удалось обработать durable response intent; запись останется доступной для безопасного восстановления',
+          );
+        });
+      }, 1_000);
+      responseIntentTimer.unref();
+
       activeSession = {
         identity,
         repository,
         eventSub,
         consumer,
         sendQueue,
+        responseIntentDispatcher,
+        responseIntentTimer,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
@@ -539,6 +560,12 @@ const healthServer = createServer(async (req, res) => {
         {
           name: 'twitchChatSendQueue',
           ...(session ? session.sendQueue.getSnapshot() : { pending: 0, active: false, closed: true }),
+        },
+        {
+          name: 'responseIntentDispatcher',
+          ...(session ? session.responseIntentDispatcher.getSnapshot() : {
+            inFlight: false, sent: 0, dropped: 0, unknown: 0, lastErrorCode: null,
+          }),
         },
       ],
       checks: health.checks,

@@ -1,0 +1,211 @@
+import type { Pool } from 'pg';
+import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
+import type { TwitchChatSendQueue } from '../twitchChatSendQueue.js';
+
+export interface ResponseIntentDispatcherSnapshot {
+  inFlight: boolean;
+  sent: number;
+  dropped: number;
+  unknown: number;
+  lastErrorCode: string | null;
+}
+
+interface ClaimedIntent {
+  id: string;
+  message: string;
+  outbox_event_id: string;
+}
+
+function safeErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code: unknown }).code;
+    if (typeof code === 'string' && /^[a-z0-9_]{1,80}$/i.test(code)) return code;
+  }
+  return 'send_result_unknown';
+}
+
+/**
+ * Runtime-side durable handoff. An intent is claimed once, then handed to the
+ * existing Helix queue. An expired dispatch is marked unknown, never re-sent:
+ * Twitch does not expose a caller-provided idempotency key.
+ */
+export class PostgresResponseIntentDispatcher {
+  private inFlight = false;
+  private sent = 0;
+  private dropped = 0;
+  private unknown = 0;
+  private lastErrorCode: string | null = null;
+
+  constructor(
+    private readonly pool: Pool,
+    private readonly workerId: string,
+    private readonly leaseMs = 600_000,
+  ) {
+    if (!workerId.trim() || workerId.length > 160 ||
+        !Number.isSafeInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 900_000) {
+      throw new Error('Invalid response intent dispatcher configuration');
+    }
+  }
+
+  getSnapshot(): ResponseIntentDispatcherSnapshot {
+    return {
+      inFlight: this.inFlight, sent: this.sent, dropped: this.dropped,
+      unknown: this.unknown, lastErrorCode: this.lastErrorCode,
+    };
+  }
+
+  async dispatchOne(
+    session: RuntimeSessionIdentity,
+    queue: TwitchChatSendQueue,
+  ): Promise<void> {
+    if (this.inFlight) return;
+    this.inFlight = true;
+    try {
+      const claim = await this.claim(session);
+      if (!claim) return;
+
+      try {
+        const result = await queue.enqueue({ message: claim.message });
+        if (result.status === 'sent') {
+          const updated = await this.pool.query(
+            `UPDATE response_send_intents
+                SET status = 'sent', twitch_message_id = $4, sent_at = NOW(),
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+                AND lease_until > NOW() AND outbox_event_id = $3`,
+            [claim.id, this.workerId, claim.outbox_event_id, result.messageId],
+          );
+          if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
+          else { this.sent += 1; this.lastErrorCode = null; }
+        } else {
+          const code = result.dropReason.code.slice(0, 80);
+          const updated = await this.pool.query(
+            `UPDATE response_send_intents
+                SET status = 'dropped', last_error_code = $4,
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+                AND lease_until > NOW() AND outbox_event_id = $3`,
+            [claim.id, this.workerId, claim.outbox_event_id, code],
+          );
+          if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
+          else { this.dropped += 1; this.lastErrorCode = code; }
+        }
+      } catch (error) {
+        const code = safeErrorCode(error);
+        const updated = await this.pool.query(
+          `UPDATE response_send_intents
+              SET status = 'unknown', last_error_code = $4,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+              AND outbox_event_id = $3`,
+          [claim.id, this.workerId, claim.outbox_event_id, code],
+        );
+        if (updated.rowCount === 1) this.unknown += 1;
+        this.lastErrorCode = code;
+      }
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  private async claim(session: RuntimeSessionIdentity): Promise<ClaimedIntent | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // A crashed sender may have reached Twitch before losing its response.
+      // Expiry is terminal, not a retry opportunity.
+      await client.query(
+        `UPDATE response_send_intents
+            SET status = 'unknown', last_error_code = 'dispatch_interrupted',
+                lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+          WHERE status = 'dispatching' AND lease_until <= NOW()`,
+      );
+      await client.query(
+        `UPDATE response_send_intents AS intent
+            SET status = 'cancelled', last_error_code = 'policy_or_session_changed',
+                updated_at = NOW()
+          WHERE intent.status = 'pending'
+            AND NOT EXISTS (
+              SELECT 1
+                FROM channel_sessions AS session
+                JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
+                JOIN app_users AS owner ON owner.id = account.owner_id
+                JOIN channels AS channel ON channel.id = session.channel_id
+                LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
+               WHERE session.id = intent.channel_session_id
+                 AND session.generation = intent.session_generation
+                 AND session.desired_state = 'running'
+                 AND session.chat_status = 'connected'
+                 AND session.lease_until > NOW()
+                 AND account.auth_status = 'active' AND account.revoked_at IS NULL
+                 AND owner.status = 'active'
+                 AND COALESCE(settings.participation_config->'globalStop', 'false'::jsonb) <> 'true'::jsonb
+                 AND COALESCE(settings.participation_config->'botsGlobalStop', 'false'::jsonb) <> 'true'::jsonb
+                 AND (
+                   COALESCE(settings.participation_config->>'manualMode',
+                            settings.participation_config->>'participationManualMode', 'auto') = 'auto'
+                   OR intent.directly_addressed = TRUE
+                 )
+            )`,
+      );
+
+      const selected = await client.query<ClaimedIntent>(
+        `SELECT intent.id, intent.message, intent.outbox_event_id
+           FROM response_send_intents AS intent
+           JOIN channel_sessions AS session ON session.id = intent.channel_session_id
+           JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
+           JOIN app_users AS owner ON owner.id = account.owner_id
+           LEFT JOIN channels AS channel ON channel.id = session.channel_id
+           LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
+          WHERE intent.status = 'pending'
+            AND intent.channel_session_id = $1
+            AND intent.session_generation = $2
+            AND session.lease_owner = $3
+            AND session.generation = intent.session_generation
+            AND session.desired_state = 'running'
+            AND session.chat_status = 'connected'
+            AND session.lease_until > NOW()
+            AND account.auth_status = 'active' AND account.revoked_at IS NULL
+            AND owner.status = 'active'
+            AND COALESCE(settings.participation_config->'globalStop', 'false'::jsonb) <> 'true'::jsonb
+            AND COALESCE(settings.participation_config->'botsGlobalStop', 'false'::jsonb) <> 'true'::jsonb
+            AND (
+              COALESCE(settings.participation_config->>'manualMode',
+                       settings.participation_config->>'participationManualMode', 'auto') = 'auto'
+              OR intent.directly_addressed = TRUE
+            )
+          ORDER BY intent.created_at ASC, intent.id ASC
+          LIMIT 1
+          FOR UPDATE OF intent, session SKIP LOCKED`,
+        [session.id, session.generation, session.leaseOwner],
+      );
+      const row = selected.rows[0];
+      if (!row) {
+        await client.query('COMMIT');
+        return null;
+      }
+
+      const updated = await client.query<{ id: string }>(
+        `UPDATE response_send_intents
+            SET status = 'dispatching', attempt_count = attempt_count + 1,
+                lease_owner = $2,
+                lease_until = NOW() + ($3::bigint * INTERVAL '1 millisecond'),
+                dispatch_started_at = NOW(), updated_at = NOW()
+          WHERE id = $1 AND status = 'pending' AND attempt_count = 0
+          RETURNING id`,
+        [row.id, this.workerId, this.leaseMs],
+      );
+      if (!updated.rows[0]) {
+        await client.query('COMMIT');
+        return null;
+      }
+      await client.query('COMMIT');
+      return row;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}

@@ -318,3 +318,75 @@ Verified:
 **CI:** [GitHub Actions run 46182108306](https://github.com/vladkom2-design/MADchatter/actions/runs/46182108306), code commit §777ddc2efafdf06d54135e4341966869d4280302§, completed with **success**.
 
 This acceptance does not start an application worker. No live AI provider, Twitch API, production outbox consumption or chat send was performed. Decisions and generated candidates are not persisted as durable decision records; at-least-once retries could repeat model calls. Do not connect this primitive to production outbox until durable deduplication/cost-safe handoff and Slice 6.5 response policy/send intent are implemented.
+
+
+## 14. Slice 6.5 — Response Policy and Durable Delivery
+
+### Evaluation claim и защита стоимости AI
+
+`ResponsePolicyApplicationService` задаёт обязательный порядок обработки:
+
+`canonical outbox event → durable evaluation claim → decision/generation pipeline → final response policy → atomic send intent`.
+
+До вызова модели `ResponseDecisionRepository.beginEvaluation` вставляет `channel_decisions` с уникальным `outbox_event_id` и ограниченным evaluation lease. Вставка разрешена только если исходная запись outbox действительно относится к указанным `channel_session`, generation и broadcaster. Это связывает AI evaluation с проверенным исходным событием, а не с произвольным payload.
+
+Поведение при повторной доставке:
+- действующий evaluation lease принадлежит другому вызову — возвращается `evaluation_in_progress`; application handler должен передать это как retryable ошибку в outbox dispatcher, а не подтверждать событие;
+- decision уже завершено или переведено в indeterminate — повторный provider call не выполняется;
+- evaluation lease истёк после аварии — запись становится `indeterminate`; автоматического повторного обращения к модели нет;
+- ошибка/cancellation после claim помечает evaluation как `indeterminate`, если lease ещё принадлежит worker.
+
+Пятиминутный lease по умолчанию ограничивает окно параллельной обработки. Decision payload сохраняет только машинные сведения о выбранном action, confidence, короткую rationale, evidence IDs и policy reason; исходный prompt, provider response и секреты туда не записываются.
+
+### Final response policy
+
+`evaluateResponsePolicy` — чистый детерминированный gate после AI pipeline. Он не доверяет самому факту генерации и повторно запрещает отправку при:
+- global STOP, неактивной авторизации, disconnected chat или сообщении самого бота;
+- ручном режиме `quiet` / `direct_only`, если сообщение не адресовано боту прямым @mention или reply;
+- skipped/non-model pipeline, `deliberate_silence`, confidence ниже 0.65 или отсутствующем draft;
+- повторе текста из ограниченной истории чата;
+- черновике длиннее 500 Unicode code points, с управляющими символами, pictographic emoji или em dash.
+
+Перед созданием send intent репозиторий в одной транзакции повторно блокирует и проверяет актуальную runtime session: ID/generation, desired state, connected chat, lease, owner status, bot auth/revocation и свежую participation config. STOP и manual mode из БД имеют приоритет над snapshot, переданным в модель.
+
+Pacing применяется к durable intents, а не к вызовам модели:
+- базовый промежуток между ответами — не менее 15 секунд;
+- общий консервативный предел — 8 intent за 10 минут и 30 за час;
+- для `stream_companion` обычные ответы дополнительно разделяются 90 секундами;
+- `quick_followup` в `stream_companion` допускает минимум 15 секунд между ответами и максимум два follow-up после последнего не-follow-up ответа;
+- одинаковое нормализованное содержимое в рамках одной session generation не создаёт новый intent.
+
+Лимиты учитывают созданные неотменённые intents, включая pending/dispatching и неопределённые исходы. Это намеренно консервативно: сбой отправки не должен освобождать слот и провоцировать повторные сообщения.
+
+### Durable send intent и Runtime handoff
+
+Миграция `0005_response_policy_delivery.sql` добавляет:
+- `channel_decisions` — одна запись на outbox event, включая состояния `evaluating`, `suppressed`, `intent_created`, `indeterminate`;
+- `response_send_intents` — максимум один intent на decision/outbox event с content hash, generation, признаком direct address, lease, attempt counter и результатом отправки.
+
+Создание intent и перевод decision в `intent_created` выполняются одной PostgreSQL-транзакцией. Partial unique index запрещает повтор одинакового content hash в рамках той же session generation (кроме явно отменённых intents).
+
+Активный Runtime session опрашивает intents раз в секунду и использует существующий `TwitchChatSendQueue`/Helix sender. До claim проверяются session lease/generation, chat connection, bot authorization, owner status, текущий STOP и manual mode. Pending intents, утратившие право на отправку, переводятся в `cancelled`. Очередь продолжает применять свои сериализацию и transport rate limits.
+
+Delivery state:
+- `pending` — ожидает безопасного claim;
+- `dispatching` — единственная попытка отправки закреплена за Runtime worker;
+- `sent` — Helix подтвердил отправку и message ID записан;
+- `dropped` — Helix вернул штатный drop result;
+- `unknown` — сетевой/процессный исход неоднозначен;
+- `cancelled` — до начала отправки изменились session или policy gates.
+
+**Exactly-once для внешней отправки не обещается.** Twitch Send Chat Message не предоставляет caller-controlled idempotency key. Если Runtime упал после фактической отправки, но до сохранения ответа Helix, невозможно доказать, ушло ли сообщение. Истёкший dispatch lease и сетевые ошибки поэтому переводят intent в `unknown`; повторной отправки автоматически нет. Аналогично уже начавшийся network request невозможно отменить изменением STOP задним числом. До claim и передачи в очередь STOP/session/auth проверяются повторно.
+
+### Проверки и границы
+
+Slice добавляет unit tests для чистой policy, application ordering и Runtime dispatcher, а также PostgreSQL integration test на:
+- конфликтующие claims и повторное событие;
+- durable intent creation и успешный one-shot Runtime handoff;
+- duplicate content и STOP, изменённый между evaluation и commit;
+- отмену pending intent при включении STOP перед dispatch;
+- переход сетевого результата в `unknown` без автоматического retry;
+- истёкший evaluation lease и `indeterminate`.
+
+Этот slice **не запускает application outbox consumer и не инициирует AI provider calls**. `ResponsePolicyApplicationService` — готовая application boundary для следующего шага подключения consumer. Runtime poller обрабатывает только уже существующие durable intents и работает в рамках активной Twitch session; CI не выполняет реальные AI/Twitch side effects. Dashboard decision log/control read models остаются в Stage 6.6.
+
