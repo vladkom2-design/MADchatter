@@ -139,7 +139,7 @@ scenario("Uncertain mixed audio cannot train spoken engagement; attributable sou
   store.getState().setPlatform("kick");
   streamCompanion.reset(); spokenCallouts.reset("alpha");
   store.setState({ multiBotEnabled: false, bots: [], chatLog: [], perceptionSummary: null });
-  (window as any).__serverTwitchIdentity = { username: "fixturebot", userId: "local1" };
+  (window as any).__kickSession = { username: "fixturebot", userId: "local1" };
   const sentAt = Date.now() - 1000;
   streamCompanion.note({ kind: "speech", text: "The shortcut keeps throwing me into the lava", at: sentAt, attribution: "streamer" });
   const controls = { enabled: true, paused: false, stopped: false, quiet: false, offline: false, eventFloor: false, humanConversation: false, minCooldownMs: 15_000 };
