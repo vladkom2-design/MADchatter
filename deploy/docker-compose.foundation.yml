@@ -52,6 +52,8 @@ services:
       TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
       TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
       TWITCH_REDIRECT_URI: ${TWITCH_REDIRECT_URI:-https://your-domain.example/auth/twitch/callback}
+      RUNTIME_INTERNAL_URL: http://runtime:8081
+      RUNTIME_CONTROL_TOKEN: ${RUNTIME_CONTROL_TOKEN:?Set RUNTIME_CONTROL_TOKEN in deploy/.env}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
@@ -99,6 +101,7 @@ services:
       TWITCH_EVENTSUB_ENABLED: ${TWITCH_EVENTSUB_ENABLED:-false}
       TWITCH_BOT_USER_ID: ${TWITCH_BOT_USER_ID:-}
       TWITCH_BROADCASTER_USER_ID: ${TWITCH_BROADCASTER_USER_ID:-}
+      RUNTIME_CONTROL_TOKEN: ${RUNTIME_CONTROL_TOKEN:?Set RUNTIME_CONTROL_TOKEN in deploy/.env}
     depends_on:
       postgres:
         condition: service_healthy

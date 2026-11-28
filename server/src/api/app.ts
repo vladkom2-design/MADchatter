@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import { env } from '../config/env.js';
 import { getReadiness } from '../health/probes.js';
 import { logger } from '../observability/logger.js';
-import { db } from '../db/client.js';
+import { db, pool } from '../db/client.js';
 import { redis } from '../redis/client.js';
 import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
 import { decodeTokenEncryptionKey } from '../auth/tokenCrypto.js';
@@ -13,6 +13,7 @@ import { OAuthStateStore } from '../auth/oauthStateStore.js';
 import { TwitchOAuthClient } from '../auth/twitchOAuthClient.js';
 import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
 import { createTwitchAuthRouter } from '../auth/router.js';
+import { createDashboardChatRouter } from '../chat/dashboardChatRouter.js';
 
 export function createApiApp() {
   const app = express();
@@ -49,10 +50,11 @@ export function createApiApp() {
     },
   };
 
+  const sessionRepository = new BrowserSessionRepository(db, { ttlDays: env.SESSION_TTL_DAYS });
   const authRouter = createTwitchAuthRouter({
     oauthClient,
     accountRepository,
-    sessionRepository: new BrowserSessionRepository(db, { ttlDays: env.SESSION_TTL_DAYS }),
+    sessionRepository,
     stateStore: new OAuthStateStore(oauthStateRedisClient),
     database: db,
     sessionCookie: {
@@ -82,6 +84,18 @@ export function createApiApp() {
     res.status(health.ready ? 200 : 503).json({ status: health.ready ? 'ready' : 'not_ready', service: 'api', checks: health.checks });
   });
   app.use(authRouter);
+  app.use(createDashboardChatRouter({
+    pool,
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
+    runtimeInternalUrl: env.RUNTIME_INTERNAL_URL,
+    runtimeControlToken: env.RUNTIME_CONTROL_TOKEN,
+  }));
   app.get('/api/foundation', (_req, res) => res.status(200).json({
     name: 'MADchatter Server', phase: 'foundation', status: 'scaffold',
     message: 'Серверная основа работает. Twitch OAuth и обработчики канала будут подключены на следующих этапах.',

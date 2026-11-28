@@ -135,6 +135,8 @@ export const outboxEvents = pgTable('outbox_events', {
   attemptCount: bigint('attempt_count', { mode: 'number' }).notNull().default(0),
 }, (table) => [
   index('outbox_events_pending_idx').on(table.createdAt).where(sql`${table.publishedAt} IS NULL`),
+  index('outbox_events_session_chat_cursor_idx').on(table.aggregateId, table.createdAt, table.id)
+    .where(sql`${table.aggregateType} = 'channel_session' AND ${table.eventType} = 'twitch.chat.message.received'`),
   check('outbox_events_attempt_count_check', sql`${table.attemptCount} >= 0`),
 ]);
 

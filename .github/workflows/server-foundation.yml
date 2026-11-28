@@ -1,5 +1,5 @@
 name: Server Foundation CI
-run-name: Foundation and end-to-end server Twitch OAuth (${{ github.ref_name }})
+run-name: Server Foundation and Stage 5.4 Dashboard chat (${{ github.ref_name }})
 
 on:
   push:
@@ -9,14 +9,23 @@ on:
       - "server/**"
       - "deploy/**"
       - "docs/STAGE3_FOUNDATION_RU.md"
+      - "docs/STAGE5_TWITCH_CHAT_RU.md"
       - ".dockerignore"
       - ".github/workflows/server-foundation.yml"
+      - "src/**"
+      - "vite.config.ts"
+      - "package.json"
+      - "package-lock.json"
   pull_request:
     branches:
       - master
     paths:
       - "server/**"
       - "deploy/**"
+      - "src/**"
+      - "vite.config.ts"
+      - "package.json"
+      - "package-lock.json"
       - ".dockerignore"
       - ".github/workflows/server-foundation.yml"
   workflow_dispatch:
@@ -32,7 +41,7 @@ jobs:
   validate:
     name: Validate server Foundation
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,6 +52,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Install Dashboard dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Dashboard typecheck
+        run: npm run lint
+
+      - name: Dashboard regression tests
+        run: npm test
+
+      - name: Dashboard production build
+        run: npm run build
 
       - name: Install server dependencies
         working-directory: server
@@ -69,7 +90,8 @@ jobs:
           docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
             | jq -e '
                 (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
-                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
+                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI") and has("RUNTIME_CONTROL_TOKEN")) and
+                (.services.api.environment | has("RUNTIME_CONTROL_TOKEN") and has("RUNTIME_INTERNAL_URL")) and
                 (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
               '
 
@@ -83,6 +105,7 @@ jobs:
           cat > deploy/.env <<EOF
           POSTGRES_PASSWORD=$(openssl rand -hex 32)
           TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
+          RUNTIME_CONTROL_TOKEN=$(openssl rand -hex 32)
           CORS_ORIGINS=https://localhost:5173
           API_PORT=8080
           LOG_LEVEL=debug
@@ -140,11 +163,11 @@ jobs:
         run: |
           docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --rm migrate
           migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
-          test "$migration_count" = "2"
-          echo "Re-running the migration runner preserved the two applied migration records."
+          test "$migration_count" = "3"
+          echo "Re-running the migration runner preserved all three applied migration records."
 
       - name: Verify server OAuth routes, repositories and token lifecycle against PostgreSQL/Redis
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js dist/chat/eventsub/redisChatEventPublisher.integration.test.js dist/chat/runtime/runtimeChatSession.integration.test.js
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js dist/chat/eventsub/redisChatEventPublisher.integration.test.js dist/chat/runtime/runtimeChatSession.integration.test.js dist/chat/dashboardChatRouter.integration.test.js
 
       - name: Start API and Runtime containers
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime
@@ -182,7 +205,7 @@ jobs:
 
           migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
           table_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('app_users','twitch_accounts','web_sessions','channels','channel_settings','channel_sessions','session_events','outbox_events','runtime_inbox');")"
-          test "$migration_count" = "2"
+          test "$migration_count" = "3"
           test "$table_count" = "9"
           echo "API and Runtime are ready; two migrations created the nine Foundation tables."
 

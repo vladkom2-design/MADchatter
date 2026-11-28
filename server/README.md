@@ -92,7 +92,7 @@ The Runtime Worker owns validation and token refresh; the Dashboard never handle
 - Temporary network, rate-limit or Twitch 5xx failures do not mark the account as requiring reauthorization; the next hourly pass retries.
 - Runtime shutdown stops the validation scheduler before closing Redis and PostgreSQL.
 
-Apply both SQL migrations through the existing migration runner. The second migration adds `twitch_accounts.auth_status` and `reauth_required_at`; it does not recreate or rewrite encrypted token values.
+Apply all SQL migrations through the existing migration runner. The second migration adds `twitch_accounts.auth_status` and `reauth_required_at`; it does not recreate or rewrite encrypted token values.
 
 The existing browser Implicit Grant and browser-side tmi.js connection remain legacy until the subsequent server-side Twitch Chat migration. Do not remove the legacy token consumer or switch the Dashboard to the new callback alone; move chat read/send to the server in the same cutover so the browser no longer needs Twitch tokens.
 
@@ -158,9 +158,27 @@ Redis source records are not trimmed automatically because trimming can delete p
 
 On Runtime stop, the Helix send queue is closed first, the EventSub socket stops accepting new frames and drains queued callbacks for up to 15 seconds, then the consumer is stopped and the lease is released. Runtime Docker stop grace is 45 seconds. If both PostgreSQL and Redis are unavailable until the drain deadline, in-memory retry work is cancelled and cannot be guaranteed durable; at least one durable store must recover to preserve the event.
 
-The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 will add authenticated Dashboard delivery and the thin chat send endpoint. Do not move Twitch transport, capture or AI work into the browser.
+The outbox is the stable handoff to the future application/AI pipeline; Stage 5.3 does not execute AI/decision logic. Stage 5.4 adds authenticated Dashboard delivery and the thin chat send endpoint; Stage 5.5 performs the coordinated frontend cutover. Do not move Twitch transport, capture or AI work into the browser.
 
 
 ## Stage 5.3 acceptance
 
 GitHub Actions run [46098562336](https://github.com/vladkom2-design/MADchatter/actions/runs/46098562336) passed: 110 unit tests, 7 PostgreSQL/Redis integration tests, typecheck/build, Compose/Docker validation, migration application + idempotent rerun, and API/Runtime readiness. The Runtime lease, Redis consumer group, pending recovery and PostgreSQL inbox/outbox durable handoff are CI-verified. No real Twitch message was sent; provider calls remain mocked. See `docs/STAGE5_TWITCH_CHAT_RU.md` for the detailed Stage 5.3 design and the remaining Stage 5.4/5.5 work.
+
+
+## Dashboard chat API — Stage 5.4
+
+The API exposes an authenticated SSE stream at `GET /api/chat/events`. It reads only the current owner's active channel-session outbox and sends sanitized `session.status` and `chat.message` events. SSE event IDs contain an owner-bound cursor; browsers reconnect with `Last-Event-ID` to resume without losing already committed outbox messages. The bounded replay includes the most recent 100 messages across Runtime generations.
+
+Outgoing chat uses `POST /api/chat/messages`. The request contains only `message` and optional `replyParentMessageId`; account/channel identity is resolved on the server. API forwards it to Runtime's private `POST /internal/chat/send` endpoint. Runtime requires the shared `RUNTIME_CONTROL_TOKEN` and enqueues through the existing rate-limited Helix sender. The control port is not published by Docker Compose.
+
+Configure:
+- `RUNTIME_INTERNAL_URL=http://runtime:8081` for the API container (local development defaults to `http://127.0.0.1:8081`).
+- `RUNTIME_CONTROL_TOKEN` — shared random secret, at least 32 characters in production. Generate using `openssl rand -hex 32`.
+
+The browser continues to use the legacy Twitch integration until Stage 5.5. Do not enable EventSub in production based on API endpoint availability alone; complete the coordinated Dashboard cutover and live one-channel smoke test first.
+
+
+### Dashboard adapter
+
+The frontend adapter lives in `src/lib/serverChat.ts`. Use `connectServerChat({ onMessage, onStatus, ... })` for the native credentialed EventSource and `sendServerChatMessage({ message, replyParentMessageId? })` for outgoing chat. The adapter uses `/api/chat/*` by default and never reads Twitch credentials. Same-origin deployments should reverse-proxy those routes to the new API; local Vite config routes only `/api/chat` to `localhost:8080`, leaving legacy API routes on port 3000 until Stage 5.5. For a separate API origin, set the public `VITE_SERVER_API_URL` value to that origin; CORS and cookie credentials must be configured on the server.

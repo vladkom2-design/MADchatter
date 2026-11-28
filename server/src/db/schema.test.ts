@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const migrationPath = join(currentDirectory, '../../migrations/0001_foundation.sql');
 const lifecycleMigrationPath = join(currentDirectory, '../../migrations/0002_twitch_account_auth_status.sql');
+const dashboardCursorMigrationPath = join(currentDirectory, '../../migrations/0003_outbox_dashboard_chat_cursor.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -68,4 +69,15 @@ test('Drizzle session event index matches the SQL descending order', async () =>
   const drizzleSchema = await readFile(schemaPath, 'utf8');
   assert.ok(sql.includes('CREATE INDEX session_events_session_created_idx ON session_events(channel_session_id, created_at DESC)'));
   assert.ok(drizzleSchema.includes('table.createdAt.desc().nullsFirst()'));
+});
+
+
+test('Dashboard outbox cursor index matches the Drizzle schema', async () => {
+  const sql = await readFile(dashboardCursorMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  assert.ok(sql.includes('CREATE INDEX outbox_events_session_chat_cursor_idx'));
+  assert.ok(sql.includes('ON outbox_events (aggregate_id, created_at, id)'));
+  assert.ok(sql.includes("event_type = 'twitch.chat.message.received'"));
+  assert.ok(drizzleSchema.includes("index('outbox_events_session_chat_cursor_idx')"));
+  assert.ok(drizzleSchema.includes('table.aggregateId, table.createdAt, table.id'));
 });

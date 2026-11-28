@@ -9,6 +9,8 @@ const envSchema = z.object({
   HOST: z.string().trim().min(1).default('0.0.0.0'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   RUNTIME_HEALTH_PORT: z.coerce.number().int().min(1).max(65_535).default(8081),
+  RUNTIME_INTERNAL_URL: z.string().url().default('http://127.0.0.1:8081'),
+  RUNTIME_CONTROL_TOKEN: z.string().default(''),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   TRUST_PROXY: booleanFromEnv,
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:8080'),
@@ -69,6 +71,11 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (parsed.NODE_ENV === 'production' && !parsed.TOKEN_ENCRYPTION_KEY) {
     throw new Error('В production TOKEN_ENCRYPTION_KEY обязателен.');
+  }
+  if (parsed.NODE_ENV === 'production' &&
+      ['madchatter-api', 'madchatter-runtime'].includes(parsed.SERVICE_NAME) &&
+      (parsed.RUNTIME_CONTROL_TOKEN.trim().length < 32 || parsed.RUNTIME_CONTROL_TOKEN.startsWith('replace-'))) {
+    throw new Error('В production API и Runtime нужен RUNTIME_CONTROL_TOKEN длиной не менее 32 символов.');
   }
   if (parsed.TOKEN_ENCRYPTION_KEY) {
     const decoded = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');

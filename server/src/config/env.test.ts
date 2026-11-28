@@ -61,6 +61,7 @@ test('parseEnv requires a token encryption key in production', () => {
   assert.doesNotThrow(() => parseEnv({
     ...productionBase,
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 3).toString('base64'),
+    RUNTIME_CONTROL_TOKEN: 'test-runtime-control-token-'.padEnd(40, 'x'),
   }));
 });
 
@@ -94,6 +95,7 @@ test('production requires HTTPS dashboard origins and Twitch OAuth redirect URI'
     CORS_ORIGINS: 'https://dashboard.example.test',
     TWITCH_REDIRECT_URI: 'https://api.example.test/auth/twitch/callback',
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString('base64'),
+    RUNTIME_CONTROL_TOKEN: 'test-runtime-control-token-'.padEnd(40, 'x'),
   };
   assert.doesNotThrow(() => parseEnv(validProduction));
 
@@ -106,4 +108,30 @@ test('production requires HTTPS dashboard origins and Twitch OAuth redirect URI'
     ...validProduction,
     TWITCH_REDIRECT_URI: 'http://api.example.test/auth/twitch/callback',
   }), /TWITCH_REDIRECT_URI должен использовать HTTPS/);
+});
+
+
+test('production API and Runtime require a dedicated internal control token', () => {
+  const valid = {
+    ...base,
+    NODE_ENV: 'production',
+    SERVICE_NAME: 'madchatter-api',
+    SESSION_COOKIE_SECURE: 'true',
+    CORS_ORIGINS: 'https://dashboard.example.test',
+    TWITCH_REDIRECT_URI: 'https://api.example.test/auth/twitch/callback',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString('base64'),
+  };
+  assert.throws(() => parseEnv(valid), /RUNTIME_CONTROL_TOKEN/);
+  assert.throws(() => parseEnv({
+    ...valid,
+    RUNTIME_CONTROL_TOKEN: 'too-short',
+  }), /RUNTIME_CONTROL_TOKEN/);
+  assert.throws(() => parseEnv({
+    ...valid,
+    RUNTIME_CONTROL_TOKEN: 'replace-with-at-least-32-random-characters',
+  }), /RUNTIME_CONTROL_TOKEN/);
+  assert.doesNotThrow(() => parseEnv({
+    ...valid,
+    RUNTIME_CONTROL_TOKEN: 'test-runtime-control-token-'.padEnd(40, 'x'),
+  }));
 });

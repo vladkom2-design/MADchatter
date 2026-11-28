@@ -29,6 +29,7 @@ import {
   type RuntimeSessionIdentity,
 } from '../chat/index.js';
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
+import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
 
 interface RuntimeTokenServices {
   lifecycle: TwitchTokenLifecycleService;
@@ -498,6 +499,12 @@ async function startRuntimeSession(): Promise<void> {
 }
 
 const healthServer = createServer(async (req, res) => {
+  const controlHandled = await handleRuntimeControlRequest(req, res, {
+    controlToken: env.RUNTIME_CONTROL_TOKEN,
+    getSendQueue: () => activeSession?.sendQueue ?? null,
+  });
+  if (controlHandled) return;
+
   if (req.url === '/health/live') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ status: 'alive', service: 'runtime' }));

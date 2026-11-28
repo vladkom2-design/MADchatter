@@ -54,6 +54,8 @@ export default defineConfig(() => {
     },
     server: {
       proxy: {
+        // New server-owned chat API. Keep other legacy /api routes on server.ts until Stage 5.5.
+        '/api/chat': { target: 'http://localhost:8080', changeOrigin: true },
         '/api': 'http://localhost:3000',
       },
     },

@@ -1,6 +1,6 @@
 # Stage 5 — Server-side Twitch Chat
 
-**Status: Stages 5.1, 5.2 and 5.3 completed and CI-verified; Stage 5.3 accepted by GitHub Actions run 46098562336; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
+**Status: Stages 5.1–5.3 completed and CI-verified; Stage 5.4 API-to-Dashboard delivery and thin frontend adapter implemented; CI acceptance pending; no frontend chat cutover yet.** The server remains the only owner of Twitch transport and credentials. MVP remains one owner channel and one already-authorized bot account. The bot account is already a moderator in the owner channel; no public multi-tenant onboarding or broad EventSub permission model is a blocker for this stage.
 
 ## Transport decision
 
@@ -301,3 +301,49 @@ No live Twitch chat messages were sent; Twitch HTTP/WebSocket interactions remai
 ### Stage 5.3 scope boundary
 
 The PostgreSQL outbox is the durable handoff to the future application/AI pipeline. Stage 5.3 does not yet execute AI/decision logic and does not yet deliver events to the Dashboard. Those remain later server-side work. Stage 5.4 adds authenticated event delivery and a thin send command; Stage 5.5 performs the coordinated frontend cutover.
+
+
+## Stage 5.4 implementation — API event delivery and thin Dashboard adapter
+
+The Stage 5.4 server slice adds two Dashboard-facing endpoints and one private Runtime endpoint. The old browser Twitch/TMI path remains untouched until Stage 5.5.
+
+### Authenticated event stream
+
+- `GET /api/chat/events` opens a same-origin Server-Sent Events stream using the existing HttpOnly browser session cookie.
+- The API resolves the session to an owner and selects only that owner's active, leased channel session.
+- The stream reads `twitch.chat.message.received` rows from PostgreSQL `outbox_events`. It never subscribes to EventSub or reads Twitch credentials.
+- `session.status` carries a safe allowlist of runtime/chat/media/decision/response status fields. `chat.message` is projected through a strict public schema: sender identity, message fragments/emotes/mentions, badges, color, reply metadata, timestamps and self-message flag. Unknown payload keys are discarded.
+- SSE `id` contains the owner ID, a microsecond timestamp and outbox UUID. Browser reconnects send `Last-Event-ID`; the API resumes after that exact owner-scoped tuple. The initial replay includes up to 100 latest messages across Runtime generations, so late durable events accepted for a previous generation are not lost on restart.
+- The stream revalidates the browser session every 30 seconds, sends keepalives, disables intermediary buffering and ends on logout/expiry. No browser polling, scheduler or Twitch socket is introduced.
+
+### Server-side send command
+
+- `POST /api/chat/messages` requires the existing HttpOnly session cookie, exact Dashboard Origin and an active owner-bound Runtime session.
+- The API accepts only message text and optional `replyParentMessageId`; it fixes sender and broadcaster identity from server configuration/session ownership.
+- API forwards the command to `POST /internal/chat/send` on Runtime over the private Compose network with a dedicated `RUNTIME_CONTROL_TOKEN`.
+- Runtime compares the bearer token in constant time, validates a bounded JSON body and enqueues through the existing Helix queue. It returns only a sent message ID or a sanitized Twitch drop reason/error code.
+- The Runtime control port remains unpublished to the host. The token is passed only to API and Runtime containers; production configuration requires at least 32 characters. Generate it with `openssl rand -hex 32`.
+
+### Storage and operational notes
+
+- Migration `0003_outbox_dashboard_chat_cursor.sql` adds a partial cursor index for session chat events; existing outbox/inbox semantics are unchanged.
+- Outbox rows are not marked globally published because multiple Dashboard sessions may independently reconnect and replay. Each browser owns its opaque cursor.
+- The send queue and rate limiter remain single-Runtime/process-local as documented in Stage 5.2. Do not scale multiple Runtime replicas for the same bot identity yet.
+- Keep `TWITCH_EVENTSUB_ENABLED=false` in the live deployment until Stage 5.4 CI acceptance and the Stage 5.5 coordinated frontend cutover/live one-channel smoke test are complete. No live Twitch messages are sent by the automated tests.
+
+### Routes
+
+| Route | Purpose | Authentication |
+| --- | --- | --- |
+| `GET /api/chat/events` | SSE chat messages and session status | HttpOnly session + exact Dashboard Origin/Referer |
+| `POST /api/chat/messages` | Send a message or reply | HttpOnly session + exact Origin |
+| `POST /internal/chat/send` | Runtime Helix queue command | Private network + constant-time bearer secret |
+
+Stage 5.4 remains in progress until typecheck, unit tests, real PostgreSQL/Redis integration, Docker/Compose validation and Runtime/API readiness all pass in GitHub Actions.
+
+
+### Dashboard adapter contract
+
+`src/lib/serverChat.ts` is the thin browser-side adapter. It exposes `connectServerChat()` for native EventSource delivery and `sendServerChatMessage()` for the authenticated API command. EventSource is created with `withCredentials: true`, so the existing HttpOnly browser session is used; native EventSource owns its reconnect and `Last-Event-ID` behavior. The adapter has no TMI dependency, Twitch tokens, local send queue, polling, scheduling or AI behavior.
+
+For same-origin/reverse-proxy deployments it uses relative `/api/chat/*` routes. In local Vite development, only `/api/chat` is proxied to the new API on `localhost:8080`; other legacy `/api` routes continue to target `server.ts` on port 3000. Set the public, non-secret `VITE_SERVER_API_URL` to an API origin only when Dashboard and API are hosted on different origins. A separate API origin must be same-site with the Dashboard (for example, sibling subdomains) for the existing SameSite=Lax session cookie to be sent; the API must allow the exact Dashboard origin and credentials. The adapter is intentionally not wired into the live chat UI until Stage 5.5.
