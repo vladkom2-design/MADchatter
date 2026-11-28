@@ -28,7 +28,7 @@
 
 ## Принятая часть — Stage 7.1
 
-[Stage 7.1 — Twitch channel and live stream metadata snapshot](STAGE7_STREAM_AWARENESS_RU.md) принят на code checkpoint `70cc916d18a7104c8ab8d2bd9bc64b5d8e2cd22d`; [полный CI #164](https://github.com/vladkom2-design/MADchatter/actions/runs/46203147529) завершился успешно.
+[Stage 7.1 — Twitch channel and live stream metadata snapshot](STAGE7_STREAM_AWARENESS_RU.md) принят на code checkpoint `749c0ff8901a6c60c8c32bc9d266d52db39f0900`; [полный CI #166](https://github.com/vladkom2-design/MADchatter/actions/runs/46203443539) завершился успешно.
 
 Подтверждённые результаты: Dashboard 77/77, Server unit 194/194, PostgreSQL/Redis integration 13/13; typechecks, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness прошли. Миграционный baseline — 6 migrations и 13 Foundation tables.
 
