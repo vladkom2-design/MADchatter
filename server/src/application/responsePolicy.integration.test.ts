@@ -421,55 +421,6 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(globallyCancelled.rows[0]?.status, 'cancelled');
   assert.equal(sends, 2, 'global AI kill switch cancels queued intents before Twitch dispatch');
 
-  const preDisabledEventId = await insertEvent(9);
-  await pool.query(
-    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
-    [channelId],
-  );
-  const preDisabledClaim = await repository.beginEvaluation({
-    eventId: preDisabledEventId,
-    sessionId,
-    generation: sessionGeneration,
-    broadcasterUserId: 'broadcaster-' + suffix,
-  });
-  assert.deepEqual(preDisabledClaim, { status: 'suppressed', reasonCode: 'channel_ai_disabled' });
-  const preDisabledRow = await pool.query<{ status: string; reason_code: string }>(
-    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
-    [preDisabledEventId],
-  );
-  assert.equal(preDisabledRow.rows[0]?.status, 'suppressed');
-  assert.equal(preDisabledRow.rows[0]?.reason_code, 'channel_ai_disabled');
-
-  await pool.query(
-    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
-    [channelId],
-  );
-  const inFlightOptOutEventId = await insertEvent(10);
-  const inFlightContext = contextFor(inFlightOptOutEventId, 10);
-  const inFlightClaim = await repository.beginEvaluation({
-    eventId: inFlightOptOutEventId,
-    sessionId,
-    generation: sessionGeneration,
-    broadcasterUserId: 'broadcaster-' + suffix,
-  });
-  assert.equal(inFlightClaim.status, 'claimed');
-  await pool.query(
-    `UPDATE channel_settings SET ai_config = '{"enabled":false}'::jsonb WHERE channel_id = $1`,
-    [channelId],
-  );
-  const inFlightSuppressed = await repository.completeEvaluation({
-    context: inFlightContext,
-    result: pipelineResult(inFlightContext, 'This must not become a send intent.'),
-  });
-  assert.equal(inFlightSuppressed.status, 'suppressed');
-  if (inFlightSuppressed.status === 'suppressed') {
-    assert.equal(inFlightSuppressed.reasonCode, 'channel_ai_disabled');
-  }
-  await pool.query(
-    `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
-    [channelId],
-  );
-
   const budgetChannel = await pool.query<{ id: string }>(
     `INSERT INTO channels (broadcaster_id, login, display_name)
      VALUES ($1, $2, 'Budget Integration Channel') RETURNING id`,

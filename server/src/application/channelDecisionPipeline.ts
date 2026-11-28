@@ -215,7 +215,7 @@ function policyResult(
 
 function nonModelResult(
   context: ChannelContext,
-  reason: 'provider_disabled' | 'cancelled',
+  reason: 'provider_disabled' | 'cancelled' | 'channel_ai_disabled',
   explanation: string,
 ): ChannelDecisionPipelineResult {
   return {

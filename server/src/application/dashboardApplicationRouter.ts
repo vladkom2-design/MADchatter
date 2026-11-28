@@ -428,7 +428,7 @@ export function createDashboardApplicationRouter(options: DashboardApplicationRo
         sendError(res, 409, 'channel_session_unavailable', 'Серверный канал ещё не создан. Запустите серверную Twitch-сессию.');
         return;
       }
-      res.status(200).json(await loadReadModel(options.pool, owner.ownerId));
+      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options.applicationEnabled));
     } catch {
       sendError(res, 503, 'application_settings_unavailable', 'Не удалось сохранить серверные настройки.');
     }

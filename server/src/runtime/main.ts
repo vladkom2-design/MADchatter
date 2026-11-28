@@ -127,8 +127,8 @@ function createApplicationGateway(): AIProviderGateway {
   return new AIProviderGateway({
     provider: env.AI_APPLICATION_ENABLED ? env.AI_PROVIDER : 'disabled',
     model: env.AI_APPLICATION_ENABLED ? env.AI_MODEL : '',
-    apiKey: env.AI_APPLICATION_ENABLED ? env.AI_API_KEY : undefined,
-    baseUrl: env.AI_APPLICATION_ENABLED ? env.AI_BASE_URL || undefined : undefined,
+    ...(env.AI_APPLICATION_ENABLED && env.AI_API_KEY ? { apiKey: env.AI_API_KEY } : {}),
+    ...(env.AI_APPLICATION_ENABLED && env.AI_BASE_URL ? { baseUrl: env.AI_BASE_URL } : {}),
     timeoutMs: env.AI_TIMEOUT_MS,
   });
 }

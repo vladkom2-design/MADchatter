@@ -46,7 +46,8 @@ export type BeginResponseEvaluationResult =
   | { status: 'in_progress' }
   | { status: 'duplicate' }
   | { status: 'indeterminate' }
-  | { status: 'suppressed'; reasonCode: ResponsePolicyReason };
+  | { status: 'suppressed'; reasonCode: ResponsePolicyReason }
+  | { status: 'rate_limited' };
 
 export interface CompleteResponseEvaluationInput {
   context: ChannelContext;
