@@ -92,7 +92,6 @@ const bundle = await build({
   write: false,
   platform: 'node',
   format: 'esm',
-  packages: 'external',
   define: { 'import.meta.env': '{}' },
   plugins: [{
     name: 'local-send-boundaries',
