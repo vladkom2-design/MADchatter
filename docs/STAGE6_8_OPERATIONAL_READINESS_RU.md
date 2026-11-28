@@ -1,6 +1,6 @@
 # Slice 6.8 — Operational Readiness, Shadow Mode and Usage Observability
 
-Статус: **реализация и автоматические acceptance tests прошли на code checkpoint `48501ef`; итоговый documentation CI выполняется.** Предыдущий принятый slice — 6.7 (`ChannelDecisionOutboxConsumer`).
+Статус: **Slice 6.8 принят — реализация, acceptance tests и финальная документация прошли полный CI.**
 
 ## 1. Зачем нужен 6.8
 
@@ -77,6 +77,6 @@ Acceptance Slice 6.8 означает техническую готовност�
 - Runtime health содержит batch timestamps, counters и safe error codes;
 - Dashboard read model показывает owner-scoped 24-hour usage/delivery aggregates, корректно игнорирует malformed usage и возвращает `null`, если валидных usage samples нет.
 
-Кодовый checkpoint [48501ef](https://github.com/vladkom2-design/MADchatter/commit/48501ef15515b695b015507a3563b1b6c4e2cdd2) прошёл [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): 77 Dashboard suites, 182 server unit tests, 13 PostgreSQL/Redis integration tests, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. В CI использовался mocked provider; live AI/Twitch requests не выполнялись.
+Кодовый checkpoint [48501ef](https://github.com/vladkom2-design/MADchatter/commit/48501ef15515b695b015507a3563b1b6c4e2cdd2) прошёл [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): 77 Dashboard suites, 182 server unit tests, 13 PostgreSQL/Redis integration tests, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Финальный UI/documentation HEAD [ab633ac](https://github.com/vladkom2-design/MADchatter/commit/ab633ac295e05c239cdbb0a6891e4b970c867d57) прошёл полный [CI run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587). В CI использовался mocked provider; live AI/Twitch requests не выполнялись.
 
-Остаётся финальный CI на документационном follow-up и отдельная operator decision для live shadow provider calls. Приёмка 6.8 не включает production activation автоматически.
+Slice 6.8 принят. Отдельная operator decision по включению live shadow provider calls всё ещё обязательна; приёмка 6.8 не включает production activation автоматически. Следующий этап проекта — Stage 7: Server-side Stream Awareness and Media Context.

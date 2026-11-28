@@ -4,7 +4,7 @@
 
 Stage 5 перенёс Twitch OAuth, чтение чата и отправку сообщений на сервер. Runtime принимает Twitch EventSub, а PostgreSQL \`outbox_events\` служит долговременной границей между транспортом и прикладной логикой. Dashboard читает тот же outbox через owner-scoped SSE replay.
 
-Stage 6 перенёс прикладной контур MADchatter на сервер. Runtime consumer собирает контекст канала, выполняет AI-решения и передаёт только разрешённые ответы в существующую Runtime Helix send queue. Slices 6.1–6.7 реализованы и приняты; браузер остаётся интерфейсом управления и отображения, а не владельцем AI pipeline или платформенных credentials.
+Stage 6 перенёс прикладной контур MADchatter на сервер. Runtime consumer собирает контекст канала, выполняет AI-решения и передаёт только разрешённые ответы в существующую Runtime Helix send queue. Slices 6.1–6.8 реализованы и приняты; браузер остаётся интерфейсом управления и отображения, а не владельцем AI pipeline или платформенных credentials.
 
 ## 2. Архитектурные ограничения
 
@@ -27,7 +27,7 @@ Stage 6 перенёс прикладной контур MADchatter на сер�
 | 6.5 | Response policy and delivery | Guardrails, pacing, duplicate prevention, durable send intent и handoff в Runtime send queue |
 | 6.6 | Dashboard control/read models | Owner-scoped settings, runtime state и decision/delivery log; браузер не запускает AI loops |
 | 6.7 | Runtime application outbox consumer | Consumer подключён к активной Runtime session; durable evaluation, channel budget, safe suppression и guarded send path |
-| 6.8 | Operational readiness and shadow mode — следующий slice | Shadow evaluations без отправки, безопасный учёт token usage, диагностируемость consumer и граница shadow/active rollout |
+| 6.8 | Operational readiness and shadow mode — **принят** | Shadow evaluations без отправки, безопасный учёт token usage, диагностируемость consumer и граница shadow/active rollout |
 
 ## 4. Slice 6.1 — Durable application outbox dispatcher
 
@@ -554,11 +554,11 @@ Global switch остаётся `AI_APPLICATION_ENABLED=false` в deployment exam
 
 В CI использовался mocked AI provider и временные PostgreSQL/Redis. Реальные AI API requests и Twitch chat messages не отправлялись. **Приёмка Slice 6.7 не означает production rollout:** `AI_APPLICATION_ENABLED=false` остаётся безопасным default; запуск автоматизации требует отдельной конфигурации Runtime provider и явного channel opt-in.
 
-Slice 6.8 — текущий завершающий этап Stage 6: shadow-mode execution, usage observability и безопасные mode transitions. Его scope и acceptance criteria — в [STAGE6_8_OPERATIONAL_READINESS_RU.md](STAGE6_8_OPERATIONAL_READINESS_RU.md). Кодовый checkpoint уже прошёл CI; документационные изменения проходят отдельную проверку.
+Slice 6.8 завершён и принят: shadow-mode execution, usage observability и безопасные mode transitions реализованы, а полный CI прошёл на финальном UI/documentation HEAD. Технические границы и rollout contract остаются описаны в [STAGE6_8_OPERATIONAL_READINESS_RU.md](STAGE6_8_OPERATIONAL_READINESS_RU.md).
 
 ## 17. Slice 6.8 — реализация и CI checkpoint
 
-**Статус: код и acceptance tests прошли CI; итоговая синхронизация документации ещё проверяется.**
+**Статус: Slice 6.8 принят — code, acceptance tests и финальная документация прошли CI.**
 
 - Runtime использует operator-only `AI_APPLICATION_MODE=shadow|active`; default `shadow`, глобальный `AI_APPLICATION_ENABLED=false` остаётся главным выключателем.
 - В shadow выполняются decision/generation/policy, но не создаются send intents и не вызывается Helix. Candidate text, model rationale и свободный responseIntent не сохраняются в decision telemetry.
@@ -567,6 +567,6 @@ Slice 6.8 — текущий завершающий этап Stage 6: shadow-mod
 - Dashboard отдаёт owner-scoped aggregates за 24 часа; malformed usage игнорируется, неизвестные totals возвращаются как `null`, shadow decisions считаются отдельно от policy suppressions.
 - Runtime consumer health включает last batch timestamps, counters и safe error code.
 
-GitHub Actions [run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278) завершился **success** на `48501ef15515b695b015507a3563b1b6c4e2cdd2`: Dashboard 77/77, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations и API/Runtime readiness. Никаких live AI provider calls или Twitch sends не выполнялось.
+GitHub Actions [run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278) завершился **success** на code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2`: Dashboard 77/77, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations и API/Runtime readiness. Финальный UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` также прошёл полный CI: [run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) — **success**. Никаких live AI provider calls или Twitch sends не выполнялось.
 
-Production activation не включается этой приёмкой: global switch остаётся false по умолчанию, а provider configuration и per-channel opt-in требуют отдельного operator action.
+Production activation не включается этой приёмкой: global switch остаётся false по умолчанию, а provider configuration и per-channel opt-in требуют отдельного operator action. Следующий крупный этап — Stage 7: server-side stream awareness and media context.

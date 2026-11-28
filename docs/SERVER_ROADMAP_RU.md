@@ -13,8 +13,8 @@
 | 3 | Server Foundation, PostgreSQL, Redis, migration runner, API/Runtime bootstrap | **Принят** |
 | 4 | Server-owned Twitch OAuth, encrypted tokens, browser session, token refresh | **4.1–4.7 приняты** |
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
-| 6 | Server-side application pipeline | **6.1–6.7 приняты**; consumer подключён к Runtime session |
-| 6.8 | Operational readiness, shadow mode and usage observability | **Код и acceptance tests реализованы; итоговый documentation CI выполняется** |
+| 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
+| 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -41,7 +41,7 @@
 3. **Нет shared send-rate coordination для нескольких Runtime replicas.** Один Runtime на одну bot identity остаётся обязательным ограничением.
 4. **Мультимодальный stream context ещё не перенесён на сервер.** Stage 6.3 явно возвращает `streamMetadata.availability = not_collected`; Streamlink/FFmpeg, audio/STT и video-frame ingestion остаются за пределами Stage 6.
 
-## Текущая работа — Slice 6.8
+## Принятый Slice 6.8
 
 **Operational Readiness, Shadow Mode and Usage Observability.**
 
@@ -69,4 +69,4 @@
 
 ## Проверенный baseline
 
-Stage 6.8 code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` прошёл [GitHub Actions run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): Dashboard 77/77 suites, Server unit tests 182/182, PostgreSQL/Redis integration tests 13/13, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Реальные AI API calls и Twitch sends в CI не выполнялись. Этот commit подтверждает код и acceptance tests; текущий documentation follow-up будет отдельно проверен CI.
+Code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` passed [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): Dashboard 77/77 suites, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [CI run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) with the full workflow successful. No real AI provider calls or Twitch sends were made in CI.

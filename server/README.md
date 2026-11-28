@@ -102,7 +102,7 @@ Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including re
 
 ## Current status and roadmap
 
-Stages 3–6.7 are accepted. Stage 6.8 is now implemented through its shadow/usage/health code slice and is undergoing final documentation CI. Stage 6.7's durable consumer remains connected to the active Runtime session; production AI activation stays behind the default-off global switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) and [docs/STAGE6_8_OPERATIONAL_READINESS_RU.md](../docs/STAGE6_8_OPERATIONAL_READINESS_RU.md) for current status and rollout limits.
+Stages 3–6.8 are implemented and accepted. Stage 6.8 adds Runtime shadow/active mode, safe token-usage telemetry, owner-scoped Dashboard aggregates, consumer health and pending-intent transition safety. Stage 6.7's durable consumer remains connected to the active Runtime session; production AI activation stays behind the default-off global switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) and [docs/STAGE6_8_OPERATIONAL_READINESS_RU.md](../docs/STAGE6_8_OPERATIONAL_READINESS_RU.md) for current status and rollout limits.
 
 ## EventSub receiver — Stage 5.1
 
@@ -266,10 +266,12 @@ CI covers the consumer with a mocked provider and PostgreSQL/Redis integration f
 
 Stage 6.7 implementation passed GitHub Actions [run 46194229630](https://github.com/vladkom2-design/MADchatter/actions/runs/46194229630) on code commit `0326a389d952bda30c444ec4539c3d583bafbcd6`. The documentation-only follow-up was also CI-verified at HEAD `da29048c1694fb28f3d0839acd509074eba9ee4e` by [run 46194480451](https://github.com/vladkom2-design/MADchatter/actions/runs/46194480451). Verified totals: 77 Dashboard suites, 181 server unit tests, 13 PostgreSQL/Redis integration tests, both typechecks and production builds, Docker/Compose, five idempotent migrations, API/Runtime readiness. Production automation remains opt-in and disabled by default. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` and `docs/SERVER_ROADMAP_RU.md`.
 
-## Stage 6.8 — operational readiness (code checkpoint accepted by CI; documentation follow-up pending)
+## Stage 6.8 — operational readiness (accepted)
 
 Runtime supports `AI_APPLICATION_MODE=shadow|active` (Runtime only). Default mode is `shadow`; `AI_APPLICATION_ENABLED=false` remains the global kill switch. Shadow executes decision/generation and final response policy but never creates a send intent. Operational decision records contain only allowlisted metadata and token usage; free-form model rationale, response intent and candidate text are not persisted. Pending intents are cancelled on a transition to non-active, and cancelled intents are never revived when active is re-enabled.
 
 The owner-scoped Dashboard read model exposes safe 24-hour usage and delivery aggregates. Invalid token values are ignored; aggregates return null when no valid sample exists. Runtime consumer health includes batch timestamps, counters and safe error codes.
 
 Code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` passed [GitHub Actions run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): 77 Dashboard suites, 182 server unit tests, 13 PostgreSQL/Redis integration tests, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. CI uses mocked AI providers and does not send Twitch messages. Production activation remains a separate operator action.
+
+Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [GitHub Actions run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) with the full workflow successful. Production AI activation remains a separate operator action.
