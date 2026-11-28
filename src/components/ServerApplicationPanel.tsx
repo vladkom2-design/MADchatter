@@ -319,7 +319,7 @@ export function ServerApplicationPanel() {
                         state.automation.enabled
                           ? "border-emerald-300/20 text-emerald-200"
                           : "border-amber-300/20 text-amber-200")}>
-                        {state.automation.enabled ? "готова" : "заблокирована"}
+                        {state.automation.enabled ? "готова к оценке" : "заблокирована"}
                       </span>
                     </div>
                     <button type="button" disabled={saving || !state.available}
@@ -348,7 +348,7 @@ export function ServerApplicationPanel() {
                                 : state.automation.reason === "bot_authorization_unavailable"
                                   ? "Учётная запись бота требует повторной авторизации."
                                   : state.automation.enabled
-                                    ? "Application consumer активен. Решения проходят policy gate, отправка идёт через durable intent и Helix queue."
+                                    ? "Условия AI-оценки выполнены. Отправка зависит от режима Runtime: shadow только оценивает, active может передать разрешённый ответ в Helix queue. Режим задаётся в Runtime, не в Dashboard."
                                     : "Автоматическая обработка пока заблокирована."}
                     </p>
                   </section>

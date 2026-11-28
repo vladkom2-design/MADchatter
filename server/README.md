@@ -102,7 +102,7 @@ Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including re
 
 ## Current status and roadmap
 
-Stages 3–6.7 are implemented and accepted in `feature/server-foundation`. Stage 5.5's one-channel live Twitch chat operation was manually confirmed by the operator. Stage 6.7 connects the durable application consumer to the active Runtime session, but automated AI response delivery remains behind the global default-off kill switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) for accepted stages, known limits and the next Stage 6.8 scope.
+Stages 3–6.7 are accepted. Stage 6.8 is now implemented through its shadow/usage/health code slice and is undergoing final documentation CI. Stage 6.7's durable consumer remains connected to the active Runtime session; production AI activation stays behind the default-off global switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) and [docs/STAGE6_8_OPERATIONAL_READINESS_RU.md](../docs/STAGE6_8_OPERATIONAL_READINESS_RU.md) for current status and rollout limits.
 
 ## EventSub receiver — Stage 5.1
 
