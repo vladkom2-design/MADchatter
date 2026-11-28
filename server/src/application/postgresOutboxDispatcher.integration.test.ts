@@ -26,8 +26,8 @@ function makeDispatcher(workerId: string, maxAttempts = 3): PostgresOutboxDispat
 async function insertEvent(): Promise<string> {
   const id = randomUUID();
   await pool.query(
-    \`INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
-     VALUES ($1, 'integration', $2, 'integration.chat.message', $3::jsonb)\`,
+    `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload)
+     VALUES ($1, 'integration', $2, 'integration.chat.message', $3::jsonb)`,
     [id, aggregateId, JSON.stringify({ message: 'integration fixture' })],
   );
   eventIds.push(id);
@@ -72,8 +72,8 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
   assert.equal(first.claimed + second.claimed, 1);
 
   const delivery = await pool.query<{ status: string; attempt_count: number }>(
-    \`SELECT status, attempt_count FROM outbox_consumer_deliveries
-      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+    `SELECT status, attempt_count FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
     [consumerName, successfulEventId],
   );
   assert.equal(delivery.rows[0]?.status, 'delivered');
@@ -124,9 +124,9 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
   assert.equal(failedTwice.deadLettered, 1);
 
   const deadLetter = await pool.query<{ status: string; attempt_count: number; last_error_code: string }>(
-    \`SELECT status, attempt_count, last_error_code
+    `SELECT status, attempt_count, last_error_code
        FROM outbox_consumer_deliveries
-      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
     [consumerName, deadLetterEventId],
   );
   assert.equal(deadLetter.rows[0]?.status, 'dead_letter');
@@ -135,9 +135,9 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
 
   const crashedEventId = await insertEvent();
   await pool.query(
-    \`INSERT INTO outbox_consumer_deliveries (
+    `INSERT INTO outbox_consumer_deliveries (
        consumer_name, outbox_event_id, status, attempt_count, lease_owner, lease_until
-     ) VALUES ($1, $2, 'processing', 1, 'crashed-worker', NOW() - INTERVAL '1 second')\`,
+     ) VALUES ($1, $2, 'processing', 1, 'crashed-worker', NOW() - INTERVAL '1 second')`,
     [consumerName, crashedEventId],
   );
   const recovered = await makeDispatcher('recovery-worker').dispatchBatch(async (event, context) => {
@@ -147,8 +147,8 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
   assert.equal(recovered.delivered, 1);
 
   const recoveryRow = await pool.query<{ status: string; attempt_count: number }>(
-    \`SELECT status, attempt_count FROM outbox_consumer_deliveries
-      WHERE consumer_name = $1 AND outbox_event_id = $2\`,
+    `SELECT status, attempt_count FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
     [consumerName, crashedEventId],
   );
   assert.equal(recoveryRow.rows[0]?.status, 'delivered');
