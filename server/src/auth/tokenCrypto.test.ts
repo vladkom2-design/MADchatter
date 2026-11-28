@@ -67,7 +67,8 @@ test('rejects tampered ciphertext and incorrect keys', () => {
     purpose: 'refresh',
   });
   const tampered = Buffer.from(encrypted);
-  tampered[tampered.length - 1] ^= 0x01;
+  const lastByteIndex = tampered.length - 1;
+  tampered.writeUInt8(tampered.readUInt8(lastByteIndex) ^ 0x01, lastByteIndex);
 
   assert.throws(
     () => decryptTwitchToken(tampered, key, {
