@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
 import test from 'node:test';
 import express from 'express';
 import { Redis } from 'ioredis';
@@ -44,7 +45,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
   assert.ok(redisUrl, 'REDIS_URL must be provided by the integration environment');
 
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
-  let server: ReturnType<express.Express['listen']> | undefined;
+  let server: Server | undefined;
 
   const fakeTwitchFetch: TwitchFetch = async (input, _init) => {
     const url = String(input);
@@ -117,7 +118,7 @@ test('Twitch OAuth routes keep tokens server-side and issue only an HttpOnly bro
       dashboardOrigin,
     }));
 
-    server = app.listen(0);
+    server = createServer(app).listen(0);
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
