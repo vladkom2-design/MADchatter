@@ -225,13 +225,15 @@ export class BrowserSessionRepository {
       throw new BrowserSessionRepositoryError('invalid_owner');
     }
 
+    const now = this.now();
     try {
       const revoked = await this.database
         .update(webSessions)
-        .set({ revokedAt: this.now() })
+        .set({ revokedAt: now })
         .where(and(
           eq(webSessions.ownerId, ownerId),
           isNull(webSessions.revokedAt),
+          gt(webSessions.expiresAt, now),
         ))
         .returning({ id: webSessions.id });
 
