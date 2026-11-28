@@ -184,3 +184,39 @@ Verified results:
 No live AI provider or Twitch request was made by this test run. The gateway is an available server primitive only; the application worker remains disabled until later Stage 6 slices.
 
 Next: **Slice 6.3 — Channel Context Assembly**. It will consume the canonical event contract and gather channel persona/configuration and bounded conversational context before any decision or generation is wired to production events.
+
+
+## 10. Slice 6.3 — Channel Context Assembly
+
+### Назначение
+
+`ChannelContextAssembler` принимает один canonical `twitch.chat.message.received` из outbox и возвращает единый типизированный `ChannelContext` для будущего decision/generation pipeline. Это read-only application service: он не вызывает AI, не отправляет сообщения, не меняет delivery state и не запускает consumer.
+
+### Источники и изоляция
+
+Контекст разрешается только через проверенную цепочку:
+
+`outbox event → channel_session (id + generation) → channel → twitch account → active owner`.
+
+Дополнительно сверяются `aggregateType`, `eventType`, `payload.sessionId`, generation и broadcaster ID из сообщения. Сессия должна существовать с тем же generation и принадлежать указанному broadcaster; owner со статусом disabled не проходит сборку. Статус bot account (active / reauth_required / revoked) возвращается явно, чтобы downstream response policy могла запретить отправку. Access/refresh token и прочие credential columns вообще не выбираются.
+
+Persona читается из `channel_settings.persona_config`, участие — из `participation_config`. Поддерживаются корневой persona объект и форма `{ botIdentityMode, botIdentityStory, activePersonaId, config: ForgeConfig }`. Неподдержанные/повреждённые поля заменяются безопасными defaults; текстовые значения и списки ограничены по длине. Participation распознаёт `profile`/`participationProfile`, `manualMode`/`participationManualMode`, `awarenessEnabled`/`participationAwarenessEnabled` и `globalStop`/`botsGlobalStop`. Для `stream_companion` возвращаются существующие лимиты профиля (30 сообщений/час, 8 за 10 минут, opener cooldown 90 секунд, follow-up cooldown 15 секунд и не более двух follow-ups).
+
+### Recent chat и объём
+
+История читается только из `outbox_events` указанного `channel_session`, только до текущего события (keyset cursor `created_at, id`). В результат добавляется triggering message. По умолчанию возвращается не более 25 сообщений (настраиваемая граница 1–50), до 1,200 символов на сообщение и до 12,000 символов суммарного текста. Нарушенные старые записи игнорируются; некорректное текущее событие отклоняется. Результат отсортирован от старых сообщений к новым и помечает автора как `streamer`, `bot` или `viewer`.
+
+### Metadata и границы текущего хранилища
+
+Доступны стабильные метаданные канала, runtime session и bot account status. Текущий Runtime не сохраняет Twitch stream title/category/game ID/viewer count/start time, а в outbox payload таких полей нет. Поэтому `streamMetadata.availability = not_collected`, а значения live stream metadata — `null`; assembler не выдумывает их и не делает скрытых Twitch API запросов. Источник этих полей должен быть добавлен отдельным metadata collector/read model.
+
+Важно: Dashboard persona и participation state на текущем этапе хранятся в browser Zustand/localStorage. Slice 6.3 читает предназначенную для этого серверную таблицу `channel_settings`, но не притворяется, что локальные настройки уже синхронизированы. Их owner-scoped persistence/read/write bridge относится к Slice 6.6. До этого момента assembler вернёт безопасные defaults, если `channel_settings` пуст.
+
+### Проверки и безопасность
+
+- unit tests event envelope validation, generation/broadcaster isolation, config normalization, safe defaults, bounded strings/history and query cursor;
+- PostgreSQL integration test с реальными owner/account/channel/session/settings/outbox rows;
+- отсутствие чтения encrypted token columns;
+- typecheck, unit suites, production build, Docker/Compose and full Foundation CI;
+- application worker остаётся незапущенным, provider gateway не вызывается, Twitch/AI/network calls не добавляются.
+
