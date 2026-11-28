@@ -151,3 +151,36 @@ Usage приводится к \`inputTokens\`, \`outputTokens\`, \`totalTokens\`
 - CI assertion, что \`AI_API_KEY\` не инжектируется в текущие API/Runtime/migration containers.
 
 Gateway пока является инфраструктурой, а не активным consumer. Он не подключён к production outbox и не инициирует AI-generation на живых сообщениях.
+
+
+## 9. Slice 6.2 acceptance
+
+**Slice 6.2 accepted by code and CI — 2026-11-28.**
+
+Implemented provider adapters:
+- OpenAI Chat Completions;
+- OpenAI-compatible endpoints;
+- Gemini generateContent;
+- Anthropic Messages;
+- Ollama native chat.
+
+Implemented a common server request/result shape, text and JSON modes, normalized token usage and finish reason, request/response size bounds, provider error classification, bounded timeout, caller cancellation and sanitized errors. API keys stay in server configuration and provider credentials are not attached to error messages. Remote endpoints require HTTPS; HTTP is accepted only for loopback hosts.
+
+Configuration is disabled by default. AI key is not injected into the current API, Runtime or migration containers. No application worker uses the gateway yet; this slice does not initiate generation on incoming Twitch events.
+
+**CI:** [GitHub Actions run 46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541), commit \`88ac40de7d27f97832c6295434144c1567f0c111\`, completed with **success**.
+
+Verified results:
+- Dashboard regression suites: **76/76**;
+- Server unit tests: **149 passed, 0 failed** (includes provider transport, JSON mode, env validation, timeout and cancellation tests);
+- PostgreSQL/Redis integration batch: **9 passed, 0 failed**;
+- TypeScript typechecks and both production builds;
+- Docker image build and Compose validation;
+- CI assertion confirms \`AI_API_KEY\` is absent from API, Runtime and migration service environments;
+- PostgreSQL migrations **4/4**, idempotent rerun, **10/10** expected tables;
+- Redis OAuth state/replay test and API/Runtime readiness checks;
+- temporary integration resources cleaned up.
+
+No live AI provider or Twitch request was made by this test run. The gateway is an available server primitive only; the application worker remains disabled until later Stage 6 slices.
+
+Next: **Slice 6.3 — Channel Context Assembly**. It will consume the canonical event contract and gather channel persona/configuration and bounded conversational context before any decision or generation is wired to production events.

@@ -248,3 +248,6 @@ const result = await gateway.generate({
 \`\`\`
 
 Set \`AI_PROVIDER=disabled\` unless an application worker is deployed and explicitly configured. Cloud providers require \`AI_MODEL\` and \`AI_API_KEY\`; OpenAI-compatible endpoints require \`AI_BASE_URL\` and may omit a key for trusted local services; Ollama uses \`OLLAMA_BASE_URL\` by default. AI credentials are intentionally not passed to the current API, Runtime or migration containers. Grant them only to the future application worker. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the provider and deployment boundary.
+
+
+Stage 6.2 provider gateway implementation and CI acceptance: GitHub Actions run [46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541) passed with 149 server unit tests, 9 PostgreSQL/Redis integration tests, 76 Dashboard regression suites, production builds, Docker/Compose checks and API/Runtime readiness. The gateway is not yet attached to a production application worker. Keep \`AI_PROVIDER=disabled\` and do not inject \`AI_API_KEY\` into API/Runtime/migration containers. See \`docs/STAGE6_APPLICATION_PIPELINE_RU.md\` for the acceptance record and Stage 6.3 plan.
