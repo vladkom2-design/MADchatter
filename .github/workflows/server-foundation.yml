@@ -1,5 +1,5 @@
 name: Server Foundation CI
-run-name: Foundation, OAuth and secure browser sessions (${{ github.ref_name }})
+run-name: Foundation and end-to-end server Twitch OAuth (${{ github.ref_name }})
 
 on:
   push:
@@ -126,8 +126,8 @@ jobs:
       - name: Apply PostgreSQL migrations
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
 
-      - name: Verify account and browser session repositories against PostgreSQL
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js
+      - name: Verify server OAuth routes and repositories against PostgreSQL
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js
 
       - name: Start API and Runtime containers
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime
