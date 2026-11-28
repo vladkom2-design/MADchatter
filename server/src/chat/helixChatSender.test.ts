@@ -63,9 +63,9 @@ test('sends a chat message through Helix with the server-owned bot identity', as
 });
 
 test('sends a threaded reply with reply_parent_message_id', async () => {
-  let capturedBody: Record<string, unknown> | null = null;
+  const capturedBodies: Array<Record<string, unknown>> = [];
   const fetcher: TwitchFetch = async (_input, init) => {
-    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
     return sentResponse('reply-message-1');
   };
   const sender = new TwitchHelixChatSender(config, createTokenLifecycle(), fetcher);
@@ -75,7 +75,7 @@ test('sends a threaded reply with reply_parent_message_id', async () => {
     replyParentMessageId: 'parent-message-123',
   });
 
-  assert.equal(capturedBody?.reply_parent_message_id, 'parent-message-123');
+  assert.equal(capturedBodies[0]?.reply_parent_message_id, 'parent-message-123');
   assert.equal(result.status, 'sent');
 });
 
@@ -203,19 +203,21 @@ test('rejects empty or over-500-character messages and invalid reply ids before 
 
 test('propagates active request cancellation and does not refresh on abort', async () => {
   let refreshCalls = 0;
+  const fetcher: TwitchFetch = async (_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      const error = new Error('aborted');
+      error.name = 'AbortError';
+      reject(error);
+    }, { once: true });
+  });
   const sender = new TwitchHelixChatSender(config, {
     async getAccessToken() { return 'valid-token'; },
     async refreshAfterUnauthorized() {
       refreshCalls += 1;
       return 'unexpected';
     },
-  }, async (_input, init) => new Promise<Response>((_resolve, reject) => {
-    init?.signal?.addEventListener('abort', () => {
-      const error = new Error('aborted');
-      error.name = 'AbortError';
-      reject(error);
-    }, { once: true });
-  }));
+  }, fetcher);
+
 
   const controller = new AbortController();
   const operation = sender.sendMessage({ message: 'Cancel me' }, controller.signal);

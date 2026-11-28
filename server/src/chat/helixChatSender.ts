@@ -1,4 +1,4 @@
-import type { TwitchFetch } from '../../auth/twitchOAuthClient.js';
+import type { TwitchFetch } from '../auth/twitchOAuthClient.js';
 
 export const TWITCH_SEND_CHAT_MESSAGE_ENDPOINT =
   'https://api.twitch.tv/helix/chat/messages';
