@@ -248,8 +248,8 @@ export class ResponseDecisionRepository {
            outbox_event_id, channel_session_id, session_generation,
            status, lease_owner, lease_until
          )
-         SELECT source.id, session.id, session.generation, 'evaluating', $4,
-                NOW() + ($5::bigint * INTERVAL '1 millisecond')
+         SELECT source.id, session.id, session.generation, 'evaluating', $5,
+                NOW() + ($6::bigint * INTERVAL '1 millisecond')
            FROM outbox_events AS source
            JOIN channel_sessions AS session
              ON session.id = $2 AND session.generation = $3
@@ -261,9 +261,10 @@ export class ResponseDecisionRepository {
             AND source.payload->>'sessionId' = session.id::text
             AND source.payload->>'generation' = session.generation::text
             AND source.payload->'message'->>'broadcasterUserId' = channel.broadcaster_id
+            AND channel.broadcaster_id = $4
          ON CONFLICT (outbox_event_id) DO NOTHING
          RETURNING id`,
-        [input.eventId, input.sessionId, input.generation, workerId, this.evaluationLeaseMs],
+        [input.eventId, input.sessionId, input.generation, input.broadcasterUserId, workerId, this.evaluationLeaseMs],
       );
       const created = inserted.rows[0];
       if (created) {

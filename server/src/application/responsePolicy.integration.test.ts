@@ -213,7 +213,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     },
   } as unknown as TwitchChatSendQueue;
   const runtimeIdentity: RuntimeSessionIdentity = {
-    id: sessionId, channelId, twitchAccountId, broadcasterUserId: 'broadcaster-' + suffix,
+    id: sessionId, channelId, twitchAccountId: accountId, broadcasterUserId: 'broadcaster-' + suffix,
     generation: sessionGeneration, leaseOwner: runtimeWorkerId,
     leaseUntil: new Date(Date.now() + 30_000), desiredState: 'running',
   };
