@@ -408,7 +408,8 @@ test('OpenAI-compatible provider receives a single request-scoped JPEG image par
     image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
   });
   const body = JSON.parse(String(capture.init?.body));
-  const content = body.messages[0].content;
+  const userMessage = body.messages.find((message: { role: string }) => message.role === 'user');
+  const content = userMessage.content;
   assert.equal(content[0].text, 'Describe the current frame.');
   assert.equal(content[1].type, 'image_url');
   assert.equal(content[1].image_url.url, 'data:image/jpeg;base64,' + sampleJpegBase64);
@@ -469,7 +470,8 @@ test('Ollama receives the JPEG in the native images array', async () => {
     image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
   });
   const body = JSON.parse(String(capture.init?.body));
-  assert.deepEqual(body.messages[0].images, [sampleJpegBase64]);
+  const userMessage = body.messages.find((message: { role: string }) => message.role === 'user');
+  assert.deepEqual(userMessage.images, [sampleJpegBase64]);
 });
 
 test('provider rejects invalid image payloads before making an HTTP request', async () => {
