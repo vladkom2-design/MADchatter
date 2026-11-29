@@ -3,6 +3,11 @@ import {
   normalizeChannelChatMessage,
   type NormalizedTwitchChatMessage,
 } from './chatMessage.js';
+import {
+  TWITCH_STREAM_METADATA_EVENT_VERSIONS,
+  type TwitchStreamMetadataEvent,
+  type TwitchStreamMetadataEventType,
+} from '../streamMetadata.js';
 
 export const TWITCH_EVENTSUB_WEBSOCKET_URL = 'wss://eventsub.wss.twitch.tv/ws';
 
@@ -62,7 +67,10 @@ export interface TwitchEventSubClientConfig {
 
 export interface TwitchEventSubClientCallbacks {
   createChatMessageSubscription(sessionId: string): Promise<void>;
+  createStreamMetadataSubscriptions?(sessionId: string): Promise<void>;
   onChatMessage(message: NormalizedTwitchChatMessage, signal: AbortSignal): Promise<void> | void;
+  onStreamMetadataEvent?(event: TwitchStreamMetadataEvent, signal: AbortSignal): Promise<void> | void;
+  onFreshSessionReady?(): void;
   onRevocation?(revocation: TwitchEventSubRevocation): Promise<void> | void;
   onStateChange?(state: TwitchEventSubConnectionState): void;
 }
@@ -73,6 +81,7 @@ interface EventSubEnvelope {
     message_type?: string;
     message_timestamp?: string;
     subscription_type?: string;
+    subscription_version?: string;
   };
   payload?: Record<string, unknown>;
 }
@@ -176,6 +185,7 @@ export class TwitchEventSubClient {
   private readonly inFlightMessageIds = new Set<string>();
   private readonly processingDrainTimeoutMs: number;
   private processingQueue: Promise<void> = Promise.resolve();
+  private metadataProcessingQueue: Promise<void> = Promise.resolve();
   private processingAbortController = new AbortController();
 
   constructor(
@@ -278,8 +288,12 @@ export class TwitchEventSubClient {
 
     let drainTimer: NodeJS.Timeout | null = null;
     let drainTimedOut = false;
-    await Promise.race([
+    const drainQueues = () => Promise.all([
       this.processingQueue.catch(() => undefined),
+      this.metadataProcessingQueue.catch(() => undefined),
+    ]).then(() => undefined);
+    await Promise.race([
+      drainQueues(),
       new Promise<void>((resolve) => {
         drainTimer = setTimeout(() => {
           drainTimedOut = true;
@@ -295,7 +309,7 @@ export class TwitchEventSubClient {
         'Runtime EventSub processing drain timed out; cancelling remaining callbacks',
       );
       this.processingAbortController.abort();
-      await this.processingQueue.catch(() => undefined);
+      await drainQueues();
     }
 
     this.activeConnection = null;
@@ -472,14 +486,14 @@ export class TwitchEventSubClient {
 
     this.setState('subscribing');
     try {
-      await withTimeout(
+      await withTimeout(Promise.all([
         this.callbacks.createChatMessageSubscription(sessionId),
-        this.config.subscriptionTimeoutMs,
-      );
+        this.callbacks.createStreamMetadataSubscriptions?.(sessionId) ?? Promise.resolve(),
+      ]), this.config.subscriptionTimeoutMs);
     } catch (error) {
       const failure = error instanceof Error
         ? error
-        : new Error('Unable to create channel.chat.message subscription');
+        : new Error('Unable to create EventSub subscriptions');
       this.failConnection(connection, failure);
       return;
     }
@@ -490,7 +504,12 @@ export class TwitchEventSubClient {
     this.reconnectAttempt = 0;
     this.settleReady(connection);
     this.setState('connected');
-    this.logger.info({}, 'Twitch EventSub channel.chat.message subscription enabled');
+    try {
+      this.callbacks.onFreshSessionReady?.();
+    } catch {
+      this.logger.warn({}, 'Fresh EventSub session recovery callback failed');
+    }
+    this.logger.info({}, 'Twitch EventSub chat and stream metadata subscriptions enabled');
   }
 
   private handleReconnect(
@@ -537,43 +556,109 @@ export class TwitchEventSubClient {
     if (!metadata || !payload || !isRecord(payload)) return;
 
     const subscription = isRecord(payload.subscription) ? payload.subscription : null;
-    const subscriptionType =
-      asString(metadata.subscription_type) ??
-      (subscription ? asString(subscription.type) : null);
-    if (subscriptionType !== 'channel.chat.message') return;
-
+    const metadataType = asString(metadata.subscription_type);
+    const payloadType = subscription ? asString(subscription.type) : null;
+    if (metadataType && payloadType && metadataType !== payloadType) {
+      this.logger.warn({}, 'Ignored EventSub notification with mismatched subscription type');
+      return;
+    }
+    const subscriptionType = metadataType ?? payloadType;
     const eventSubMessageId = asString(metadata.message_id);
-    if (!eventSubMessageId || this.deduplicator.has(eventSubMessageId) ||
+    if (!subscriptionType || !eventSubMessageId || this.deduplicator.has(eventSubMessageId) ||
         this.inFlightMessageIds.has(eventSubMessageId)) {
       return;
     }
-    this.inFlightMessageIds.add(eventSubMessageId);
 
-    try {
-      const messageTimestamp = asString(metadata.message_timestamp);
-      const message = normalizeChannelChatMessage(payload.event, {
-        eventSubMessageId,
-        expectedBroadcasterUserId: this.config.broadcasterUserId,
-        expectedBotUserId: this.config.botUserId,
-        ...(messageTimestamp ? { messageTimestamp } : {}),
-        receivedAt,
+    if (subscriptionType === 'channel.chat.message') {
+      const version = asString(metadata.subscription_version) ??
+        (subscription ? asString(subscription.version) : null);
+      if (version !== '1') return;
+      this.inFlightMessageIds.add(eventSubMessageId);
+      try {
+        const messageTimestamp = asString(metadata.message_timestamp);
+        const message = normalizeChannelChatMessage(payload.event, {
+          eventSubMessageId,
+          expectedBroadcasterUserId: this.config.broadcasterUserId,
+          expectedBotUserId: this.config.botUserId,
+          ...(messageTimestamp ? { messageTimestamp } : {}),
+          receivedAt,
+        });
+        await this.callbacks.onChatMessage(message, this.processingAbortController.signal);
+        this.deduplicator.add(eventSubMessageId);
+      } catch (error) {
+        if (!this.processingAbortController.signal.aborted) {
+          this.logger.error(
+            {
+              errorCode: error instanceof Error && 'code' in error
+                ? String((error as { code: unknown }).code)
+                : 'chat_event_handler_failed',
+            },
+            'Twitch EventSub chat notification could not be dispatched',
+          );
+        }
+        // Do not poison the dedupe cache when the downstream callback fails.
+      } finally {
+        this.inFlightMessageIds.delete(eventSubMessageId);
+      }
+      return;
+    }
+
+    const eventType = subscriptionType as TwitchStreamMetadataEventType;
+    const expectedVersion = TWITCH_STREAM_METADATA_EVENT_VERSIONS[eventType];
+    if (!expectedVersion) return;
+    const version = asString(metadata.subscription_version) ??
+      (subscription ? asString(subscription.version) : null);
+    if (!subscription || subscription.status !== 'enabled' ||
+        subscription.type !== eventType || subscription.version !== expectedVersion ||
+        version !== expectedVersion || !isRecord(payload.event) ||
+        payload.event.broadcaster_user_id !== this.config.broadcasterUserId) {
+      this.logger.warn(
+        { eventType },
+        'Ignored malformed or unexpected Twitch stream metadata notification',
+      );
+      return;
+    }
+
+    this.inFlightMessageIds.add(eventSubMessageId);
+    const event: TwitchStreamMetadataEvent = {
+      eventSubMessageId,
+      eventType,
+      broadcasterUserId: this.config.broadcasterUserId,
+      receivedAt: receivedAt.toISOString(),
+    };
+    // Stream metadata reconciles through Helix and may take much longer than a
+    // chat event. Keep it on a separate ordered queue so chat dispatch remains
+    // responsive while still draining/cancelling metadata callbacks on stop.
+    this.metadataProcessingQueue = this.metadataProcessingQueue
+      .then(() => this.dispatchStreamMetadataEvent(event))
+      .catch(() => {
+        this.logger.error(
+          { eventType },
+          'Unhandled Twitch stream metadata callback queue error',
+        );
+        this.inFlightMessageIds.delete(eventSubMessageId);
       });
-      await this.callbacks.onChatMessage(message, this.processingAbortController.signal);
-      this.deduplicator.add(eventSubMessageId);
+  }
+  private async dispatchStreamMetadataEvent(event: TwitchStreamMetadataEvent): Promise<void> {
+    try {
+      if (this.processingAbortController.signal.aborted) return;
+      await this.callbacks.onStreamMetadataEvent?.(event, this.processingAbortController.signal);
+      if (!this.processingAbortController.signal.aborted) this.deduplicator.add(event.eventSubMessageId);
     } catch (error) {
       if (!this.processingAbortController.signal.aborted) {
-        this.logger.error(
+        this.logger.warn(
           {
+            eventType: event.eventType,
             errorCode: error instanceof Error && 'code' in error
-              ? String((error as { code: unknown }).code)
-              : 'chat_event_handler_failed',
+              ? String((error as { code: unknown }).code).slice(0, 80)
+              : 'metadata_event_handler_failed',
           },
-          'Twitch EventSub chat notification could not be dispatched',
+          'Twitch stream metadata notification could not be reconciled; EventSub delivery remains retryable',
         );
       }
-      // Do not poison the dedupe cache when the downstream callback fails.
+      // A failed reconciliation must remain eligible for a Twitch replay.
     } finally {
-      this.inFlightMessageIds.delete(eventSubMessageId);
+      this.inFlightMessageIds.delete(event.eventSubMessageId);
     }
   }
 
@@ -584,18 +669,33 @@ export class TwitchEventSubClient {
     if (!subscription) return;
 
     const subscriptionType = asString(subscription.type) ?? asString(envelope.metadata?.subscription_type);
-    if (subscriptionType !== 'channel.chat.message') return;
+    const isChatRevocation = subscriptionType === 'channel.chat.message';
+    const isMetadataRevocation = subscriptionType !== null &&
+      Object.hasOwn(TWITCH_STREAM_METADATA_EVENT_VERSIONS, subscriptionType);
+    if (!isChatRevocation && !isMetadataRevocation) return;
+
     const revocation: TwitchEventSubRevocation = {
       subscriptionId: asString(subscription.id) ?? '',
       subscriptionType: subscriptionType ?? 'unknown',
       status: asString(subscription.status) ?? 'unknown',
     };
-    this.setState('revoked');
     try {
       await this.callbacks.onRevocation?.(revocation);
     } catch {
-      this.logger.error({}, 'Twitch EventSub revocation handler failed');
+      this.logger.error({ subscriptionType }, 'Twitch EventSub revocation handler failed');
     }
+
+    if (isMetadataRevocation) {
+      // Metadata polling remains the recovery fallback. Keep chat online; the
+      // next fresh WebSocket session will recreate all three subscriptions.
+      this.logger.warn(
+        { subscriptionType, status: revocation.status },
+        'Twitch stream metadata subscription was revoked; periodic Helix reconciliation remains active',
+      );
+      return;
+    }
+
+    this.setState('revoked');
     this.started = false;
     this.stopping = true;
     this.processingAbortController.abort();
@@ -615,7 +715,6 @@ export class TwitchEventSubClient {
       'Twitch EventSub subscription was revoked',
     );
   }
-
   private resetKeepalive(
     connection: EventSubConnection,
     keepaliveSeconds?: number,

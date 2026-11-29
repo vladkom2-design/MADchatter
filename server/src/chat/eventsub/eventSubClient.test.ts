@@ -53,6 +53,28 @@ function welcome(sessionId: string, keepaliveSeconds = 10) {
   };
 }
 
+function streamMetadataNotification(
+  eventSubId: string,
+  type: 'stream.online' | 'stream.offline' | 'channel.update' = 'stream.online',
+  broadcasterUserId = 'broadcaster-1',
+  versionOverride?: string,
+) {
+  const version = versionOverride ?? (type === 'channel.update' ? '2' : '1');
+  return {
+    metadata: {
+      message_id: eventSubId,
+      message_type: 'notification',
+      subscription_type: type,
+      subscription_version: version,
+      message_timestamp: '2026-11-29T00:00:00.000Z',
+    },
+    payload: {
+      subscription: { id: 'metadata-subscription', type, version, status: 'enabled' },
+      event: { broadcaster_user_id: broadcasterUserId },
+    },
+  };
+}
+
 function chatNotification(eventSubId: string, messageId = 'chat-message-1') {
   return {
     metadata: {
@@ -96,13 +118,20 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<voi
 
 function createHarness(overrides: {
   subscribe?: (sessionId: string) => Promise<void>;
+  subscribeStreamMetadata?: (sessionId: string) => Promise<void>;
   onChatMessage?: (message: NormalizedTwitchChatMessage, signal: AbortSignal) => Promise<void> | void;
+  onStreamMetadataEvent?: (event: import('../streamMetadata.js').TwitchStreamMetadataEvent, signal: AbortSignal) => Promise<void> | void;
+  onFreshSessionReady?: () => void;
   onRevocation?: (value: { subscriptionId: string; subscriptionType: string; status: string }) => void;
   reconnectBaseDelayMs?: number;
+  processingDrainTimeoutMs?: number;
 } = {}) {
   const sockets: FakeSocket[] = [];
   const subscriptions: string[] = [];
+  const streamMetadataSubscriptions: string[] = [];
   const messages: NormalizedTwitchChatMessage[] = [];
+  const streamMetadataEvents: import('../streamMetadata.js').TwitchStreamMetadataEvent[] = [];
+  let freshSessionsReady = 0;
   const revocations: Array<{ subscriptionId: string; subscriptionType: string; status: string }> = [];
   const states: string[] = [];
 
@@ -113,14 +142,27 @@ function createHarness(overrides: {
     reconnectMaxDelayMs: 20,
     welcomeTimeoutMs: 500,
     subscriptionTimeoutMs: 500,
+    processingDrainTimeoutMs: overrides.processingDrainTimeoutMs ?? 15_000,
   }, {
     createChatMessageSubscription: async (sessionId) => {
       subscriptions.push(sessionId);
       await overrides.subscribe?.(sessionId);
     },
+    createStreamMetadataSubscriptions: async (sessionId) => {
+      streamMetadataSubscriptions.push(sessionId);
+      await overrides.subscribeStreamMetadata?.(sessionId);
+    },
     onChatMessage: async (message, signal) => {
       messages.push(message);
       await overrides.onChatMessage?.(message, signal);
+    },
+    onStreamMetadataEvent: async (event, signal) => {
+      streamMetadataEvents.push(event);
+      await overrides.onStreamMetadataEvent?.(event, signal);
+    },
+    onFreshSessionReady: () => {
+      freshSessionsReady += 1;
+      overrides.onFreshSessionReady?.();
     },
     onRevocation: (value) => {
       revocations.push(value);
@@ -133,7 +175,7 @@ function createHarness(overrides: {
     return socket;
   });
 
-  return { client, sockets, subscriptions, messages, revocations, states };
+  return { client, sockets, subscriptions, streamMetadataSubscriptions, messages, streamMetadataEvents, freshSessionsReady: () => freshSessionsReady, revocations, states };
 }
 
 test('connects, waits for welcome and subscribes using the returned session id', async () => {
@@ -492,4 +534,151 @@ test('processes frames already queued before an unexpected WebSocket close', asy
     'receivedAt must be captured at the WebSocket frame boundary, not after queue delay',
   );
   await h.client.stop();
+});
+
+
+test('subscribes to stream metadata events and dispatches only valid notifications for the configured broadcaster', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata'));
+  await started;
+
+  assert.deepEqual(h.streamMetadataSubscriptions, ['session-metadata']);
+  assert.equal(h.freshSessionsReady(), 1);
+
+  h.sockets[0]!.message(streamMetadataNotification('metadata-online-1', 'stream.online'));
+  h.sockets[0]!.message(streamMetadataNotification('metadata-offline-1', 'stream.offline'));
+  h.sockets[0]!.message(streamMetadataNotification('metadata-update-1', 'channel.update'));
+  await waitFor(() => h.streamMetadataEvents.length === 3);
+
+  h.sockets[0]!.message(streamMetadataNotification('metadata-online-1', 'stream.online'));
+  h.sockets[0]!.message(streamMetadataNotification('metadata-wrong-broadcaster', 'stream.online', 'other-channel'));
+  h.sockets[0]!.message(streamMetadataNotification('metadata-wrong-version', 'channel.update', 'broadcaster-1', '1'));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.deepEqual(h.streamMetadataEvents.map(event => [event.eventSubMessageId, event.eventType]), [
+    ['metadata-online-1', 'stream.online'],
+    ['metadata-offline-1', 'stream.offline'],
+    ['metadata-update-1', 'channel.update'],
+  ]);
+  await h.client.stop();
+});
+
+test('fresh reconnect recreates metadata subscriptions and requests reconciliation; graceful handoff does neither', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('metadata-session-1'));
+  await started;
+  assert.equal(h.freshSessionsReady(), 1);
+
+  h.sockets[0]!.message({
+    metadata: { message_id: 'metadata-handoff', message_type: 'session_reconnect' },
+    payload: { session: { reconnect_url: 'wss://eventsub.wss.twitch.tv?token=metadata-handoff' } },
+  });
+  await waitFor(() => h.sockets.length === 2);
+  h.sockets[1]!.message(welcome('metadata-session-2'));
+  await waitFor(() => h.client.getState() === 'connected' && h.sockets[0]!.sentClose.length === 1);
+  assert.deepEqual(h.streamMetadataSubscriptions, ['metadata-session-1']);
+  assert.equal(h.freshSessionsReady(), 1);
+
+  h.sockets[1]!.serverClose(1006);
+  await waitFor(() => h.sockets.length === 3);
+  h.sockets[2]!.message(welcome('metadata-session-3'));
+  await waitFor(() => h.client.getState() === 'connected' && h.streamMetadataSubscriptions.length === 2);
+  assert.deepEqual(h.streamMetadataSubscriptions, ['metadata-session-1', 'metadata-session-3']);
+  assert.equal(h.freshSessionsReady(), 2);
+  await h.client.stop();
+});
+
+test('metadata subscription revocation is surfaced without disconnecting the chat session', async () => {
+  const h = createHarness();
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata-revocation'));
+  await started;
+  h.sockets[0]!.message({
+    metadata: {
+      message_id: 'metadata-revocation-1',
+      message_type: 'revocation',
+      subscription_type: 'stream.online',
+      subscription_version: '1',
+    },
+    payload: { subscription: { id: 'metadata-subscription', type: 'stream.online', status: 'version_removed' } },
+  });
+  await waitFor(() => h.revocations.length === 1);
+  assert.equal(h.client.getState(), 'connected');
+  assert.equal(h.revocations[0]?.subscriptionType, 'stream.online');
+  await h.client.stop();
+});
+
+
+test('slow metadata reconciliation does not block chat notification processing', async () => {
+  let releaseMetadata!: () => void;
+  let metadataEntered!: () => void;
+  const entered = new Promise<void>(resolve => { metadataEntered = resolve; });
+  const metadataGate = new Promise<void>(resolve => { releaseMetadata = resolve; });
+  const h = createHarness({
+    onStreamMetadataEvent: async () => {
+      metadataEntered();
+      await metadataGate;
+    },
+  });
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata-nonblocking'));
+  await started;
+
+  h.sockets[0]!.message(streamMetadataNotification('metadata-slow-event', 'stream.online'));
+  await entered;
+  h.sockets[0]!.message(chatNotification('chat-during-metadata-reconcile', 'chat-during-metadata'));
+
+  // The metadata callback remains pending, but chat must continue on its own
+  // serialized queue instead of waiting for the Helix reconciliation.
+  await waitFor(() => h.messages.length === 1);
+  assert.equal(h.messages[0]?.messageId, 'chat-during-metadata');
+  releaseMetadata();
+  await h.client.stop();
+});
+
+test('failed metadata reconciliation does not poison the EventSub dedupe cache', async () => {
+  let calls = 0;
+  const h = createHarness({
+    onStreamMetadataEvent: async () => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('temporary Helix failure'), { code: 'rate_limited' });
+    },
+  });
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata-retry'));
+  await started;
+  const notification = streamMetadataNotification('metadata-retry-same-id', 'stream.online');
+  h.sockets[0]!.message(notification);
+  await waitFor(() => calls === 1);
+  h.sockets[0]!.message(notification);
+  await waitFor(() => calls === 2);
+  assert.equal(h.streamMetadataEvents.length, 2);
+  await h.client.stop();
+});
+
+test('Runtime stop drains or aborts the independent metadata callback queue', async () => {
+  let callbackSignal: AbortSignal | undefined;
+  let metadataEntered!: () => void;
+  const entered = new Promise<void>(resolve => { metadataEntered = resolve; });
+  const h = createHarness({
+    processingDrainTimeoutMs: 100,
+    onStreamMetadataEvent: async (_event, signal) => {
+      callbackSignal = signal;
+      metadataEntered();
+      await new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+        if (signal.aborted) resolve();
+      });
+    },
+  });
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata-stop'));
+  await started;
+  h.sockets[0]!.message(streamMetadataNotification('metadata-stop-event', 'stream.online'));
+  await entered;
+  await h.client.stop();
+  assert.equal(callbackSignal?.aborted, true);
+  assert.equal(h.client.getState(), 'stopped');
 });

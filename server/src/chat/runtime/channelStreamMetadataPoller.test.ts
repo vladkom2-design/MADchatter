@@ -85,3 +85,37 @@ test('poller validates interval bounds',()=>{
     intervalMs:1_000,fetchSnapshot:async()=>snapshot,saveSnapshot:async()=>undefined,
   }),/Invalid channel stream metadata poller configuration/);
 });
+
+
+test('refreshNow waits for an in-flight poll then performs a new non-overlapping reconciliation',async()=>{
+  let calls=0,active=0,maxActive=0,saveCalls=0;
+  let releaseFirst!: (value:TwitchChannelStreamMetadataSnapshot)=>void;
+  const poller=new ChannelStreamMetadataPoller({
+    intervalMs:300_000,
+    fetchSnapshot:async()=>{
+      calls++;
+      active++;
+      maxActive=Math.max(maxActive,active);
+      try {
+        if(calls===1) {
+          return await new Promise<TwitchChannelStreamMetadataSnapshot>(resolve=>{releaseFirst=resolve;});
+        }
+        return snapshot;
+      } finally {
+        active--;
+      }
+    },
+    saveSnapshot:async()=>{saveCalls++;},
+  });
+  poller.start();
+  await waitFor(()=>calls===1);
+  const forcedRefresh=poller.refreshNow();
+  assert.equal(calls,1);
+  releaseFirst(snapshot);
+  await forcedRefresh;
+  assert.equal(calls,2);
+  assert.equal(saveCalls,2);
+  assert.equal(maxActive,1);
+  assert.equal(poller.getSnapshot().pollsSucceeded,2);
+  await poller.stop();
+});

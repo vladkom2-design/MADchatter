@@ -30,3 +30,20 @@ export interface TwitchStreamMetadataPollerSnapshot {
   lastObservedAt: string | null;
   lastErrorCode: string | null;
 }
+
+export const TWITCH_STREAM_METADATA_EVENT_VERSIONS = {
+  'stream.online': '1',
+  'stream.offline': '1',
+  'channel.update': '2',
+} as const;
+
+export type TwitchStreamMetadataEventType = keyof typeof TWITCH_STREAM_METADATA_EVENT_VERSIONS;
+
+export interface TwitchStreamMetadataEvent {
+  eventSubMessageId: string;
+  eventType: TwitchStreamMetadataEventType;
+  broadcasterUserId: string;
+  receivedAt: string;
+}
+
+export type TwitchStreamMetadataEventReconcileResult = 'accepted' | 'duplicate' | 'stale_generation';

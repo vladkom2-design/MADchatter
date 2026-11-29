@@ -35,6 +35,19 @@ export class ChannelStreamMetadataPoller {
     void this.pollOnce();
   }
 
+  /**
+   * Requests a fresh poll after any currently running request completes.
+   * Used after an EventSub fresh-session reconnect, where notifications may
+   * have been missed while the WebSocket was disconnected.
+   */
+  async refreshNow(): Promise<void> {
+    if (!this.started || this.abortController.signal.aborted) return;
+    const current = this.inFlight;
+    if (current) await current.catch(() => undefined);
+    if (!this.started || this.abortController.signal.aborted) return;
+    await this.pollOnce();
+  }
+
   async pollOnce(): Promise<void> {
     if (!this.started || this.abortController.signal.aborted) return;
     if (this.inFlight) return this.inFlight;

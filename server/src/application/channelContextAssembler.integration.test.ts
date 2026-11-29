@@ -19,6 +19,7 @@ let channelId: string | null = null;
 let sessionId: string | null = null;
 let nextSessionId: string | null = null;
 const eventIds: string[] = [];
+const metadataEventIds: string[] = [];
 
 function makeChatMessage(messageId: string, userId: string, login: string, name: string, text: string, timestamp: string, isMe = false) {
   return {
@@ -76,6 +77,9 @@ async function insertChatEvent(
 after(async () => {
   if (eventIds.length) {
     await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [eventIds]).catch(() => undefined);
+  }
+  if (metadataEventIds.length) {
+    await pool.query('DELETE FROM runtime_inbox WHERE event_id = ANY($1::text[])', [metadataEventIds]).catch(() => undefined);
   }
   if (sessionId || nextSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = ANY($1::uuid[])', [[sessionId, nextSessionId].filter(Boolean)]).catch(() => undefined);
   if (channelId) await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
@@ -317,6 +321,73 @@ test('Channel context is assembled from persisted settings and earlier messages 
   assert.equal(offlineContext.streamMetadata.channelCategory, 'Last known category');
   assert.equal(offlineContext.streamMetadata.viewerCount, null);
   assert.deepEqual(offlineContext.streamMetadata.tags, []);
+
+  // EventSub receipt and authoritative Helix snapshot commit atomically.
+  const eventSubMessageId = 'eventsub-metadata-' + suffix;
+  const durableEventId = 'twitch:eventsub:stream-metadata:' + eventSubMessageId;
+  metadataEventIds.push(durableEventId);
+  const eventSnapshot = {
+    ...liveSnapshot,
+    streamTitle: 'Refreshed by EventSub reconciliation',
+    viewerCount: 456,
+    observedAt: new Date(Date.now() + 1_000).toISOString(),
+  };
+  assert.equal(
+    await metadataRepository.saveSnapshotForEvent(
+      runtimeIdentity, eventSnapshot, eventSubMessageId, 'stream.online',
+    ),
+    'accepted',
+  );
+  assert.equal(await metadataRepository.hasProcessedEvent(eventSubMessageId), true);
+  assert.equal(
+    await metadataRepository.saveSnapshotForEvent(
+      runtimeIdentity,
+      { ...eventSnapshot, streamTitle: 'Duplicate must not overwrite the accepted snapshot',
+        observedAt: new Date(Date.now() + 2_000).toISOString() },
+      eventSubMessageId,
+      'stream.online',
+    ),
+    'duplicate',
+  );
+  const eventPersistedSnapshot = await pool.query<{ stream_title: string; viewer_count: number }>(
+    'SELECT stream_title, viewer_count FROM channel_stream_snapshots WHERE channel_id = $1',
+    [channelId],
+  );
+  assert.equal(eventPersistedSnapshot.rows[0]?.stream_title, 'Refreshed by EventSub reconciliation');
+  assert.equal(eventPersistedSnapshot.rows[0]?.viewer_count, 456);
+  const eventRefreshedContext = await new ChannelContextAssembler(pool).assemble({
+    id: source.id, aggregateType: source.aggregate_type, aggregateId: source.aggregate_id,
+    eventType: source.event_type, payload: source.payload,
+    createdAt: source.created_at.toISOString(), attemptCount: 1,
+  });
+  assert.equal(eventRefreshedContext.streamMetadata.title, 'Refreshed by EventSub reconciliation');
+  assert.equal(eventRefreshedContext.streamMetadata.viewerCount, 456);
+
+  const staleEventMessageId = 'eventsub-stale-metadata-' + suffix;
+  metadataEventIds.push('twitch:eventsub:stream-metadata:' + staleEventMessageId);
+  assert.equal(
+    await metadataRepository.saveSnapshotForEvent(
+      { ...runtimeIdentity, leaseOwner: leaseOwner + '-stale-worker' },
+      { ...eventSnapshot, streamTitle: 'Stale worker must not be accepted',
+        observedAt: new Date(Date.now() + 3_000).toISOString() },
+      staleEventMessageId,
+      'channel.update',
+    ),
+    'stale_generation',
+  );
+  assert.equal(await metadataRepository.hasProcessedEvent(staleEventMessageId), true);
+
+  const rejectedEventMessageId = 'eventsub-invalid-metadata-' + suffix;
+  await assert.rejects(
+    metadataRepository.saveSnapshotForEvent(
+      runtimeIdentity,
+      { ...eventSnapshot, streamTags: Array.from({ length: 21 }, (_, index) => 'tag-' + index) },
+      rejectedEventMessageId,
+      'channel.update',
+    ),
+    (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'invalid_event',
+  );
+  assert.equal(await metadataRepository.hasProcessedEvent(rejectedEventMessageId), false);
 
   // A new Runtime generation must not inherit the previous generation's snapshot.
   await pool.query(

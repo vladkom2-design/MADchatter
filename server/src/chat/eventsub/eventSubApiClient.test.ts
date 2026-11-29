@@ -10,13 +10,17 @@ import { TwitchTokenLifecycleError } from '../../auth/tokenLifecycleService.js';
 
 const config = { clientId: 'madchatter-client-id', requestTimeoutMs: 2_000 };
 
-function subscriptionResponse(status = 202): Response {
+function subscriptionResponse(
+  status = 202,
+  type = 'channel.chat.message',
+  version = '1',
+): Response {
   return new Response(JSON.stringify({
     data: [{
       id: 'subscription-1',
       status: 'enabled',
-      type: 'channel.chat.message',
-      version: '1',
+      type,
+      version,
       cost: 1,
     }],
   }), { status, headers: { 'content-type': 'application/json' } });
@@ -191,5 +195,68 @@ test('preserves reauthorization-required state when a 401 refresh is rejected', 
       error instanceof TwitchEventSubApiError &&
       error.code === 'reauth_required' &&
       error.status === 401,
+  );
+});
+
+
+test('creates all three stream metadata subscriptions with correct versions and the active WebSocket session', async () => {
+  const requests: Array<{ body: Record<string, unknown>; authorization: string | null }> = [];
+  const tokens = {
+    async getAccessToken(userId: string) {
+      assert.equal(userId, 'bot-1');
+      return 'user-access-token';
+    },
+    async refreshAfterUnauthorized() {
+      throw new Error('must not refresh');
+    },
+  };
+  const expected = [
+    { type: 'stream.online', version: '1' },
+    { type: 'stream.offline', version: '1' },
+    { type: 'channel.update', version: '2' },
+  ];
+  const client = new TwitchEventSubApiClient(config, tokens, async (_input, init) => {
+    requests.push({
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      authorization: new Headers(init?.headers).get('authorization'),
+    });
+    const body = JSON.parse(String(init?.body)) as { type: string; version: string };
+    return subscriptionResponse(202, body.type, body.version);
+  });
+
+  const created = await client.createStreamMetadataSubscriptions({
+    sessionId: 'eventsub-session-7-2',
+    broadcasterUserId: 'broadcaster-1',
+    botUserId: 'bot-1',
+  });
+
+  assert.deepEqual(requests.map(item => item.body), expected.map(item => ({
+    ...item,
+    condition: { broadcaster_user_id: 'broadcaster-1' },
+    transport: { method: 'websocket', session_id: 'eventsub-session-7-2' },
+  })));
+  assert.deepEqual(requests.map(item => item.authorization), [
+    'Bearer user-access-token', 'Bearer user-access-token', 'Bearer user-access-token',
+  ]);
+  assert.deepEqual(created.map(item => ({ type: item.type, version: item.version, status: item.status })), [
+    { type: 'stream.online', version: '1', status: 'enabled' },
+    { type: 'stream.offline', version: '1', status: 'enabled' },
+    { type: 'channel.update', version: '2', status: 'enabled' },
+  ]);
+});
+
+test('rejects a metadata subscription response with the wrong type or version', async () => {
+  const client = new TwitchEventSubApiClient(config, {
+    async getAccessToken() { return 'access-token'; },
+    async refreshAfterUnauthorized() { return 'rotated-token'; },
+  }, async () => subscriptionResponse(202, 'channel.update', '1'));
+
+  await assert.rejects(
+    client.createStreamMetadataSubscriptions({
+      sessionId: 'session',
+      broadcasterUserId: 'broadcaster-1',
+      botUserId: 'bot-1',
+    }),
+    (error: unknown) => error instanceof TwitchEventSubApiError && error.code === 'invalid_response',
   );
 });

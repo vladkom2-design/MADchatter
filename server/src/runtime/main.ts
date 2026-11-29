@@ -30,6 +30,7 @@ import {
   TwitchHelixStreamMetadataClient,
   PostgresChannelStreamMetadataRepository,
   ChannelStreamMetadataPoller,
+  ChannelStreamMetadataEventReconciler,
 } from '../chat/index.js';
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
@@ -55,6 +56,7 @@ interface ActiveRuntimeSession {
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
   streamMetadataPoller: ChannelStreamMetadataPoller;
+  streamMetadataEventReconciler: ChannelStreamMetadataEventReconciler;
   heartbeatTimer: NodeJS.Timeout;
 }
 
@@ -329,6 +331,16 @@ async function startRuntimeSession(): Promise<void> {
         onError: (errorCode) => logger.warn({ generation: identity.generation, errorCode },
           'Не удалось обновить stream metadata; следующая попытка останется запланированной'),
       });
+      const streamMetadataEventReconciler = new ChannelStreamMetadataEventReconciler(
+        identity,
+        env.TWITCH_BOT_USER_ID,
+        streamMetadataClient,
+        streamMetadataRepository,
+        (errorCode, eventType) => logger.warn(
+          { generation: identity.generation, eventType, errorCode },
+          'Не удалось согласовать EventSub stream metadata через Helix; уведомление останется доступно для повторной обработки',
+        ),
+      );
       const publisher = createStreamPublisher();
 
       const api = new TwitchEventSubApiClient({
@@ -345,6 +357,28 @@ async function startRuntimeSession(): Promise<void> {
             broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
             botUserId: env.TWITCH_BOT_USER_ID,
           });
+        },
+        createStreamMetadataSubscriptions: async (sessionId) => {
+          await api.createStreamMetadataSubscriptions({
+            sessionId,
+            broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+            botUserId: env.TWITCH_BOT_USER_ID,
+          });
+        },
+        onFreshSessionReady: () => {
+          // A fresh WebSocket session does not replay notifications that were
+          // missed while disconnected. Queue an immediate Helix poll after any
+          // pre-existing request; graceful handoffs intentionally skip this hook.
+          void streamMetadataPoller.refreshNow().catch((error: unknown) => {
+            const errorCode = error instanceof Error && 'code' in error
+              ? String((error as { code: unknown }).code).slice(0, 80)
+              : 'metadata_reconnect_reconcile_failed';
+            logger.warn({ generation: identity.generation, errorCode },
+              'Не удалось выполнить Helix reconciliation после восстановления EventSub; периодический poller продолжит работу');
+          });
+        },
+        onStreamMetadataEvent: async (event, signal) => {
+          await streamMetadataEventReconciler.handle(event, signal);
         },
         onChatMessage: async (message, signal) => {
           const context = {
@@ -539,6 +573,7 @@ async function startRuntimeSession(): Promise<void> {
         applicationAbortController,
         applicationTimer,
         streamMetadataPoller,
+        streamMetadataEventReconciler,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
@@ -647,6 +682,13 @@ const healthServer = createServer(async (req, res) => {
           ...(session?.streamMetadataPoller.getSnapshot() ?? {
             started: false, inFlight: false, pollsSucceeded: 0,
             lastAttemptAt: null, lastSuccessAt: null, lastObservedAt: null, lastErrorCode: null,
+          }),
+        },
+        {
+          name: 'channelStreamMetadataEventReconciler',
+          ...(session?.streamMetadataEventReconciler.getSnapshot() ?? {
+            reconciled: 0, duplicates: 0, staleGeneration: 0, failures: 0,
+            lastEventType: null, lastProcessedAt: null, lastErrorCode: null,
           }),
         },
         {
