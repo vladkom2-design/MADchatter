@@ -29,6 +29,7 @@ function fakeWorker() {
   const worker = {
     async startSession(identity: MediaSessionIdentity) { calls.push('start:' + identity.streamId); },
     async stopSession(reason: string) { calls.push('stop:' + reason); },
+    async heartbeat(identity: MediaSessionIdentity) { calls.push('heartbeat:' + identity.streamId); },
     async getTranscript() {
       return [{ id: 'tr_1', text: 'Hello', startedAt: new Date().toISOString(),
         endedAt: new Date().toISOString(), latencyMs: 10 }];
@@ -91,5 +92,39 @@ test('transcript and frame provider are bound to the exact active stream', async
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal((await coordinator.getTranscript('stream-1')).length, 1);
   assert.equal((await coordinator.captureFrame('stream-1'))?.mimeType, 'image/jpeg');
+  await coordinator.stop('test');
+});
+
+
+test('Runtime heartbeat renews the worker lease for the exact active generation', async () => {
+  const fake = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+  });
+  await coordinator.heartbeat();
+  assert.deepEqual(fake.calls, []);
+  coordinator.applySnapshot(live('stream-1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await coordinator.heartbeat();
+  assert.deepEqual(fake.calls, ['start:stream-1', 'heartbeat:stream-1']);
+  await coordinator.stop('test');
+});
+
+test('same live stream can recover after a worker lease/session failure', async () => {
+  const fake = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+  });
+  coordinator.applySnapshot(live('stream-1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  coordinator.invalidate('worker_lease_unavailable');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  coordinator.applySnapshot(live('stream-1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(fake.calls.slice(0, 3), [
+    'start:stream-1',
+    'stop:worker_lease_unavailable',
+    'start:stream-1',
+  ]);
   await coordinator.stop('test');
 });

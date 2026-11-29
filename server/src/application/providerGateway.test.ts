@@ -391,3 +391,101 @@ test('gateway rejects unencrypted remote provider endpoints but permits loopback
     fetchImpl: createCaptureFetch({ choices: [{ message: { content: 'unused' } }] }, {}),
   }));
 });
+
+
+const sampleJpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64');
+
+test('OpenAI-compatible provider receives a single request-scoped JPEG image part', async () => {
+  const capture: { url?: string; init?: RequestInit } = {};
+  const gateway = new AIProviderGateway(openAiConfig, {
+    fetchImpl: createCaptureFetch({
+      choices: [{ message: { content: '{"answer":"seen"}' }, finish_reason: 'stop' }],
+    }, capture),
+  });
+  await gateway.generate({
+    messages: [{ role: 'user', content: 'Describe the current frame.' }],
+    responseFormat: 'json',
+    image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
+  });
+  const body = JSON.parse(String(capture.init?.body));
+  const content = body.messages[0].content;
+  assert.equal(content[0].text, 'Describe the current frame.');
+  assert.equal(content[1].type, 'image_url');
+  assert.equal(content[1].image_url.url, 'data:image/jpeg;base64,' + sampleJpegBase64);
+});
+
+test('Gemini receives the JPEG as inlineData without embedding it in prompt text', async () => {
+  const capture: { url?: string; init?: RequestInit } = {};
+  const gateway = new AIProviderGateway({
+    provider: 'gemini', model: 'gemini-test', apiKey: 'secret-gemini-key',
+  }, {
+    fetchImpl: createCaptureFetch({
+      candidates: [{ content: { parts: [{ text: '{"answer":"seen"}' }] } }],
+    }, capture),
+  });
+  await gateway.generate({
+    messages: [{ role: 'user', content: 'Describe the frame.' }],
+    responseFormat: 'json',
+    image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
+  });
+  const body = JSON.parse(String(capture.init?.body));
+  assert.deepEqual(body.contents[0].parts[1].inlineData, {
+    mimeType: 'image/jpeg', data: sampleJpegBase64,
+  });
+});
+
+test('Anthropic receives the JPEG as a base64 image block', async () => {
+  const capture: { url?: string; init?: RequestInit } = {};
+  const gateway = new AIProviderGateway({
+    provider: 'anthropic', model: 'claude-test', apiKey: 'secret-anthropic-key',
+  }, {
+    fetchImpl: createCaptureFetch({
+      content: [{ type: 'text', text: '{"answer":"seen"}' }],
+    }, capture),
+  });
+  await gateway.generate({
+    messages: [{ role: 'user', content: 'Describe the frame.' }],
+    responseFormat: 'json',
+    image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
+  });
+  const body = JSON.parse(String(capture.init?.body));
+  assert.deepEqual(body.messages[0].content[1].source, {
+    type: 'base64', media_type: 'image/jpeg', data: sampleJpegBase64,
+  });
+});
+
+test('Ollama receives the JPEG in the native images array', async () => {
+  const capture: { url?: string; init?: RequestInit } = {};
+  const gateway = new AIProviderGateway({
+    provider: 'ollama', model: 'llava', baseUrl: 'http://127.0.0.1:11434',
+  }, {
+    fetchImpl: createCaptureFetch({
+      message: { content: '{"answer":"seen"}' },
+    }, capture),
+  });
+  await gateway.generate({
+    messages: [{ role: 'user', content: 'Describe the frame.' }],
+    responseFormat: 'json',
+    image: { mimeType: 'image/jpeg', dataBase64: sampleJpegBase64 },
+  });
+  const body = JSON.parse(String(capture.init?.body));
+  assert.deepEqual(body.messages[0].images, [sampleJpegBase64]);
+});
+
+test('provider rejects invalid image payloads before making an HTTP request', async () => {
+  let calls = 0;
+  const gateway = new AIProviderGateway(openAiConfig, {
+    fetchImpl: (async () => {
+      calls += 1;
+      return jsonResponse({ choices: [{ message: { content: 'unused' } }] });
+    }) as typeof fetch,
+  });
+  await assert.rejects(
+    gateway.generate({
+      messages: [{ role: 'user', content: 'Describe this.' }],
+      image: { mimeType: 'image/jpeg', dataBase64: 'not-a-jpeg' },
+    }),
+    (error: unknown) => error instanceof AIProviderGatewayError && error.code === 'invalid_request',
+  );
+  assert.equal(calls, 0);
+});

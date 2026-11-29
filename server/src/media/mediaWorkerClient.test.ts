@@ -58,3 +58,20 @@ test('invalid worker base URLs and short shared tokens are rejected', () => {
   assert.throws(() => new MediaWorkerClient({ baseUrl: 'http://127.0.0.1:8090/path?x=1', controlToken: 'x'.repeat(40) }));
   assert.throws(() => new MediaWorkerClient({ baseUrl: 'http://media-worker:8090', controlToken: 'short' }));
 });
+
+
+test('Runtime lease heartbeat uses the active session identity and private bearer credential', async () => {
+  let captured: { url?: string; init?: RequestInit } = {};
+  const worker = client((async (input, init) => {
+    captured = { url: String(input), init };
+    return new Response(JSON.stringify({ heartbeat: true, leaseSeconds: 30 }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch);
+  await worker.heartbeat(identity);
+  assert.equal(captured.url, 'http://media-worker:8090/internal/v1/session/heartbeat');
+  assert.equal(new Headers(captured.init?.headers).get('authorization'), 'Bearer ' + 'x'.repeat(40));
+  assert.deepEqual(JSON.parse(String(captured.init?.body)), {
+    sessionId: 'session-1', generation: 2, streamId: 'stream-1',
+  });
+});

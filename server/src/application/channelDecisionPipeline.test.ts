@@ -8,7 +8,7 @@ import {
   channelDecisionPrompts,
   type ChannelDecisionModelGateway,
 } from './channelDecisionPipeline.js';
-import type { AIProviderResult } from './providerGateway.js';
+import type { AIProviderImage, AIProviderResult } from './providerGateway.js';
 
 function makeContext(overrides: {
   globalStop?: boolean;
@@ -19,6 +19,8 @@ function makeContext(overrides: {
   role?: 'streamer' | 'bot' | 'viewer';
   text?: string;
   replyTo?: { login: string; text: string } | null;
+  liveStream?: boolean;
+  withTranscript?: boolean;
 } = {}): ChannelContext {
   const message = {
     eventId: '00000000-0000-4000-8000-000000000001',
@@ -83,11 +85,21 @@ function makeContext(overrides: {
     },
     ai: { enabled: overrides.aiEnabled ?? true },
     recentChat: [message],
+    ...(overrides.withTranscript ? {
+      streamMedia: {
+        transcript: [{
+          id: 'transcript-1',
+          text: 'The streamer says the next round starts now.',
+          startedAt: '2026-11-28T18:59:50.000Z',
+          endedAt: '2026-11-28T18:59:59.000Z',
+        }],
+      },
+    } : {}),
     streamMetadata: {
-      availability: 'not_collected',
-      observedAt: null,
-      ageMs: null,
-      streamId: null,
+      availability: overrides.liveStream ? 'live' : 'not_collected',
+      observedAt: overrides.liveStream ? '2026-11-28T19:00:00.000Z' : null,
+      ageMs: overrides.liveStream ? 0 : null,
+      streamId: overrides.liveStream ? 'stream-1' : null,
       title: null,
       category: null,
       gameId: null,
@@ -132,20 +144,21 @@ function generation(candidates: string[] = ['That was way too close.']) {
 function makeGateway(
   responses: unknown[],
   configured = true,
-): { gateway: ChannelDecisionModelGateway; requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number }> } {
-  const requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number }> = [];
+): { gateway: ChannelDecisionModelGateway; requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }> } {
+  const requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }> = [];
   const gateway: ChannelDecisionModelGateway = {
     isConfigured: configured,
     async generate(request, signal) {
       if (signal?.aborted) throw new Error('cancelled');
       const message = request.messages[0];
       if (!message) throw new Error('missing_message');
-      const captured: { system?: string; content: string; temperature?: number; maxOutputTokens?: number } = {
+      const captured: { system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage } = {
         content: message.content,
       };
       if (request.system !== undefined) captured.system = request.system;
       if (request.temperature !== undefined) captured.temperature = request.temperature;
       if (request.maxOutputTokens !== undefined) captured.maxOutputTokens = request.maxOutputTokens;
+      if (request.image !== undefined) captured.image = request.image;
       requests.push(captured);
       const json = responses.shift();
       if (json === undefined) throw new Error('unexpected_provider_call');
@@ -365,4 +378,75 @@ test('channel AI opt-in blocks all provider calls independently of the global pr
   assert.equal(result.status, 'skipped');
   assert.equal(result.skipReason, 'channel_ai_disabled');
   assert.equal(requests.length, 0);
+});
+
+
+test('vision capture occurs only after a non-silent decision and only for the generation call', async () => {
+  const image: AIProviderImage = {
+    mimeType: 'image/jpeg',
+    dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+  };
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  let frameCalls = 0;
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway, {
+    visionEnabled: true,
+    captureFrame: async (context) => {
+      frameCalls += 1;
+      assert.equal(requests.length, 1, 'decision request must complete before frame extraction');
+      assert.equal(context.streamMetadata.streamId, 'stream-1');
+      return image;
+    },
+  });
+  const result = await pipeline.process(makeContext({ liveStream: true, withTranscript: true }));
+  assert.equal(result.status, 'completed');
+  assert.equal(frameCalls, 1);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]?.image, undefined);
+  assert.deepEqual(requests[1]?.image, image);
+  assert.match(requests[0]?.content ?? '', /The streamer says the next round starts now/);
+  assert.match(requests[1]?.content ?? '', /The streamer says the next round starts now/);
+});
+
+test('vision capture is skipped for silence, offline metadata and disabled vision', async () => {
+  let frameCalls = 0;
+  const captureFrame = async () => {
+    frameCalls += 1;
+    return {
+      mimeType: 'image/jpeg' as const,
+      dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+    };
+  };
+
+  const silence = makeGateway([decision({
+    action: 'deliberate_silence',
+    response_intent: null,
+  })]);
+  const silentResult = await new ChannelDecisionGenerationPipeline(silence.gateway, {
+    visionEnabled: true, captureFrame,
+  }).process(makeContext({ liveStream: true }));
+  assert.equal(silentResult.generation.status, 'not_requested');
+  assert.equal(frameCalls, 0);
+
+  const offline = makeGateway([decision(), generation()]);
+  await new ChannelDecisionGenerationPipeline(offline.gateway, {
+    visionEnabled: true, captureFrame,
+  }).process(makeContext());
+  assert.equal(frameCalls, 0);
+
+  const disabled = makeGateway([decision(), generation()]);
+  await new ChannelDecisionGenerationPipeline(disabled.gateway, {
+    visionEnabled: false, captureFrame,
+  }).process(makeContext({ liveStream: true }));
+  assert.equal(frameCalls, 0);
+});
+
+test('frame extraction failure degrades to text-only generation', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const result = await new ChannelDecisionGenerationPipeline(gateway, {
+    visionEnabled: true,
+    captureFrame: async () => { throw new Error('private capture failure'); },
+  }).process(makeContext({ liveStream: true }));
+  assert.equal(result.generation.status, 'generated');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]?.image, undefined);
 });
