@@ -54,6 +54,8 @@ Audio design использует максимум 10 секунд PCM в RAM и
 
 Следующая реализация — Stage 7.4: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration. CI использует mocked subprocess/synthetic media; реальный Twitch extraction остаётся отдельной operator-controlled smoke test после закрытия compliance gate.
 
+Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл [полный CI #173](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187): Dashboard 77/77, Server unit 212/212, PostgreSQL/Redis integration 13/13, builds, Docker/Compose, migrations/idempotency and API/Runtime readiness successful.
+
 ## Принятый архитектурный baseline
 
 - API и Runtime — отдельные роли; Twitch OAuth client secret, access/refresh tokens и EventSub/Helix transport принадлежат серверу.

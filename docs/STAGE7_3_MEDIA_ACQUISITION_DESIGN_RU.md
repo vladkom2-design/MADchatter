@@ -153,6 +153,20 @@ This design now matches the operator's intended data path:
 
 No media worker or production extraction is claimed to be implemented by this documentation checkpoint.
 
+### Documentation CI evidence
+
+Design checkpoint commit: `9dd8c2605dc71542a951449a7ad404da34a932ff`.  
+[GitHub Actions run #173 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187).
+
+- Dashboard regression suites: 77/77.
+- Server unit tests: 212/212.
+- PostgreSQL/Redis integration tests: 13/13.
+- Typecheck, production builds, Docker image and Compose validation: successful.
+- Six migrations applied; idempotent rerun preserved all six records.
+- API and Runtime readiness passed; thirteen Foundation tables present.
+
+This validates the repository baseline and documentation checkpoint only. It does not execute Whisper, Streamlink, FFmpeg or real Twitch media extraction.
+
 ## 9. Next implementation — Stage 7.4
 
 Implement an isolated server-side media worker and Runtime coordinator:

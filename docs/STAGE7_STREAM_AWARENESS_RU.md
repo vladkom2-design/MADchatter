@@ -278,6 +278,24 @@ Stage 7.4 should implement:
 
 The Stage 7.4 implementation must not enable production Twitch extraction until the separate compliance gate above has a recorded outcome. No new Twitch OAuth scopes or database migrations are expected unless implementation demonstrates a concrete need and a separate review accepts it.
 
+### Design acceptance evidence
+
+Documentation checkpoint: `9dd8c2605dc71542a951449a7ad404da34a932ff`.  
+[Полный CI #173 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187).
+
+| Проверка | Результат |
+| --- | ---: |
+| Dashboard regression suites | 77/77 |
+| Server unit tests | 212/212 |
+| PostgreSQL/Redis integration tests | 13/13 |
+| TypeScript typechecks и production builds | Успешно |
+| Docker image / Compose validation | Успешно |
+| PostgreSQL migrations | 6 применено; повторный запуск идемпотентен |
+| Foundation schema | 13 таблиц обнаружены |
+| API / Runtime container readiness | Успешно |
+
+CI проверил существующий Foundation; media workers и реальные Twitch media extraction не тестировались и не включались.
+
 ### Следующий этап
 
 Stage 7.4 — **Server-side Stream Audio Transcription and On-demand Video Frame Provider**.
