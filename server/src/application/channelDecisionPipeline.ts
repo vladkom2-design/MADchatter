@@ -289,7 +289,7 @@ export class ChannelDecisionGenerationPipeline {
   private readonly decisionMaxOutputTokens: number;
   private readonly generationMaxOutputTokens: number;
   private readonly visionEnabled: boolean;
-  private readonly captureFrame?: (context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>;
+  private readonly captureFrame: ((context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>) | undefined;
 
   constructor(
     private readonly gateway: ChannelDecisionModelGateway,

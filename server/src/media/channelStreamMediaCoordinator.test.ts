@@ -9,8 +9,7 @@ import type { TwitchChannelStreamMetadataSnapshot } from '../chat/streamMetadata
 const session = {
   id: 'session-1', channelId: 'channel-1', broadcasterUserId: 'broadcaster-1',
   twitchAccountId: 'account-1', generation: 2, leaseOwner: 'worker-1',
-  leaseUntil: new Date(Date.now() + 30_000), channelLogin: 'mychannel',
-  channelDisplayName: 'My Channel',
+  leaseUntil: new Date(Date.now() + 30_000), desiredState: 'running',
 } as RuntimeSessionIdentity;
 
 function live(streamId = 'stream-1'): TwitchChannelStreamMetadataSnapshot {

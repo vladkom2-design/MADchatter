@@ -21,7 +21,7 @@ function client(fetchImpl: typeof fetch): MediaWorkerClient {
 test('start and transcript requests are session scoped and use private bearer authentication', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const worker = client((async (input, init) => {
-    calls.push({ url: String(input), init });
+    calls.push({ url: String(input), ...(init ? { init } : {}) });
     return new Response(JSON.stringify(
       String(input).endsWith('/session/start') ? { started: true } :
         { segments: [{ id: 'tr_1', text: 'Привет', startedAt: '2026-11-29T00:00:00Z', endedAt: '2026-11-29T00:00:02Z', latencyMs: 120 }] },
@@ -63,7 +63,7 @@ test('invalid worker base URLs and short shared tokens are rejected', () => {
 test('Runtime lease heartbeat uses the active session identity and private bearer credential', async () => {
   let captured: { url?: string; init?: RequestInit } = {};
   const worker = client((async (input, init) => {
-    captured = { url: String(input), init };
+    captured = { url: String(input), ...(init ? { init } : {}) };
     return new Response(JSON.stringify({ heartbeat: true, leaseSeconds: 30 }), {
       status: 200, headers: { 'content-type': 'application/json' },
     });

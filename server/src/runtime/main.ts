@@ -341,7 +341,7 @@ async function startRuntimeSession(): Promise<void> {
         batchSize: 1,
         leaseMs: 240_000,
         deliveryMode: env.AI_APPLICATION_MODE,
-        streamMediaProvider: streamMediaCoordinator ?? undefined,
+        ...(streamMediaCoordinator ? { streamMediaProvider: streamMediaCoordinator } : {}),
         visionEnabled: env.AI_VISION_ENABLED,
       });
       const streamMetadataPoller = new ChannelStreamMetadataPoller({
