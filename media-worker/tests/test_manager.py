@@ -116,7 +116,7 @@ def test_runtime_heartbeat_keeps_session_alive_until_explicit_stop():
 def test_stream_identity_is_required_for_transcript_and_one_shot_frame(monkeypatch):
     monkeypatch.setattr(
         "media_worker.manager.TwitchStreamCapture.capture_frame",
-        staticmethod(lambda *args: b"\\xff\\xd8\\xff\\xd9"),
+        staticmethod(lambda *args: bytes((0xFF, 0xD8, 0xFF, 0xD9))),
     )
     manager = MediaManager(make_config(), FakeSource, FakeEngine)
     manager.start_session("s1", 5, "st1", "mychannel")
