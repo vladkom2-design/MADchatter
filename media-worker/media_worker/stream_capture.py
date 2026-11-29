@@ -4,6 +4,8 @@ import re
 import shutil
 import subprocess
 import threading
+import time
+from collections import deque
 from typing import Callable, Optional
 
 
@@ -33,6 +35,10 @@ class TwitchStreamCapture:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._children: list[subprocess.Popen] = []
+        self._metrics_lock = threading.Lock()
+        self._source_bytes = 0
+        self._byte_samples: deque[tuple[float, int]] = deque(maxlen=512)
+        self._selected_rendition: Optional[str] = None
 
     def stop(self) -> None:
         self._stop.set()
@@ -63,6 +69,35 @@ class TwitchStreamCapture:
         with self._lock:
             self._children = []
 
+    def _record_source_bytes(self, count: int) -> None:
+        now = time.monotonic()
+        with self._metrics_lock:
+            self._source_bytes += count
+            self._byte_samples.append((now, count))
+            while self._byte_samples and now - self._byte_samples[0][0] > 10:
+                self._byte_samples.popleft()
+
+    def _record_streamlink_log(self, stream) -> None:
+        pattern = re.compile(r"Opening stream:\s*([A-Za-z0-9._-]{1,40})")
+        for line in iter(stream.readline, b""):
+            match = pattern.search(line.decode("utf-8", errors="ignore"))
+            if match:
+                with self._metrics_lock:
+                    self._selected_rendition = match.group(1)
+
+    def snapshot(self) -> dict:
+        now = time.monotonic()
+        with self._metrics_lock:
+            while self._byte_samples and now - self._byte_samples[0][0] > 10:
+                self._byte_samples.popleft()
+            total = sum(size for _, size in self._byte_samples)
+            elapsed = min(10.0, max(0.5, now - self._byte_samples[0][0])) if self._byte_samples else 0.0
+            return {
+                "sourceBytes": self._source_bytes,
+                "sourceBytesPerSecond": round(total / elapsed, 2) if elapsed else 0.0,
+                "selectedRendition": self._selected_rendition,
+            }
+
     def run(
         self,
         on_chunk: Callable[[bytes], None],
@@ -82,6 +117,8 @@ class TwitchStreamCapture:
         while not self._stop.is_set():
             streamlink = None
             ffmpeg = None
+            pump_thread = None
+            log_thread = None
             try:
                 if not first:
                     on_reset()
@@ -91,8 +128,9 @@ class TwitchStreamCapture:
                 streamlink = subprocess.Popen(
                     [
                         self.streamlink_path,
+                        "--no-config",
                         "--stdout",
-                        "--loglevel", "error",
+                        "--loglevel", "info",
                         "--hls-live-edge", "2",
                         "--ringbuffer-size", "1M",
                         "--stream-timeout", "30",
@@ -102,14 +140,15 @@ class TwitchStreamCapture:
                         "worst",
                     ],
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     bufsize=0,
                 )
                 self._set_children(streamlink)
                 if self._stop.is_set():
                     break
-                if streamlink.stdout is None:
+                if streamlink.stdout is None or streamlink.stderr is None:
                     raise MediaCaptureError("streamlink_pipe_unavailable")
+
                 ffmpeg = subprocess.Popen(
                     [
                         self.ffmpeg_path,
@@ -123,17 +162,42 @@ class TwitchStreamCapture:
                         "-f", "s16le",
                         "pipe:1",
                     ],
-                    stdin=streamlink.stdout,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     bufsize=0,
                 )
-                streamlink.stdout.close()
                 self._set_children(streamlink, ffmpeg)
                 if self._stop.is_set():
                     break
-                if ffmpeg.stdout is None:
+                if ffmpeg.stdout is None or ffmpeg.stdin is None:
                     raise MediaCaptureError("ffmpeg_pipe_unavailable")
+
+                def forward_stream() -> None:
+                    try:
+                        while not self._stop.is_set():
+                            data = streamlink.stdout.read(32_768)
+                            if not data:
+                                break
+                            self._record_source_bytes(len(data))
+                            ffmpeg.stdin.write(data)
+                    except (BrokenPipeError, OSError, ValueError):
+                        pass
+                    finally:
+                        try:
+                            ffmpeg.stdin.close()
+                        except OSError:
+                            pass
+
+                pump_thread = threading.Thread(target=forward_stream, daemon=True, name="streamlink-pump")
+                log_thread = threading.Thread(
+                    target=self._record_streamlink_log,
+                    args=(streamlink.stderr,),
+                    daemon=True,
+                    name="streamlink-log-drain",
+                )
+                pump_thread.start()
+                log_thread.start()
                 on_status("connected", None)
                 while not self._stop.is_set():
                     chunk = ffmpeg.stdout.read(3200)
@@ -147,9 +211,7 @@ class TwitchStreamCapture:
                 on_status("error", "media_binary_not_found")
                 return
             except MediaCaptureError as exc:
-                if exc.code == "stream_disconnected":
-                    pass
-                else:
+                if exc.code != "stream_disconnected":
                     on_status("error", exc.code)
                     return
             except Exception:
@@ -158,6 +220,10 @@ class TwitchStreamCapture:
             finally:
                 self._terminate(ffmpeg)
                 self._terminate(streamlink)
+                if pump_thread and pump_thread.is_alive():
+                    pump_thread.join(timeout=3)
+                if log_thread and log_thread.is_alive():
+                    log_thread.join(timeout=3)
                 self._clear_children()
 
             if self._stop.is_set():
@@ -206,12 +272,13 @@ class TwitchStreamCapture:
             streamlink = subprocess.Popen(
                 [
                     streamlink_path,
+                    "--no-config",
                     "--stdout",
                     "--loglevel", "error",
                     "--hls-live-edge", "2",
                     "--ringbuffer-size", "1M",
-                    "--stream-timeout", "5",
-                    "--stream-segment-timeout", "5",
+                    "--stream-timeout", str(timeout_seconds),
+                    "--stream-segment-timeout", str(timeout_seconds),
                     "--stream-segment-threads", "1",
                     url,
                     "160p,360p,480p,worst",
