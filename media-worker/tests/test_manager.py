@@ -1,6 +1,6 @@
-import queue
-import threading
 import time
+import threading
+from datetime import datetime, timezone
 
 from media_worker.config import WorkerConfig
 from media_worker.manager import MediaManager
@@ -9,70 +9,139 @@ from media_worker.stream_capture import MediaCaptureError
 
 class FakeEngine:
     state = "ready"
+
     def __init__(self, *args):
         pass
+
     def load(self):
         pass
+
     def transcribe(self, pcm):
+        assert len(pcm) == 10 * 16_000 * 2
         return [{"text": "hello stream", "start": 0.1, "end": 0.9}]
 
 
 class FakeSource:
+    instances = []
+
     def __init__(self, login, streamlink_path, ffmpeg_path):
         self.login = login
         self.stop_event = threading.Event()
+        self.__class__.instances.append(self)
+
     def run(self, on_chunk, on_status, on_reset):
         on_status("connected", None)
-        # 10 seconds of synthetic 16 kHz mono s16le data.
-        for _ in range(100):
-            if self.stop_event.is_set():
-                return
-            on_chunk(b"\x00" * 3200)
+        # One synthetic ten-second 16 kHz mono s16le sample. No Twitch access.
+        on_chunk(b"\\x00" * (10 * 16_000 * 2))
         while not self.stop_event.wait(0.02):
-            return
+            pass
+
     def stop(self):
         self.stop_event.set()
+
     @classmethod
     def capture_frame(cls, *args):
-        return b"\xff\xd8synthetic-jpeg\xff\xd9"
+        return b"\\xff\\xd8\\xff\\xd9"
 
 
-def make_config():
+def make_config(runtime_lease_seconds=30, transcript_max_characters=8000):
     return WorkerConfig(
         enabled=True, extraction_confirmed=True, control_token="x" * 40,
         whisper_model="small", whisper_language="ru", whisper_device="cpu",
         whisper_compute_type="int8", model_cache="/tmp/models",
         streamlink_path="streamlink", ffmpeg_path="ffmpeg",
+        runtime_lease_seconds=runtime_lease_seconds,
+        transcript_max_characters=transcript_max_characters,
     )
+
+
+def wait_for(predicate, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return bool(predicate())
 
 
 def test_session_uses_synthetic_audio_and_transcript_is_memory_only():
     manager = MediaManager(make_config(), FakeSource, FakeEngine)
     manager.start_session("s1", 1, "st1", "mychannel")
-    deadline = time.time() + 3
-    segments = []
-    while time.time() < deadline:
-        segments = manager.get_transcript("s1", 1, "st1")
-        if segments:
-            break
-        time.sleep(0.05)
+    assert wait_for(lambda: bool(manager.get_transcript("s1", 1, "st1")))
+    segments = manager.get_transcript("s1", 1, "st1")
     assert segments
     assert "hello stream" in segments[0]["text"]
+    assert segments[0]["startedAt"] < segments[0]["endedAt"]
+    assert datetime.fromisoformat(segments[0]["endedAt"].replace("Z", "+00:00")) <= datetime.now(timezone.utc)
     assert manager.get_transcript("s2", 1, "st1") == []
-    manager.stop_session()
+    result = manager.stop_session()
+    assert result["stopped"] is True
     assert manager.get_transcript("s1", 1, "st1") == []
 
 
-def test_stream_identity_is_required_for_transcript_and_frame():
+def test_repeated_start_is_idempotent_and_runtime_heartbeat_is_identity_scoped():
     manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    first = manager.start_session("s1", 2, "st1", "mychannel")
+    second = manager.start_session("s1", 2, "st1", "mychannel")
+    assert first["started"] is True
+    assert second["started"] is True
+    assert len(FakeSource.instances) >= 1
+    assert manager.heartbeat_session("s1", 2, "st1")["heartbeat"] is True
+    assert manager.heartbeat_session("s1", 1, "st1")["heartbeat"] is False
+    assert manager.heartbeat_session("s1", 2, "other-stream")["heartbeat"] is False
+    assert manager.stop_session()["stopped"] is True
+
+
+def test_runtime_lease_expiry_stops_capture_and_purges_generation_transcript():
+    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine)
     manager.start_session("s1", 3, "st1", "mychannel")
-    deadline = time.time() + 2
-    while manager.snapshot()["state"] not in ("transcribing", "error") and time.time() < deadline:
-        time.sleep(0.02)
-    assert manager.get_transcript("s1", 2, "st1") == []
+    assert wait_for(lambda: bool(manager.get_transcript("s1", 3, "st1")))
+    assert wait_for(lambda: manager.snapshot()["streamId"] is None, timeout=4)
+    snapshot = manager.snapshot()
+    assert snapshot["state"] == "idle"
+    assert snapshot["lastErrorCode"] == "runtime_lease_expired"
+    assert manager.get_transcript("s1", 3, "st1") == []
+
+
+def test_runtime_heartbeat_keeps_session_alive_until_explicit_stop():
+    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine)
+    manager.start_session("s1", 4, "st1", "mychannel")
+    for _ in range(5):
+        time.sleep(0.25)
+        assert manager.heartbeat_session("s1", 4, "st1")["heartbeat"] is True
+    assert manager.snapshot()["streamId"] == "st1"
+    assert manager.stop_session()["stopped"] is True
+
+
+def test_stream_identity_is_required_for_transcript_and_one_shot_frame():
+    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager.start_session("s1", 5, "st1", "mychannel")
+    assert wait_for(lambda: manager.snapshot()["state"] == "transcribing")
+    assert manager.get_transcript("s1", 4, "st1") == []
     try:
-        manager.capture_frame("s1", 3, "other-stream")
+        manager.capture_frame("s1", 5, "other-stream")
         assert False, "mismatched stream must be rejected"
     except MediaCaptureError as exc:
         assert exc.code == "media_session_unavailable"
+    frame = manager.capture_frame("s1", 5, "st1")
+    assert frame.startswith(b"\\xff\\xd8") and frame.endswith(b"\\xff\\xd9")
+    assert manager.snapshot()["framesCaptured"] == 1
+    manager.stop_session()
+
+
+def test_recent_transcript_is_bounded_by_character_budget():
+    manager = MediaManager(make_config(transcript_max_characters=1000), FakeSource, FakeEngine)
+    manager._session = {"sessionId": "s1", "generation": 1, "streamId": "st1", "broadcasterLogin": "mychannel"}
+    now = datetime.now(timezone.utc)
+    for index in range(5):
+        manager._add_transcript({
+            "id": f"tr_{index}",
+            "text": "x" * 400,
+            "startedAt": now.isoformat(),
+            "endedAt": now.isoformat(),
+            "latencyMs": 1,
+        })
+    segments = manager.get_transcript("s1", 1, "st1")
+    assert sum(len(segment["text"]) for segment in segments) <= 1000
+    assert manager.snapshot()["segmentsDropped"] >= 2
     manager.stop_session()

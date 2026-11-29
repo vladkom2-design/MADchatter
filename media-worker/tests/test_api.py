@@ -9,6 +9,7 @@ class FakeManager:
     def __init__(self):
         self.started = None
         self.stopped = None
+        self.heartbeat = None
 
     def snapshot(self):
         return {"enabled": True, "state": "transcribing"}
@@ -17,15 +18,19 @@ class FakeManager:
         self.started = (session_id, generation, stream_id, broadcaster_login)
         return {"started": True, "state": "starting"}
 
+    def heartbeat_session(self, session_id, generation, stream_id):
+        self.heartbeat = (session_id, generation, stream_id)
+        return {"heartbeat": generation == 2 and stream_id == "stream-1"}
+
     def stop_session(self, reason):
         self.stopped = reason
         return {"stopped": True}
 
     def get_transcript(self, session_id, generation, stream_id):
-        return [{"id": "tr_1", "text": "synthetic speech", "startedAt": "2026-11-29T00:00:00Z", "endedAt": "2026-11-29T00:00:01Z"}]
+        return [{"id": "tr_1", "text": "synthetic speech", "startedAt": "2026-11-29T00:00:00Z", "endedAt": "2026-11-29T00:00:01Z", "latencyMs": 10}]
 
     def capture_frame(self, session_id, generation, stream_id):
-        return b"\xff\xd8synthetic-jpeg\xff\xd9"
+        return b"\\xff\\xd8\\xff\\xd9"
 
 
 def config(enabled=True):
@@ -47,6 +52,7 @@ def test_internal_routes_require_runtime_token():
     client = TestClient(create_app(config(), FakeManager()))
     assert client.get("/internal/v1/status").status_code == 401
     assert client.post("/internal/v1/session/start", json={}).status_code == 401
+    assert client.post("/internal/v1/session/heartbeat", json={}).status_code == 401
 
 
 def test_start_uses_session_scoped_identity():
@@ -61,6 +67,31 @@ def test_start_uses_session_scoped_identity():
     assert manager.started == ("session-1", 2, "stream-1", "mychannel")
 
 
+def test_heartbeat_is_fenced_to_the_active_runtime_generation_and_stream():
+    manager = FakeManager()
+    client = TestClient(create_app(config(), manager))
+    headers = {"Authorization": "Bearer " + "a" * 40}
+    identity = {"sessionId": "session-1", "generation": 2, "streamId": "stream-1"}
+    response = client.post("/internal/v1/session/heartbeat", headers=headers, json=identity)
+    assert response.status_code == 200
+    assert response.json()["heartbeat"] is True
+    assert manager.heartbeat == ("session-1", 2, "stream-1")
+
+    stale = client.post("/internal/v1/session/heartbeat", headers=headers, json={**identity, "generation": 1})
+    assert stale.status_code == 409
+
+
+def test_disabled_worker_rejects_all_media_start_requests():
+    client = TestClient(create_app(config(enabled=False), MediaManager(config(enabled=False))))
+    response = client.post(
+        "/internal/v1/session/start",
+        headers={"Authorization": "Bearer " + "a" * 40},
+        json={"sessionId": "session-1", "generation": 2, "streamId": "stream-1", "broadcasterLogin": "mychannel"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "media_disabled"
+
+
 def test_transcript_and_frame_are_no_store():
     client = TestClient(create_app(config(), FakeManager()))
     headers = {"Authorization": "Bearer " + "a" * 40}
@@ -72,7 +103,7 @@ def test_transcript_and_frame_are_no_store():
     assert frame.status_code == 200
     assert frame.headers["cache-control"] == "no-store"
     assert frame.headers["content-type"] == "image/jpeg"
-    assert frame.content.startswith(b"\xff\xd8")
+    assert frame.content == b"\\xff\\xd8\\xff\\xd9"
 
 
 def test_health_does_not_expose_token_or_transcript():
@@ -82,3 +113,10 @@ def test_health_does_not_expose_token_or_transcript():
     body = response.text.lower()
     assert "aaaaaaaa" not in body
     assert "synthetic speech" not in body
+
+
+def test_worker_liveness_is_available_even_when_media_is_disabled():
+    client = TestClient(create_app(config(enabled=False), FakeManager()))
+    response = client.get("/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "disabled", "enabled": False}
