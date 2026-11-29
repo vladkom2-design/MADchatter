@@ -17,6 +17,8 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 
+CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
+
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
 - [Stage 4 — Twitch OAuth](STAGE4_TWITCH_OAUTH_RU.md)
@@ -25,6 +27,7 @@
 - [Stage 6.8 — Operational Readiness](STAGE6_8_OPERATIONAL_READINESS_RU.md)
 - [Stage 7 — Stream Awareness](STAGE7_STREAM_AWARENESS_RU.md)
 - [Server package README](../server/README.md)
+- [CI Policy — selective validation](CI_POLICY_RU.md)
 
 ## Принятая часть — Stage 7.1
 

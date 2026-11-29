@@ -9,20 +9,25 @@ on:
       - "server/**"
       - "media-worker/**"
       - "deploy/**"
-      - "docs/STAGE3_FOUNDATION_RU.md"
-      - "docs/STAGE5_TWITCH_CHAT_RU.md"
-      - "docs/STAGE6_APPLICATION_PIPELINE_RU.md"
-      - "docs/STAGE7_STREAM_AWARENESS_RU.md"
-      - "docs/STAGE7_4_SERVER_MEDIA_WORKER_RU.md"
-      - "docs/SERVER_ROADMAP_RU.md"
+      - "docs/**"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "CHANGELOG.md"
       - ".dockerignore"
-      - ".github/workflows/server-foundation.yml"
+      - ".github/workflows/**"
+      - "AGENTS.md"
       - "src/**"
       - "scripts/**"
+      - "index.html"
+      - "public/**"
+      - "assets/**"
+      - "components.json"
+      - "server.ts"
       - "vite.config.ts"
       - "tsconfig.json"
       - "package.json"
       - "package-lock.json"
+      - ".env.example"
   pull_request:
     branches:
       - master
@@ -30,19 +35,25 @@ on:
       - "server/**"
       - "media-worker/**"
       - "deploy/**"
-      - "docs/STAGE5_TWITCH_CHAT_RU.md"
-      - "docs/STAGE6_APPLICATION_PIPELINE_RU.md"
-      - "docs/STAGE7_STREAM_AWARENESS_RU.md"
-      - "docs/STAGE7_4_SERVER_MEDIA_WORKER_RU.md"
-      - "docs/SERVER_ROADMAP_RU.md"
+      - "docs/**"
+      - "README.md"
+      - "CONTRIBUTING.md"
+      - "CHANGELOG.md"
+      - ".dockerignore"
+      - ".github/workflows/**"
+      - "AGENTS.md"
       - "src/**"
       - "scripts/**"
+      - "index.html"
+      - "public/**"
+      - "assets/**"
+      - "components.json"
+      - "server.ts"
       - "vite.config.ts"
       - "tsconfig.json"
       - "package.json"
       - "package-lock.json"
-      - ".dockerignore"
-      - ".github/workflows/server-foundation.yml"
+      - ".env.example"
   workflow_dispatch:
 
 permissions:
@@ -53,10 +64,102 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    name: Validate server Foundation
+  changes:
+    name: Detect changed areas
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    outputs:
+      dashboard: ${{ steps.detect.outputs.dashboard }}
+      server: ${{ steps.detect.outputs.server }}
+      media_worker: ${{ steps.detect.outputs.media_worker }}
+      integration: ${{ steps.detect.outputs.integration }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed areas
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          dashboard=false
+          server=false
+          media_worker=false
+          integration=false
+          all=false
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            all=true
+          else
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              base_sha="$PR_BASE"
+            else
+              base_sha="$PUSH_BEFORE"
+            fi
+
+            if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+              all=true
+            else
+              git cat-file -e "${base_sha}^{commit}"
+              changed_files="$(git diff --name-only "$base_sha" "$HEAD_SHA")"
+
+              while IFS= read -r file; do
+                [[ -z "$file" ]] && continue
+                case "$file" in
+                  .github/workflows/*|AGENTS.md)
+                    all=true
+                    ;;
+                  src/*|scripts/*|index.html|public/*|assets/*|components.json|vite.config.ts|tsconfig.json|package.json|package-lock.json|.env.example)
+                    dashboard=true
+                    ;;
+                  server/*|server.ts)
+                    server=true
+                    integration=true
+                    ;;
+                  media-worker/*)
+                    media_worker=true
+                    integration=true
+                    ;;
+                  deploy/*|.dockerignore)
+                    integration=true
+                    ;;
+                esac
+              done <<< "$changed_files"
+            fi
+          fi
+
+          if [[ "$all" == "true" ]]; then
+            dashboard=true
+            server=true
+            media_worker=true
+            integration=true
+          fi
+
+          echo "dashboard=$dashboard" >> "$GITHUB_OUTPUT"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
+          echo "media_worker=$media_worker" >> "$GITHUB_OUTPUT"
+          echo "integration=$integration" >> "$GITHUB_OUTPUT"
+
+          echo "Selected checks:"
+          echo "  Dashboard:      $dashboard"
+          echo "  Server:         $server"
+          echo "  Media worker:   $media_worker"
+          echo "  Integration:    $integration"
+
+  dashboard:
+    name: Dashboard checks
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -67,20 +170,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: media-worker/requirements-test.txt
-
-      - name: Test server media worker
-        working-directory: media-worker
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-test.txt
-          python -m pytest -q tests
 
       - name: Install Dashboard dependencies
         run: npm ci --no-audit --no-fund
@@ -93,6 +182,23 @@ jobs:
 
       - name: Dashboard production build
         run: npm run build
+
+  server:
+    name: Server unit, typecheck and build
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install server dependencies
         working-directory: server
@@ -110,47 +216,79 @@ jobs:
         working-directory: server
         run: npm run build
 
+  media-worker:
+    name: Media worker tests
+    needs: changes
+    if: needs.changes.outputs.media_worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: media-worker/requirements-test.txt
+
+      - name: Test server media worker
+        working-directory: media-worker
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-test.txt
+          python -m pytest -q tests
+
+  integration:
+    name: PostgreSQL, Redis and Compose integration
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Validate Compose configuration
         run: docker compose --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --quiet
 
       - name: Verify Twitch OAuth environment is present in API and Runtime containers
         shell: bash
         run: |
-          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
-            | jq -e '
-                (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
-                (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI") and has("RUNTIME_CONTROL_TOKEN")) and
-                (.services.api.environment | has("RUNTIME_CONTROL_TOKEN") and has("RUNTIME_INTERNAL_URL")) and
-                (.services.api.environment | has("MEDIA_WORKER_CONTROL_TOKEN") | not) and
-                (.services.api.environment | has("TWITCH_MEDIA_ENABLED") | not) and
-                (.services.runtime.environment | has("MEDIA_WORKER_CONTROL_TOKEN") and has("MEDIA_WORKER_URL") and has("TWITCH_MEDIA_ENABLED")) and
-                (.services."media-worker".environment.TWITCH_MEDIA_ENABLED == "false") and
-                (.services."media-worker".environment.TWITCH_MEDIA_EXTRACTION_CONFIRMED == "false") and
-                (.services."media-worker" | has("ports") | not) and
-                (.services.runtime.depends_on."media-worker".condition == "service_healthy") and
-                (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
-              '
+          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json |
+            jq -e '
+              (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
+              (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI") and has("RUNTIME_CONTROL_TOKEN")) and
+              (.services.api.environment | has("RUNTIME_CONTROL_TOKEN") and has("RUNTIME_INTERNAL_URL")) and
+              (.services.api.environment | has("MEDIA_WORKER_CONTROL_TOKEN") | not) and
+              (.services.api.environment | has("TWITCH_MEDIA_ENABLED") | not) and
+              (.services.runtime.environment | has("MEDIA_WORKER_CONTROL_TOKEN") and has("MEDIA_WORKER_URL") and has("TWITCH_MEDIA_ENABLED")) and
+              (.services."media-worker".environment.TWITCH_MEDIA_ENABLED == "false") and
+              (.services."media-worker".environment.TWITCH_MEDIA_EXTRACTION_CONFIRMED == "false") and
+              (.services."media-worker" | has("ports") | not) and
+              (.services.runtime.depends_on."media-worker".condition == "service_healthy") and
+              (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
+            '
 
       - name: Verify AI credentials are injected only into Runtime and activation defaults off
         run: |
-          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json \
-            | jq -e '
-                (.services.api.environment.AI_APPLICATION_ENABLED == "false") and
-                (.services.runtime.environment.AI_APPLICATION_ENABLED == "false") and
-                (.services.api.environment | has("AI_API_KEY") | not) and
-                (.services.api.environment | has("AI_PROVIDER") | not) and
-                (.services.runtime.environment | has("AI_API_KEY") and has("AI_PROVIDER") and has("AI_MODEL") and .AI_APPLICATION_MODE == "shadow") and
-                (.services.api.environment | has("AI_APPLICATION_MODE") | not) and
-                (.services.migrate.environment | has("AI_APPLICATION_MODE") | not) and
-                (.services.migrate.environment | has("AI_API_KEY") | not) and
-                (.services.migrate.environment | has("AI_PROVIDER") | not)
-              '
-
-      - name: Build server image
-        run: docker build --file server/Dockerfile --tag madchatter-server:ci .
-
-      - name: Build media worker image
-        run: docker build --file media-worker/Dockerfile --tag madchatter-media-worker:ci .
+          docker compose --profile tools --env-file deploy/.env.example -f deploy/docker-compose.foundation.yml config --format json |
+            jq -e '
+              (.services.api.environment.AI_APPLICATION_ENABLED == "false") and
+              (.services.runtime.environment.AI_APPLICATION_ENABLED == "false") and
+              (.services.api.environment | has("AI_API_KEY") | not) and
+              (.services.api.environment | has("AI_PROVIDER") | not) and
+              (.services.runtime.environment | has("AI_API_KEY") and has("AI_PROVIDER") and has("AI_MODEL") and .AI_APPLICATION_MODE == "shadow") and
+              (.services.api.environment | has("AI_APPLICATION_MODE") | not) and
+              (.services.migrate.environment | has("AI_APPLICATION_MODE") | not) and
+              (.services.migrate.environment | has("AI_API_KEY") | not) and
+              (.services.migrate.environment | has("AI_PROVIDER") | not)
+            '
 
       - name: Create temporary integration environment
         shell: bash
@@ -161,13 +299,19 @@ jobs:
           TOKEN_ENCRYPTION_KEY=$(openssl rand -base64 32 | tr -d '\n')
           RUNTIME_CONTROL_TOKEN=$(openssl rand -hex 32)
           AI_APPLICATION_ENABLED=false
+          AI_APPLICATION_MODE=shadow
           CORS_ORIGINS=https://localhost:5173
           API_PORT=8080
           LOG_LEVEL=debug
           TWITCH_CLIENT_ID=
           TWITCH_CLIENT_SECRET=
           TWITCH_REDIRECT_URI=https://example.invalid/auth/twitch/callback
+          TWITCH_MEDIA_ENABLED=false
+          TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
           EOF
+
+      - name: Build integration images
+        run: docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml build api runtime media-worker migrate
 
       - name: Start PostgreSQL and Redis
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d postgres redis
@@ -177,8 +321,8 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in $(seq 1 30); do
-            if docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres pg_isready -U madchatter -d madchatter >/dev/null 2>&1 \
-              && docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T redis redis-cli ping 2>/dev/null | grep -q PONG; then
+            if docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres pg_isready -U madchatter -d madchatter >/dev/null 2>&1 &&
+              docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T redis redis-cli ping 2>/dev/null | grep -q PONG; then
               echo "PostgreSQL and Redis are ready."
               exit 0
             fi
@@ -212,11 +356,11 @@ jobs:
           NODE
 
       - name: Apply PostgreSQL migrations
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --build --rm migrate
+        run: docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T migrate
 
       - name: Verify PostgreSQL migration runner is idempotent
         run: |
-          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile tools run --rm migrate
+          docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T migrate
           migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
           test "$migration_count" = "6"
           echo "Re-running the migration runner preserved all six applied migration records."
@@ -225,7 +369,7 @@ jobs:
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T api node --test --test-concurrency=1 dist/auth/twitchAccountRepository.integration.test.js dist/auth/browserSessionRepository.integration.test.js dist/auth/twitchAuthRouter.integration.test.js dist/auth/tokenLifecycle.integration.test.js dist/chat/eventsub/redisChatEventPublisher.integration.test.js dist/chat/runtime/runtimeChatSession.integration.test.js dist/chat/dashboardChatRouter.integration.test.js dist/application/dashboardApplicationRouter.integration.test.js dist/application/postgresOutboxDispatcher.integration.test.js dist/application/channelContextAssembler.integration.test.js dist/application/responsePolicy.integration.test.js dist/application/channelDecisionOutboxConsumer.integration.test.js
 
       - name: Start API and Runtime containers
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d --build api runtime
+        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d api runtime
 
       - name: Verify API, Runtime and database
         shell: bash
@@ -274,3 +418,39 @@ jobs:
         run: |
           docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml down --volumes --remove-orphans || true
           rm -f deploy/.env
+
+  validate:
+    name: Validate server Foundation
+    if: always()
+    needs:
+      - changes
+      - dashboard
+      - server
+      - media-worker
+      - integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify selected checks
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DASHBOARD_RESULT: ${{ needs.dashboard.result }}
+          SERVER_RESULT: ${{ needs.server.result }}
+          MEDIA_WORKER_RESULT: ${{ needs.media-worker.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Changed-area detection did not complete successfully."
+            exit 1
+          fi
+
+          for result in "$DASHBOARD_RESULT" "$SERVER_RESULT" "$MEDIA_WORKER_RESULT" "$INTEGRATION_RESULT"; do
+            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
+              echo "::error::A selected validation job failed or was cancelled: $result"
+              exit 1
+            fi
+          done
+
+          echo "All checks selected for this change passed. Skipped components were not modified."
