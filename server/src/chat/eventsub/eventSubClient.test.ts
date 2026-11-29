@@ -638,6 +638,24 @@ test('slow metadata reconciliation does not block chat notification processing',
   await h.client.stop();
 });
 
+test('metadata subscription failure does not disconnect the existing Twitch chat session', async () => {
+  const h = createHarness({
+    subscribeStreamMetadata: async () => {
+      throw Object.assign(new Error('metadata subscription temporarily unavailable'), { code: 'rate_limited' });
+    },
+  });
+  const started = h.client.start();
+  h.sockets[0]!.message(welcome('session-metadata-subscription-failure'));
+  await started;
+  await waitFor(() => h.client.getState() === 'connected');
+
+  h.sockets[0]!.message(chatNotification('chat-continues-with-metadata-polling'));
+  await waitFor(() => h.messages.length === 1);
+  assert.equal(h.messages[0]?.messageId, 'chat-message-1');
+  assert.equal(h.client.getState(), 'connected');
+  await h.client.stop();
+});
+
 test('failed metadata reconciliation does not poison the EventSub dedupe cache', async () => {
   let calls = 0;
   const h = createHarness({

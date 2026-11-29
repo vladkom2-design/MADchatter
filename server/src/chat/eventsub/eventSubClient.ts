@@ -485,15 +485,40 @@ export class TwitchEventSubClient {
     }
 
     this.setState('subscribing');
+    // Metadata notifications are an enhancement over the durable periodic
+    // Helix poller. Start them alongside chat, but never let a metadata API
+    // failure take down the existing channel.chat.message connection.
     try {
-      await withTimeout(Promise.all([
+      const metadataSubscriptionTask = this.callbacks.createStreamMetadataSubscriptions?.(sessionId);
+      if (metadataSubscriptionTask) {
+        void metadataSubscriptionTask.catch(error => {
+          const rawCode = error instanceof Error && 'code' in error
+            ? String((error as { code: unknown }).code).slice(0, 80)
+            : 'metadata_subscription_failed';
+          const errorCode = /^[a-z0-9_]{1,80}$/i.test(rawCode)
+            ? rawCode : 'metadata_subscription_failed';
+          this.logger.warn(
+            { errorCode },
+            'Twitch stream metadata subscriptions could not be established; periodic Helix reconciliation remains active',
+          );
+        });
+      }
+    } catch {
+      this.logger.warn(
+        {},
+        'Twitch stream metadata subscriptions could not be started; periodic Helix reconciliation remains active',
+      );
+    }
+
+    try {
+      await withTimeout(
         this.callbacks.createChatMessageSubscription(sessionId),
-        this.callbacks.createStreamMetadataSubscriptions?.(sessionId) ?? Promise.resolve(),
-      ]), this.config.subscriptionTimeoutMs);
+        this.config.subscriptionTimeoutMs,
+      );
     } catch (error) {
       const failure = error instanceof Error
         ? error
-        : new Error('Unable to create EventSub subscriptions');
+        : new Error('Unable to create channel.chat.message subscription');
       this.failConnection(connection, failure);
       return;
     }

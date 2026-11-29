@@ -338,7 +338,7 @@ async function startRuntimeSession(): Promise<void> {
         streamMetadataRepository,
         (errorCode, eventType) => logger.warn(
           { generation: identity.generation, eventType, errorCode },
-          'Не удалось согласовать EventSub stream metadata через Helix; уведомление останется доступно для повторной обработки',
+          'Не удалось согласовать EventSub stream metadata через Helix; периодическая сверка остаётся резервным механизмом',
         ),
       );
       const publisher = createStreamPublisher();

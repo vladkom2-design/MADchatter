@@ -89,7 +89,7 @@ function createHarness(options: {
       calls.hasProcessed += 1;
       return receipts.has(eventId);
     },
-    async saveSnapshot(runtimeSession, snapshot, eventId, eventType) {
+    async saveSnapshotForEvent(runtimeSession, snapshot, eventId, eventType) {
       calls.save += 1;
       saved.push({ session: runtimeSession, snapshot, eventId, eventType });
       if (options.saveError) throw options.saveError;
