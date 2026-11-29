@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, type RequestListener } from 'node:http';
 import test from 'node:test';
 
-import type { TwitchChatSendQueue } from '../twitchChatSendQueue.js';
+import { TwitchChatSendQueueError, type TwitchChatSendQueue } from '../twitchChatSendQueue.js';
 import { handleRuntimeControlRequest } from './runtimeControlServer.js';
 
 const token = 'runtime-control-test-secret-' + 'x'.repeat(32);
@@ -82,5 +82,21 @@ test('Runtime internal send endpoint returns a safe Helix result', async () => {
     const body = await response.json() as { status: string; dropReason: { code: string } };
     assert.equal(body.status, 'dropped');
     assert.equal(body.dropReason.code, 'automod');
+  });
+});
+
+
+test('Runtime internal send endpoint fails closed when shared rate coordination is unavailable', async () => {
+  const queue = {
+    enqueue: async () => { throw new TwitchChatSendQueueError('rate_limit_unavailable'); },
+  } as unknown as TwitchChatSendQueue;
+  await withServer(createHandler(queue), async (url) => {
+    const response = await fetch(url + '/internal/chat/send', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'do not send without Redis coordination' }),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: { code: 'send_rate_limiter_unavailable' } });
   });
 });

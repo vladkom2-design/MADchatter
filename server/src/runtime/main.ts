@@ -16,6 +16,7 @@ import {
 } from '../auth/tokenLifecycleService.js';
 import { TwitchHelixChatSender } from '../chat/helixChatSender.js';
 import { TwitchChatSendQueue } from '../chat/twitchChatSendQueue.js';
+import { RedisTwitchChatSendRateLimiter } from '../chat/redisTwitchChatSendRateLimiter.js';
 import {
   TWITCH_CHAT_EVENT_STREAM_KEY,
   TwitchChatEventStreamPublisher,
@@ -122,6 +123,34 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
     senderUserId: env.TWITCH_BOT_USER_ID,
   }, services.lifecycle);
 
+  const rateLimiter = new RedisTwitchChatSendRateLimiter({
+    eval: async (
+      script: string,
+      numberOfKeys: number,
+      key: string,
+      minIntervalMs: number,
+      maxMessagesInWindow: number,
+      windowMs: number,
+      reservationId: string,
+      ttlMs: number,
+    ) => {
+      const result = await redis.eval(
+        script, numberOfKeys, key, minIntervalMs, maxMessagesInWindow,
+        windowMs, reservationId, ttlMs,
+      );
+      if (typeof result !== 'number' && typeof result !== 'string') {
+        throw new Error('Redis returned an invalid send-rate reservation result');
+      }
+      return result;
+    },
+  }, {
+    key: 'madchatter:twitch:chat:send-rate:v1:' + env.TWITCH_BOT_USER_ID,
+    minIntervalMs: 1_000,
+    maxMessagesInWindow: 20,
+    windowMs: 30_000,
+    requestTimeoutMs: 3_000,
+  });
+
   return new TwitchChatSendQueue(
     (input, signal) => sender.sendMessage(input, signal),
     {
@@ -130,6 +159,8 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
       maxMessagesInWindow: 20,
       windowMs: 30_000,
     },
+    undefined,
+    rateLimiter,
   );
 }
 

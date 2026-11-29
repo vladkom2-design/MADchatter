@@ -8,7 +8,8 @@ export type TwitchChatSendQueueErrorCode =
   | 'invalid_message'
   | 'queue_full'
   | 'closed'
-  | 'cancelled';
+  | 'cancelled'
+  | 'rate_limit_unavailable';
 
 export class TwitchChatSendQueueError extends Error {
   readonly code: TwitchChatSendQueueErrorCode;
@@ -37,6 +38,10 @@ export type TwitchChatSendOperation = (
   input: TwitchChatSendInput,
   signal: AbortSignal,
 ) => Promise<TwitchChatSendResult>;
+
+export interface TwitchChatSendRateLimiter {
+  waitForSlot(signal: AbortSignal): Promise<void>;
+}
 
 export interface TwitchChatSendQueueRuntime {
   now(): number;
@@ -103,6 +108,7 @@ export class TwitchChatSendQueue {
     private readonly sendOperation: TwitchChatSendOperation,
     config: TwitchChatSendQueueConfig = {},
     runtime: TwitchChatSendQueueRuntime = defaultRuntime,
+    private readonly rateLimiter?: TwitchChatSendRateLimiter,
   ) {
     this.maxPending = config.maxPending ?? 500;
     this.minIntervalMs = config.minIntervalMs ?? 1_000;
@@ -204,13 +210,24 @@ export class TwitchChatSendQueue {
       item.active = true;
       this.activeItem = item;
       try {
-        await this.waitForRateSlot(item.controller.signal);
+        if (this.rateLimiter) {
+          try {
+            await this.rateLimiter.waitForSlot(item.controller.signal);
+          } catch {
+            if (item.controller.signal.aborted) {
+              throw new TwitchChatSendQueueError('cancelled');
+            }
+            // Fail closed rather than falling back to process-local state.
+            throw new TwitchChatSendQueueError('rate_limit_unavailable');
+          }
+        } else {
+          await this.waitForRateSlot(item.controller.signal);
+        }
         item.controller.signal.throwIfAborted();
         if (this.closed) throw new TwitchChatSendQueueError('closed');
 
-        // Count the attempt immediately before network dispatch. Even a drop
-        // response must pass through the same local limiter.
-        this.dispatchedAt.push(this.now());
+        // A shared limiter records its reservation atomically before dispatch.
+        if (!this.rateLimiter) this.dispatchedAt.push(this.now());
         const result = await this.sendOperation(item.input, item.controller.signal);
         this.settleResolve(item, result);
       } catch (error) {

@@ -87,6 +87,7 @@ function mapSendError(error: unknown): { status: number; code: string } {
     switch (error.code) {
       case 'invalid_message': return { status: 400, code: 'invalid_message' };
       case 'queue_full': return { status: 429, code: 'send_queue_full' };
+      case 'rate_limit_unavailable': return { status: 503, code: 'send_rate_limiter_unavailable' };
       case 'closed': return { status: 409, code: 'chat_session_stopping' };
       case 'cancelled': return { status: 499, code: 'request_cancelled' };
       case 'invalid_configuration': return { status: 503, code: 'send_queue_unavailable' };

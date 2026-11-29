@@ -243,3 +243,35 @@ test('rejects invalid chat input before consuming a queue slot', async () => {
   assert.deepEqual(queue.getSnapshot(), { pending: 0, active: false, closed: false });
   await queue.close();
 });
+
+
+test('uses the injected shared rate limiter before dispatch instead of the local clock limiter', async () => {
+  const clock = fakeClock();
+  let reservations = 0;
+  const dispatchedAt: number[] = [];
+  const rateLimiter = {
+    async waitForSlot(signal: AbortSignal) { signal.throwIfAborted(); reservations += 1; },
+  };
+  const queue = new TwitchChatSendQueue(async () => {
+    dispatchedAt.push(clock.now());
+    return sent(String(dispatchedAt.length));
+  }, { minIntervalMs: 1_000, maxMessagesInWindow: 20, windowMs: 30_000 }, clock.runtime, rateLimiter);
+
+  await Promise.all([queue.enqueue({ message: 'first' }), queue.enqueue({ message: 'second' })]);
+  assert.equal(reservations, 2);
+  assert.deepEqual(dispatchedAt, [0, 0]);
+  await queue.close();
+});
+
+test('fails closed without calling Twitch when the shared rate limiter is unavailable', async () => {
+  let sends = 0;
+  const queue = new TwitchChatSendQueue(
+    async () => { sends += 1; return sent('must-not-send'); },
+    {}, fakeClock().runtime,
+    { waitForSlot: async () => { throw new Error('Redis unavailable'); } },
+  );
+  await assert.rejects(queue.enqueue({ message: 'blocked by missing coordination' }),
+    (error: unknown) => error instanceof TwitchChatSendQueueError && error.code === 'rate_limit_unavailable');
+  assert.equal(sends, 0);
+  await queue.close();
+});

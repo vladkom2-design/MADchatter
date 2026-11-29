@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
-import type { TwitchChatSendQueue } from '../twitchChatSendQueue.js';
+import { TwitchChatSendQueueError, type TwitchChatSendQueue } from '../twitchChatSendQueue.js';
 
 export interface ResponseIntentDispatcherSnapshot {
   inFlight: boolean;
@@ -71,6 +71,7 @@ export class PostgresResponseIntentDispatcher {
           const updated = await this.pool.query(
             `UPDATE response_send_intents
                 SET status = 'sent', twitch_message_id = $4, sent_at = NOW(),
+                    last_error_code = NULL,
                     lease_owner = NULL, lease_until = NULL, updated_at = NOW()
               WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
                 AND lease_until > NOW() AND outbox_event_id = $3`,
@@ -92,6 +93,19 @@ export class PostgresResponseIntentDispatcher {
           else { this.dropped += 1; this.lastErrorCode = code; }
         }
       } catch (error) {
+        if (error instanceof TwitchChatSendQueueError && error.code === 'rate_limit_unavailable') {
+          // Reservation failed before Twitch HTTP began; this outcome is safe to retry.
+          const updated = await this.pool.query(
+            "UPDATE response_send_intents SET status = 'pending', attempt_count = 0, " +
+            "last_error_code = $4, lease_owner = NULL, lease_until = NULL, " +
+            "dispatch_started_at = NULL, updated_at = NOW() " +
+            "WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2 AND outbox_event_id = $3",
+            [claim.id, this.workerId, claim.outbox_event_id, error.code],
+          );
+          this.lastErrorCode = updated.rowCount === 1 ? error.code : 'dispatch_lease_lost';
+          return;
+        }
+
         const code = safeErrorCode(error);
         const updated = await this.pool.query(
           `UPDATE response_send_intents

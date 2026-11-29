@@ -5,7 +5,7 @@ import {
   PostgresResponseIntentDispatcher,
 } from './responseIntentDispatcher.js';
 import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
-import type { TwitchChatSendQueue } from '../twitchChatSendQueue.js';
+import { TwitchChatSendQueueError, type TwitchChatSendQueue } from '../twitchChatSendQueue.js';
 
 const identity: RuntimeSessionIdentity = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -59,4 +59,39 @@ test('response intent dispatcher coalesces overlapping polls and reports an idle
   await first;
   assert.equal(calls, 5);
   assert.equal(dispatcher.getSnapshot().inFlight, false);
+});
+
+
+test('returns a claimed response intent to pending when Redis rate reservation fails before network dispatch', async () => {
+  const claim = {
+    id: '00000000-0000-4000-8000-000000000010',
+    message: 'Retry after Redis recovers',
+    outbox_event_id: '00000000-0000-4000-8000-000000000011',
+  };
+  const resetQueries: string[] = [];
+  const client = {
+    async query(sql: string) {
+      if (sql.includes('SELECT intent.id')) return { rows: [claim], rowCount: 1 };
+      if (sql.includes("SET status = 'dispatching'")) return { rows: [{ id: claim.id }], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = {
+    connect: async () => client,
+    async query(sql: string) { resetQueries.push(sql); return { rows: [], rowCount: 1 }; },
+  } as unknown as Pool;
+  const queue = {
+    enqueue: async () => { throw new TwitchChatSendQueueError('rate_limit_unavailable'); },
+  } as unknown as TwitchChatSendQueue;
+  const dispatcher = new PostgresResponseIntentDispatcher(pool, 'runtime-worker');
+
+  await dispatcher.dispatchOne(identity, queue);
+
+  assert.equal(resetQueries.length, 1);
+  assert.match(resetQueries[0] ?? '', /SET status = 'pending', attempt_count = 0/);
+  assert.deepEqual(dispatcher.getSnapshot(), {
+    inFlight: false, sent: 0, dropped: 0, unknown: 0,
+    lastErrorCode: 'rate_limit_unavailable',
+  });
 });
