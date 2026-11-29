@@ -249,6 +249,11 @@ class MediaManager:
             pass
         with self._lock:
             self._reconnects += 1
+            self._transcript.clear()
+            self._last_text = ""
+            self._last_transcript_at = None
+            self._source_state = "connecting"
+            self._state = "connecting"
 
     def _on_source_status(self, state: str, code: Optional[str]) -> None:
         with self._lock:
@@ -259,6 +264,12 @@ class MediaManager:
                 self._state = "transcribing" if self._engine and self._engine.state == "ready" else "loading_model"
             elif state in ("reconnecting", "connecting"):
                 self._state = state
+                # A disconnected source invalidates every transcript from its
+                # previous connection immediately, including its dedupe tail.
+                self._transcript.clear()
+                self._last_text = ""
+                self._last_transcript_at = None
+                self._clear_queue()
             elif state == "error":
                 self._state = "error"
                 self._stop_event.set()
@@ -375,12 +386,15 @@ class MediaManager:
                     break
                 combined = " ".join(item["text"] for item in segments).strip()
                 with self._lock:
+                    # Whisper may finish an old window after Streamlink has
+                    # already reported a disconnect. Never publish that result.
+                    if (self._stop_event.is_set() or self._state != "transcribing" or
+                            self._source_state != "connected"):
+                        continue
                     previous = self._last_text
                 text = _dedupe(combined, previous)
                 if not text:
                     continue
-                with self._lock:
-                    self._last_text = (previous + " " + text).strip()[-500:]
 
                 start_offset = min(
                     self.config.audio_window_seconds,
@@ -390,21 +404,42 @@ class MediaManager:
                     self.config.audio_window_seconds,
                     max(start_offset, max((float(item["end"]) for item in segments), default=float(self.config.audio_window_seconds))),
                 )
-                self._add_transcript({
-                    "id": "tr_" + uuid.uuid4().hex[:20],
-                    "text": text[:1200],
-                    "startedAt": _iso(window_started + timedelta(seconds=start_offset)),
-                    "endedAt": _iso(window_started + timedelta(seconds=end_offset)),
-                    "latencyMs": round(latency),
-                })
+                accepted = self._add_transcript(
+                    {
+                        "id": "tr_" + uuid.uuid4().hex[:20],
+                        "text": text[:1200],
+                        "startedAt": _iso(window_started + timedelta(seconds=start_offset)),
+                        "endedAt": _iso(window_started + timedelta(seconds=end_offset)),
+                        "latencyMs": round(latency),
+                    },
+                    require_connected_source=True,
+                    last_text=(previous + " " + text).strip()[-500:],
+                )
+                if not accepted:
+                    continue
 
-    def _add_transcript(self, segment: dict) -> None:
+    def _add_transcript(
+        self,
+        segment: dict,
+        *,
+        require_connected_source: bool = False,
+        last_text: Optional[str] = None,
+    ) -> bool:
         now = _utc_now()
         with self._lock:
+            if require_connected_source and (
+                self._stop_event.is_set() or
+                self._state != "transcribing" or
+                self._source_state != "connected"
+            ):
+                return False
+            if last_text is not None:
+                self._last_text = last_text
             self._transcript.append(segment)
             self._segments_accepted += 1
             self._last_transcript_at = segment["endedAt"]
             self._prune_transcript(now)
+            return True
 
     def _prune_transcript(self, now: datetime) -> None:
         cutoff = _iso(now - timedelta(seconds=self.config.transcript_window_seconds))
@@ -419,7 +454,7 @@ class MediaManager:
     def get_transcript(self, session_id: str, generation: int, stream_id: str) -> list[dict]:
         with self._lock:
             if (not self._matches(session_id, generation, stream_id) or self._stop_event.is_set() or
-                    self._state in ("error", "stopped", "idle", "disabled")):
+                    self._state != "transcribing" or self._source_state != "connected"):
                 return []
             return [dict(item) for item in self._transcript]
 

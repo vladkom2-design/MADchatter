@@ -186,3 +186,43 @@ def test_audio_queue_overflow_discards_backlog_and_marks_discontinuity():
     chunk, _ = manager._queue.get_nowait()
     assert chunk == b"\x01" * 3200
     assert manager.snapshot()["chunksDropped"] == 25
+
+def test_source_reconnect_clears_transcript_and_discards_inflight_old_window():
+    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager._session = {
+        "sessionId": "s1", "generation": 6, "streamId": "st1", "broadcasterLogin": "mychannel",
+    }
+    manager._state = "transcribing"
+    manager._source_state = "connected"
+    now = datetime.now(timezone.utc)
+    segment = {
+        "id": "tr_old", "text": "old stream speech",
+        "startedAt": now.isoformat(), "endedAt": now.isoformat(), "latencyMs": 1,
+    }
+    assert manager._add_transcript(segment)
+    manager._last_text = "old stream speech"
+    assert manager.get_transcript("s1", 6, "st1")
+
+    # Simulate Streamlink losing its connection while Whisper has an old
+    # inference window in flight.
+    manager._queue.put_nowait((b"\\x00" * 3200, now))
+    manager._on_source_status("reconnecting", "stream_disconnected")
+    assert manager.get_transcript("s1", 6, "st1") == []
+    assert manager._last_text == ""
+    assert manager._last_transcript_at is None
+    assert manager._queue.empty()
+
+    # A late inference result from the old source epoch must not repopulate it.
+    assert manager._add_transcript(
+        {**segment, "id": "tr_late", "text": "late old stream speech"},
+        require_connected_source=True,
+        last_text="late old stream speech",
+    ) is False
+    assert manager.get_transcript("s1", 6, "st1") == []
+    assert manager._last_text == ""
+
+    manager._on_source_reset()
+    assert manager.snapshot()["reconnects"] == 1
+    assert manager.get_transcript("s1", 6, "st1") == []
+    assert manager._queue.get_nowait() is None
+    assert manager.stop_session()["stopped"] is True
