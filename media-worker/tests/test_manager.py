@@ -32,7 +32,7 @@ class FakeSource:
     def run(self, on_chunk, on_status, on_reset):
         on_status("connected", None)
         # One synthetic ten-second 16 kHz mono s16le sample. No Twitch access.
-        on_chunk(b"\\x00" * (10 * 16_000 * 2))
+        on_chunk(b"\x00" * (10 * 16_000 * 2))
         while not self.stop_event.wait(0.02):
             pass
 
@@ -41,7 +41,7 @@ class FakeSource:
 
     @classmethod
     def capture_frame(cls, *args):
-        return b"\\xff\\xd8\\xff\\xd9"
+        return b"\xff\xd8\xff\xd9"
 
 
 def make_config(runtime_lease_seconds=30, transcript_max_characters=8000):
@@ -113,7 +113,11 @@ def test_runtime_heartbeat_keeps_session_alive_until_explicit_stop():
     assert manager.stop_session()["stopped"] is True
 
 
-def test_stream_identity_is_required_for_transcript_and_one_shot_frame():
+def test_stream_identity_is_required_for_transcript_and_one_shot_frame(monkeypatch):
+    monkeypatch.setattr(
+        "media_worker.manager.TwitchStreamCapture.capture_frame",
+        staticmethod(lambda *args: b"\\xff\\xd8\\xff\\xd9"),
+    )
     manager = MediaManager(make_config(), FakeSource, FakeEngine)
     manager.start_session("s1", 5, "st1", "mychannel")
     assert wait_for(lambda: manager.snapshot()["state"] == "transcribing")
@@ -124,7 +128,7 @@ def test_stream_identity_is_required_for_transcript_and_one_shot_frame():
     except MediaCaptureError as exc:
         assert exc.code == "media_session_unavailable"
     frame = manager.capture_frame("s1", 5, "st1")
-    assert frame.startswith(b"\\xff\\xd8") and frame.endswith(b"\\xff\\xd9")
+    assert frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")
     assert manager.snapshot()["framesCaptured"] == 1
     manager.stop_session()
 

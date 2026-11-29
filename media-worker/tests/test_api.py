@@ -30,7 +30,7 @@ class FakeManager:
         return [{"id": "tr_1", "text": "synthetic speech", "startedAt": "2026-11-29T00:00:00Z", "endedAt": "2026-11-29T00:00:01Z", "latencyMs": 10}]
 
     def capture_frame(self, session_id, generation, stream_id):
-        return b"\\xff\\xd8\\xff\\xd9"
+        return b"\xff\xd8\xff\xd9"
 
 
 def config(enabled=True):
@@ -103,7 +103,7 @@ def test_transcript_and_frame_are_no_store():
     assert frame.status_code == 200
     assert frame.headers["cache-control"] == "no-store"
     assert frame.headers["content-type"] == "image/jpeg"
-    assert frame.content == b"\\xff\\xd8\\xff\\xd9"
+    assert frame.content == b"\xff\xd8\xff\xd9"
 
 
 def test_health_does_not_expose_token_or_transcript():

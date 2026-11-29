@@ -64,7 +64,9 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
             return manager.start_session(body.sessionId, body.generation, body.streamId, body.broadcasterLogin)
         except MediaCaptureError as exc:
             code = exc.code
-            status_code = 409 if code == "media_disabled" else 400
+            status_code = 409 if code in (
+                "media_disabled", "media_shutdown_in_progress", "media_session_transition_busy"
+            ) else 400
             raise HTTPException(status_code=status_code, detail={"code": code}) from exc
 
     @app.post("/internal/v1/session/heartbeat")

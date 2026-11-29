@@ -35,7 +35,7 @@ class FakeProcess:
             if frame is not None:
                 self.stdout = FakePipe()
             else:
-                self.stdout = FakePipe([b"\\x00" * 3200, b""])
+                self.stdout = FakePipe([b"\x00" * 3200, b""])
 
     def poll(self):
         return self.returncode
@@ -100,7 +100,7 @@ def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
 
 def test_on_demand_frame_extracts_exactly_one_bounded_jpeg(monkeypatch):
     calls = []
-    frame = b"\\xff\\xd8\\xff\\xd9"
+    frame = b"\xff\xd8\xff\xd9"
     processes = []
 
     def fake_popen(args, **kwargs):
