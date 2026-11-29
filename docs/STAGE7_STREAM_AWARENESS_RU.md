@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1 и Stage 7.2 приняты (2026-11-29).** Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
+Статус: **Stage 7.1 и Stage 7.2 приняты; design Stage 7.3 принят (2026-11-29).** Реализации media ingest пока нет. Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -133,6 +133,88 @@ Unit tests используют mocked Twitch EventSub/Helix responses и про
 - Новые Twitch OAuth scopes или browser-side capture.
 - Автоматические moderation/decision policy changes только на основании viewer count или категории.
 
-## 7.3 — Bounded stream media acquisition (planned)
+## 7.3 — Bounded stream media acquisition (design)
 
-Следующий отдельный design slice должен определить bounded media acquisition от публичного Twitch stream: минимально необходимый audio/video input, ограничения CPU/network/storage, обработку reconnect и stream offline, privacy/retention policy и failure isolation от EventSub/chat. До отдельной приёмки нельзя запускать постоянную запись эфира, сохранять VOD или отправлять неограниченные audio/video frames в AI provider.
+Статус: **архитектурное решение принято 2026-11-29**. Это design checkpoint, а не включённый media capture. Следующая реализация выделена в Stage 7.4.
+
+### Решение по источнику
+
+Сервер не должен самостоятельно извлекать публичный Twitch playback URL или скачивать Twitch HLS через Streamlink. Helix Get Streams предоставляет сведения о текущем эфире и не является API выдачи медиапотока. Условия Twitch отдельно ограничивают скачивание материалов сервиса, если оно прямо не разрешено Twitch. Публичная доступность страницы не трактуется как разрешение на server-side download.
+
+Следовательно, Runtime принимает media только от отдельного явно подключённого оператором producer, который передаёт сигнал, принадлежащий оператору или для которого у него есть необходимые права. Предпочтительный источник — собственный audio mix до отправки трансляции на платформу (например, audio output из broadcast/OBS pipeline). Нельзя подменять этот producer произвольным URL Twitch, Kick или другого публичного плеера.
+
+Ссылки, проверенные при проектировании:
+- Twitch Helix Get Streams: https://dev.twitch.tv/docs/api/reference/#get-streams
+- Twitch Terms of Service, разделы о лицензии на материалы и ограничениях скачивания: https://legal.twitch.com/en/legal/terms-of-service
+- OBS custom streaming output / SRT как один из возможных transport вариантов producer-side: https://obsproject.com/kb/srt-protocol-streaming-guide
+
+### Первый media contract
+
+Первый implementation slice ограничивается **audio-only PCM ingress**. Видео, HLS manifests и encoded media segments в Runtime не передаются.
+
+| Поле | Контракт |
+| --- | --- |
+| Sample rate | 16 000 Hz |
+| Channels | 1 (mono) |
+| Sample format | signed 16-bit little-endian PCM (s16le) |
+| Chunk duration | 100–2 000 ms |
+| Maximum chunk | 64 KiB |
+| Maximum active producers | 1 на owner channel / Runtime session |
+| In-memory queue | не более 15 секунд PCM (около 480 KiB payload) |
+| Sustained ingress | hard cap 64 KiB/s; short burst до 128 KiB |
+| Idle timeout | 10 секунд без валидного audio chunk |
+
+Producer обязан нормализовать звук до указанного формата до передачи в Runtime. Runtime не запускает FFmpeg, Streamlink или тяжёлый decoder. При переполнении queue старейшие chunks отбрасываются, чтобы сохранять realtime freshness; новый input не должен блокировать Twitch chat/EventSub обработчики.
+
+Каждый chunk имеет монотонный sequence number. Server receive timestamp является authoritative; client timestamp может использоваться только как необязательная диагностика и не должен влиять на session fencing или порядок. Повторный sequence, неверный размер, формат, sample rate, channel count и превышение rate cap отклоняются.
+
+### Authentication and ownership
+
+- Producer получает короткоживущий owner-scoped media-ingest token через authenticated API session. Токен ограничен owner, channel, Runtime session id, generation, текущим stream id и назначением media-ingest; рекомендуемый TTL — не более 5 минут.
+- API передаёт вход в Runtime только через существующий private Runtime control channel. Внешний producer не получает Twitch access/refresh token и RUNTIME_CONTROL_TOKEN.
+- Ingest token нельзя использовать для chat send, dashboard API или другого owner/channel. Смена generation или stream id немедленно делает его недействительным.
+- Media ingest остаётся default-off отдельной настройкой. Сам факт OAuth, EventSub connection или публичного live metadata не включает получение аудио.
+- Producer должен быть operator-configured и использоваться только для собственных/разрешённых материалов. Внешние произвольные media URLs, remote playlist fetching и SSRF-capable URL parameters не принимаются.
+
+### Lifecycle and fencing
+
+Ingest разрешён только одновременно при выполнении условий:
+1. Есть активная Runtime session с неистёкшим PostgreSQL lease.
+2. Последний channel_stream_snapshots snapshot для той же session/generation свежий и имеет streamStatus = live.
+3. Media ingest explicitly enabled оператором и для этой session выдан действующий ingest token.
+
+EventSub metadata notification остаётся сигналом, а не источником истины: переход в live/offline подтверждается текущим Helix snapshot по контракту Stage 7.1/7.2.
+
+При stream offline, устаревшем/отсутствующем snapshot, lease loss, Runtime stop, EventSub/session generation change, смене stream id или истечении token Runtime закрывает producer session и очищает весь PCM queue. Audio bytes не переносятся между stream ids или Runtime generations. Reconnect создаёт новый ingest token и пустой queue.
+
+### Resource limits, privacy and failure isolation
+
+- Никаких audio/video payload в PostgreSQL, Redis, runtime_inbox, outbox, файлы, object storage или logs.
+- PCM существует только в bounded in-memory queue и освобождается при read, overflow, stop и любом fencing event.
+- Runtime health может показывать только counters/timestamps: accepted chunks, rejected chunks, dropped chunks, buffered milliseconds, last chunk time и safe error code. Никаких waveform, transcript, stream URL, token или payload.
+- В этом slice нет STT, transcript persistence, speaker diarization, VOD, replay, video frames, screenshots или прямой отправки audio в AI provider.
+- Ошибка producer/ingest не останавливает chat EventSub, Redis consumer, Helix metadata poller или send queue. Media path имеет отдельную lifecycle и error boundary.
+- Rate/size/queue limits hard-coded bounded defaults; изменения допустимы только вместе с обновлёнными resource tests и deployment budget.
+
+### Acceptance criteria for implementation (Stage 7.4)
+
+- Owner/session/generation/stream-id scoped token, expiration and revocation tests; external caller never sees Twitch credentials or Runtime control secret.
+- Binary PCM parser validates content type, exact format, duration, sequence, max bytes and sustained/burst rate.
+- Bounded queue proves fixed memory cap, drop-oldest behavior, no unbounded pending promises and deterministic cleanup.
+- Integration tests verify live/fresh metadata + valid lease are required; offline, stale metadata, lease loss, stop and generation changes revoke ingress and clear audio.
+- API/Runtime auth and size limits; malformed payloads and rate floods do not affect chat/EventSub readiness or callbacks.
+- Health and logs contain counters/error codes only; no payload, token, transcript or external URL leakage.
+- No database migration or new Twitch OAuth scopes unless a demonstrated requirement is accepted separately.
+- CI uses synthetic PCM and fake producers only; it never downloads Twitch media, calls a real STT/AI provider or sends Twitch messages.
+
+### Explicitly out of scope
+
+- Server-side Streamlink, Twitch HLS extraction, public player scraping or remote playlist URLs.
+- Continuous video/frame capture, thumbnail extraction loop, screenshots, VOD or archive recording.
+- Any persistent audio retention or raw media forwarding to an AI provider.
+- Automatic moderation, response or persona changes based on audio.
+- Multiple broadcasters/producers in the current single-channel Runtime MVP.
+
+### Следующий этап
+
+Stage 7.4 реализует authenticated PCM ingest, bounded in-memory queue и session lifecycle/fencing. STT и перевод transcript в ChannelContext следует оставить отдельным slice после доказанной стабильности ingress; video acquisition — отдельное проектирование.

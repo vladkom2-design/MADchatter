@@ -15,7 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты**; public Twitch metadata + EventSub refresh; no media capture |
+| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят**; media ingest ещё не реализован |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -42,9 +42,13 @@ Stage 7.1 добавляет только bounded Helix metadata snapshot и fre
 
 Stage 7.2 использует три EventSub WebSocket subscriptions без новых OAuth scopes. Уведомления запускают Helix reconciliation, durable receipt и snapshot commit выполняются атомарно через существующий `runtime_inbox`; graceful handoff не пересоздаёт subscriptions, fresh reconnect запускает принудительную Helix сверку. Metadata subscription failures не отключают чат.
 
-## Следующая работа — Stage 7.3
+## Принятое проектирование — Stage 7.3
 
-Планируется отдельное проектирование bounded stream media acquisition: audio/video источники, CPU/network limits, reconnect/offline handling, privacy и retention. Постоянная запись эфира, VOD storage и мультимодальная отправка в AI provider остаются выключенными до отдельной реализации и приёмки.
+[Stage 7.3 — Bounded stream media acquisition design](STAGE7_STREAM_AWARENESS_RU.md#73--bounded-stream-media-acquisition-design) принято 2026-11-29 как архитектурное решение; это не означает, что media capture уже реализован или включён.
+
+Ключевые решения: Runtime не извлекает Twitch HLS/публичные playback URLs через Streamlink; media поступает только от явно подключённого оператором producer, имеющего право передавать этот сигнал. Первый целевой контракт — authenticated audio-only PCM 16 kHz mono s16le, chunks 100–2 000 ms, queue до 15 секунд в памяти, 64 KiB/s sustained cap. Никаких raw audio/video payload в БД, Redis, outbox, логах или AI provider.
+
+Следующая реализация — Stage 7.4: owner/session/generation/stream-scoped ingest token, API→Runtime private handoff, bounded PCM queue и очистка по offline/stale metadata/lease loss/stop. STT, transcript context и video/frame acquisition остаются отдельными slices.
 
 ## Принятый архитектурный baseline
 
