@@ -91,11 +91,14 @@ class MediaManager:
         if not isinstance(generation, int) or generation < 1:
             raise MediaCaptureError("invalid_generation")
         with self._lock:
-            if self._session:
-                current = self._session
-                if current["sessionId"] == session_id and current["generation"] == generation and current["streamId"] == stream_id:
-                    return {"started": True, "state": self._state}
-                self._stop_locked()
+            current = self._session
+            if current and current["sessionId"] == session_id and current["generation"] == generation and current["streamId"] == stream_id:
+                return {"started": True, "state": self._state}
+        if current:
+            self.stop_session("stream_changed")
+        with self._lock:
+            if self._session is not None:
+                raise MediaCaptureError("media_session_transition_busy")
             self._stop_event = threading.Event()
             self._queue = queue.Queue(maxsize=100)
             self._session = {
@@ -116,30 +119,28 @@ class MediaManager:
 
     def stop_session(self, reason: str = "operator_stop") -> dict:
         with self._lock:
-            self._stop_locked()
-        return {"stopped": True, "reason": reason[:80]}
-
-    def _stop_locked(self) -> None:
-        self._stop_event.set()
-        source = self._source
-        thread = self._thread
-        reader = self._reader_thread
+            self._stop_event.set()
+            source = self._source
+            thread = self._thread
+            reader = self._reader_thread
         if source:
             source.stop()
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=8)
         if reader and reader.is_alive() and reader is not threading.current_thread():
             reader.join(timeout=3)
-        self._source = None
-        self._thread = None
-        self._reader_thread = None
-        self._session = None
-        self._transcript.clear()
-        self._last_text = ""
-        self._state = "disabled" if not self.config.enabled else "idle"
-        self._source_state = self._state
-        self._last_error_code = None
-        self._clear_queue()
+        with self._lock:
+            self._session = None
+            self._source = None
+            self._thread = None
+            self._reader_thread = None
+            self._transcript.clear()
+            self._last_text = ""
+            self._state = "disabled" if not self.config.enabled else "idle"
+            self._source_state = self._state
+            self._last_error_code = None
+            self._clear_queue()
+        return {"stopped": True, "reason": reason[:80]}
 
     def _clear_queue(self) -> None:
         while True:
@@ -178,6 +179,9 @@ class MediaManager:
                 self._state = "transcribing" if self._engine and self._engine.state == "ready" else "loading_model"
             elif state in ("reconnecting", "connecting"):
                 self._state = state
+            elif state == "error":
+                self._state = "error"
+                self._stop_event.set()
 
     def _run(self) -> None:
         with self._lock:
@@ -219,7 +223,7 @@ class MediaManager:
             if self._reader_thread and self._reader_thread.is_alive():
                 self._reader_thread.join(timeout=3)
             with self._lock:
-                if self._stop_event.is_set():
+                if self._state != "error" and self._stop_event.is_set():
                     self._state = "stopped"
                 elif self._state != "error":
                     self._state = "error"

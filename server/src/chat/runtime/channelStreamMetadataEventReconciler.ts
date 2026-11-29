@@ -54,6 +54,7 @@ export class ChannelStreamMetadataEventReconciler {
     private readonly client: ChannelStreamMetadataEventClient,
     private readonly repository: ChannelStreamMetadataEventRepository,
     private readonly onError?: (errorCode: string, eventType: TwitchStreamMetadataEvent['eventType']) => void,
+    private readonly onSnapshot?: (snapshot: TwitchChannelStreamMetadataSnapshot) => void,
   ) {
     if (!session?.id || !session.broadcasterUserId || !session.leaseOwner ||
         !botUserId.trim() || !Number.isSafeInteger(session.generation) || session.generation < 1) {
@@ -105,8 +106,10 @@ export class ChannelStreamMetadataEventReconciler {
       const result = await this.repository.saveSnapshotForEvent(
         this.session, snapshot, event.eventSubMessageId, eventType,
       );
-      if (result === 'accepted') this.reconciled += 1;
-      else if (result === 'duplicate') this.duplicates += 1;
+      if (result === 'accepted') {
+        this.reconciled += 1;
+        try { this.onSnapshot?.(snapshot); } catch { /* media coordination must not affect durable reconciliation */ }
+      } else if (result === 'duplicate') this.duplicates += 1;
       else this.staleGeneration += 1;
       this.lastProcessedAt = new Date().toISOString();
       this.lastErrorCode = null;

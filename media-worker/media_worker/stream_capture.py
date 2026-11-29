@@ -138,7 +138,9 @@ class TwitchStreamCapture:
                 on_status("error", "media_binary_not_found")
                 return
             except MediaCaptureError as exc:
-                if exc.code in ("streamlink_not_found", "ffmpeg_not_found"):
+                if exc.code == "stream_disconnected":
+                    pass
+                else:
                     on_status("error", exc.code)
                     return
             except Exception:

@@ -4,6 +4,7 @@ export interface ChannelStreamMetadataPollerOptions {
   intervalMs?: number;
   fetchSnapshot: (signal: AbortSignal) => Promise<TwitchChannelStreamMetadataSnapshot>;
   saveSnapshot: (snapshot: TwitchChannelStreamMetadataSnapshot) => Promise<void>;
+  onSnapshot?: (snapshot: TwitchChannelStreamMetadataSnapshot) => void;
   onError?: (errorCode: string) => void;
 }
 
@@ -62,6 +63,7 @@ export class ChannelStreamMetadataPoller {
         this.lastSuccessAt = new Date().toISOString();
         this.lastObservedAt = snapshot.observedAt;
         this.lastErrorCode = null;
+        try { this.options.onSnapshot?.(snapshot); } catch { /* media coordination must not break metadata polling */ }
       } catch (error) {
         if (this.abortController.signal.aborted) return;
         const rawCode = error instanceof Error && 'code' in error && typeof (error as { code: unknown }).code === 'string'

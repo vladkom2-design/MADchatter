@@ -4,6 +4,7 @@ import time
 
 from media_worker.config import WorkerConfig
 from media_worker.manager import MediaManager
+from media_worker.stream_capture import MediaCaptureError
 
 
 class FakeEngine:
@@ -69,5 +70,9 @@ def test_stream_identity_is_required_for_transcript_and_frame():
     while manager.snapshot()["state"] not in ("transcribing", "error") and time.time() < deadline:
         time.sleep(0.02)
     assert manager.get_transcript("s1", 2, "st1") == []
-    assert manager.capture_frame("s1", 3, "other-stream") is None if False else True
+    try:
+        manager.capture_frame("s1", 3, "other-stream")
+        assert False, "mismatched stream must be rejected"
+    except MediaCaptureError as exc:
+        assert exc.code == "media_session_unavailable"
     manager.stop_session()
