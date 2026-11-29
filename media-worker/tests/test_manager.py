@@ -140,6 +140,8 @@ def test_stream_identity_is_required_for_transcript_and_one_shot_frame(monkeypat
 def test_recent_transcript_is_bounded_by_character_budget():
     manager = MediaManager(make_config(transcript_max_characters=1000), FakeSource, FakeEngine)
     manager._session = {"sessionId": "s1", "generation": 1, "streamId": "st1", "broadcasterLogin": "mychannel"}
+    manager._state = "transcribing"
+    manager._source_state = "connected"
     now = datetime.now(timezone.utc)
     for index in range(5):
         manager._add_transcript({
@@ -205,11 +207,12 @@ def test_source_reconnect_clears_transcript_and_discards_inflight_old_window():
 
     # Simulate Streamlink losing its connection while Whisper has an old
     # inference window in flight.
-    manager._queue.put_nowait((b"\\x00" * 3200, now))
+    manager._queue.put_nowait((bytes((0,)) * 3200, now))
     manager._on_source_status("reconnecting", "stream_disconnected")
     assert manager.get_transcript("s1", 6, "st1") == []
     assert manager._last_text == ""
     assert manager._last_transcript_at is None
+    assert manager._queue.get_nowait() is None
     assert manager._queue.empty()
 
     # A late inference result from the old source epoch must not repopulate it.

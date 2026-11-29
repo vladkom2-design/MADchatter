@@ -270,6 +270,12 @@ class MediaManager:
                 self._last_text = ""
                 self._last_transcript_at = None
                 self._clear_queue()
+                # Reset the transcriber’s in-memory rolling PCM window as well
+                # as the producer queue; it may currently be inside inference.
+                try:
+                    self._queue.put_nowait(None)
+                except queue.Full:
+                    pass
             elif state == "error":
                 self._state = "error"
                 self._stop_event.set()
