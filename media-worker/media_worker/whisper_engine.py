@@ -42,7 +42,7 @@ class FasterWhisperEngine:
             self._model = model
             self._state = "ready"
 
-    def transcribe(self, pcm: bytes) -> list[dict]:
+    def transcribe(self, pcm: bytes | bytearray | memoryview) -> list[dict]:
         import numpy as np
         with self._lock:
             model = self._model

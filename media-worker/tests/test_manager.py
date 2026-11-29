@@ -3,7 +3,7 @@ import threading
 from datetime import datetime, timezone
 
 from media_worker.config import WorkerConfig
-from media_worker.manager import MediaManager
+from media_worker.manager import MediaManager, _dedupe
 from media_worker.stream_capture import MediaCaptureError
 
 
@@ -148,4 +148,24 @@ def test_recent_transcript_is_bounded_by_character_budget():
     segments = manager.get_transcript("s1", 1, "st1")
     assert sum(len(segment["text"]) for segment in segments) <= 1000
     assert manager.snapshot()["segmentsDropped"] >= 2
+    manager.stop_session()
+
+
+def test_overlap_deduplication_normalizes_whitespace_and_preserves_new_words():
+    assert _dedupe("hello   wonderful world", "hello wonderful world") is None
+    assert _dedupe("The next   round starts now", "The next round") == "starts now"
+    assert _dedupe("round starts now", "the previous round") == "starts now"
+
+
+def test_failed_worker_never_returns_previous_transcript():
+    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager._session = {"sessionId": "s1", "generation": 1, "streamId": "st1", "broadcasterLogin": "mychannel"}
+    manager._state = "error"
+    manager._stop_event.set()
+    manager._transcript.append({
+        "id": "tr_old", "text": "old transcript",
+        "startedAt": "2026-11-29T00:00:00Z", "endedAt": "2026-11-29T00:00:01Z",
+        "latencyMs": 1,
+    })
+    assert manager.get_transcript("s1", 1, "st1") == []
     manager.stop_session()

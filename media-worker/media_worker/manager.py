@@ -14,7 +14,7 @@ from .stream_capture import MediaCaptureError, TwitchStreamCapture, validate_log
 from .whisper_engine import FasterWhisperEngine
 
 
-_DEDUPE_SPACE = re.compile(r"\\s+")
+_DEDUPE_SPACE = re.compile(r"\s+")
 _PCM_BYTES_PER_SECOND = 16_000 * 2
 _READ_CHUNK_BYTES = 3_200
 
@@ -36,13 +36,15 @@ def _dedupe(new_text: str, previous: str) -> Optional[str]:
         return new_text.strip()
     if new in old:
         return None
-    if new.startswith(old):
-        suffix = new_text.strip()[len(previous.strip()):].strip()
-        return suffix or None
-    new_words = new.split()
-    old_words = old.split()
-    for count in range(min(8, len(new_words), len(old_words)), 0, -1):
-        if new_words[:count] == old_words[-count:]:
+    new_words = new_text.strip().split()
+    old_words = previous.strip().split()
+    normalized_new = [word.lower() for word in new_words]
+    normalized_old = [word.lower() for word in old_words]
+    if len(normalized_new) >= len(normalized_old) and normalized_new[:len(normalized_old)] == normalized_old:
+        suffix = new_words[len(old_words):]
+        return " ".join(suffix) if suffix else None
+    for count in range(min(8, len(normalized_new), len(normalized_old)), 0, -1):
+        if normalized_new[:count] == normalized_old[-count:]:
             rest = new_words[count:]
             return " ".join(rest) if rest else None
     return new_text.strip()
@@ -64,7 +66,7 @@ class MediaManager:
         self._lifecycle_lock = threading.Lock()
         self._frame_lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._queue: queue.Queue[Optional[tuple[bytes, datetime]]] = queue.Queue(maxsize=100)
+        self._queue: queue.Queue[Optional[tuple[bytes, datetime]]] = queue.Queue(maxsize=25)
         self._thread: Optional[threading.Thread] = None
         self._reader_thread: Optional[threading.Thread] = None
         self._lease_thread: Optional[threading.Thread] = None
@@ -120,7 +122,7 @@ class MediaManager:
                         (self._lease_thread and self._lease_thread.is_alive())):
                     raise MediaCaptureError("media_shutdown_in_progress")
                 self._stop_event = threading.Event()
-                self._queue = queue.Queue(maxsize=100)
+                self._queue = queue.Queue(maxsize=25)
                 self._session = {
                     "sessionId": session_id,
                     "generation": generation,
@@ -228,7 +230,16 @@ class MediaManager:
             self._queue.put_nowait(item)
         except queue.Full:
             with self._lock:
-                self._chunks_dropped += 1
+                self._chunks_dropped += self._queue.qsize()
+            # Drop the entire backlog and reset the rolling audio window. Never
+            # transcribe a discontinuous splice or replay stale audio later.
+            self._clear_queue()
+            try:
+                self._queue.put_nowait(None)
+                self._queue.put_nowait(item)
+            except queue.Full:
+                with self._lock:
+                    self._chunks_dropped += 1
 
     def _on_source_reset(self) -> None:
         self._clear_queue()
@@ -251,6 +262,9 @@ class MediaManager:
             elif state == "error":
                 self._state = "error"
                 self._stop_event.set()
+                self._transcript.clear()
+                self._last_text = ""
+                self._clear_queue()
 
     def _run(self) -> None:
         with self._lock:
@@ -292,6 +306,9 @@ class MediaManager:
                     self._state = "error"
                     self._last_error_code = "whisper_or_media_worker_failed"
                     self._stop_event.set()
+                    self._transcript.clear()
+                    self._last_text = ""
+                    self._clear_queue()
         finally:
             if self._source:
                 self._source.stop()
@@ -304,12 +321,15 @@ class MediaManager:
                     self._state = "error"
                     self._last_error_code = self._last_error_code or "media_worker_stopped"
                     self._stop_event.set()
+                    self._transcript.clear()
+                    self._last_text = ""
+                    self._clear_queue()
 
     def _transcribe_loop(self) -> None:
         window_bytes = self.config.audio_window_seconds * _PCM_BYTES_PER_SECOND
         overlap_bytes = self.config.audio_overlap_seconds * _PCM_BYTES_PER_SECOND
         advance_bytes = window_bytes - overlap_bytes
-        maximum_buffer_bytes = window_bytes + overlap_bytes
+        maximum_buffer_bytes = window_bytes
         buffer = bytearray()
         buffer_started_at: Optional[datetime] = None
 
@@ -336,15 +356,19 @@ class MediaManager:
                     buffer_started_at += timedelta(seconds=trim_bytes / _PCM_BYTES_PER_SECOND)
 
             while len(buffer) >= window_bytes and not self._stop_event.is_set():
-                window = bytes(buffer[:window_bytes])
-                del buffer[:advance_bytes]
+                window = memoryview(buffer)[:window_bytes]
                 window_started = buffer_started_at or (received_at - timedelta(seconds=self.config.audio_window_seconds))
-                if buffer_started_at:
-                    buffer_started_at += timedelta(seconds=advance_bytes / _PCM_BYTES_PER_SECOND)
 
                 started = time.monotonic()
-                segments = self._engine.transcribe(window) if self._engine else []
+                try:
+                    segments = self._engine.transcribe(window) if self._engine else []
+                finally:
+                    window.release()
+                    del window
                 latency = (time.monotonic() - started) * 1000
+                del buffer[:advance_bytes]
+                if buffer_started_at:
+                    buffer_started_at += timedelta(seconds=advance_bytes / _PCM_BYTES_PER_SECOND)
                 if self._stop_event.is_set():
                     break
                 combined = " ".join(item["text"] for item in segments).strip()
@@ -392,7 +416,8 @@ class MediaManager:
 
     def get_transcript(self, session_id: str, generation: int, stream_id: str) -> list[dict]:
         with self._lock:
-            if not self._matches(session_id, generation, stream_id):
+            if (not self._matches(session_id, generation, stream_id) or self._stop_event.is_set() or
+                    self._state in ("error", "stopped", "idle", "disabled")):
                 return []
             return [dict(item) for item in self._transcript]
 
@@ -407,7 +432,8 @@ class MediaManager:
         try:
             with self._lock:
                 current = dict(self._session or {})
-                if not self._matches(session_id, generation, stream_id) or self._state in ("idle", "disabled", "stopped", "error"):
+                if (not self._matches(session_id, generation, stream_id) or self._stop_event.is_set() or
+                        self._state in ("idle", "disabled", "stopped", "error")):
                     raise MediaCaptureError("media_session_unavailable")
             frame = TwitchStreamCapture.capture_frame(
                 current["broadcasterLogin"],

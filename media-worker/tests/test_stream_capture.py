@@ -89,7 +89,10 @@ def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
     assert len(calls) == 2
     streamlink_args = calls[0][0]
     ffmpeg_args = calls[1][0]
-    assert streamlink_args[-1] == "audio_only"
+    assert streamlink_args[-1] == "worst"
+    assert streamlink_args[streamlink_args.index("--ringbuffer-size") + 1] == "1M"
+    assert streamlink_args[streamlink_args.index("--stream-timeout") + 1] == "30"
+    assert streamlink_args[streamlink_args.index("--stream-segment-threads") + 1] == "1"
     assert "https://www.twitch.tv/mychannel" in streamlink_args
     assert "-vn" in ffmpeg_args
     assert ffmpeg_args[ffmpeg_args.index("-ac") + 1] == "1"
@@ -117,7 +120,9 @@ def test_on_demand_frame_extracts_exactly_one_bounded_jpeg(monkeypatch):
     assert result == frame
     streamlink_args = calls[0][0]
     ffmpeg_args = calls[1][0]
-    assert streamlink_args[-1] == "worst"
+    assert streamlink_args[-1] == "160p,360p,480p,worst"
+    assert streamlink_args[streamlink_args.index("--ringbuffer-size") + 1] == "1M"
+    assert streamlink_args[streamlink_args.index("--stream-timeout") + 1] == "5"
     assert "-frames:v" in ffmpeg_args
     assert ffmpeg_args[ffmpeg_args.index("-frames:v") + 1] == "1"
     assert ffmpeg_args[ffmpeg_args.index("-fs") + 1] == "1025"
