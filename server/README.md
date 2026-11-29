@@ -279,3 +279,10 @@ The owner-scoped Dashboard read model exposes safe 24-hour usage and delivery ag
 Code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` passed [GitHub Actions run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): 77 Dashboard suites, 182 server unit tests, 13 PostgreSQL/Redis integration tests, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. CI uses mocked AI providers and does not send Twitch messages. Production activation remains a separate operator action.
 
 Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [GitHub Actions run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) with the full workflow successful. Production AI activation remains a separate operator action.
+
+
+## Stage 8 — distributed Twitch send-rate coordination
+
+Runtime теперь резервирует исходящий send slot через Redis Lua script с Redis server time и общим key по Twitch bot user ID. Лимиты остались 1 message / 1 second и 20 / 30 seconds; три независимых Redis clients проверяются интеграционным тестом. Если Redis не отвечает, Runtime возвращает безопасный 503 и не обращается к Twitch sender. Durable AI intent можно вернуть в pending только при таком известном pre-network отказе; результаты уже начатых send requests остаются one-shot/unknown при неопределённости.
+
+Это не включает active-active Runtime: PostgreSQL session lease по-прежнему ограничивает одну активную Runtime session на канал. Redis хранит rate reservations, а не содержимое чата; state сохраняется при Runtime restart, пока сохраняется общий Redis dataset. См. docs/STAGE8_DISTRIBUTED_SEND_RATE_RU.md.

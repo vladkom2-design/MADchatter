@@ -16,6 +16,7 @@
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
+| 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -28,6 +29,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 7 — Stream Awareness](STAGE7_STREAM_AWARENESS_RU.md)
 - [Server package README](../server/README.md)
 - [CI Policy — selective validation](CI_POLICY_RU.md)
+- [Stage 8 — Distributed send-rate coordination](STAGE8_DISTRIBUTED_SEND_RATE_RU.md)
 
 ## Принятая часть — Stage 7.1
 
@@ -64,7 +66,7 @@ Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл
 ## Принятый архитектурный baseline
 
 - API и Runtime — отдельные роли; Twitch OAuth client secret, access/refresh tokens и EventSub/Helix transport принадлежат серверу.
-- Twitch MVP — один owner channel и одна уже авторизованная bot identity. Несколько Runtime replicas для одной bot identity запрещены до shared Redis send-rate coordination.
+- Twitch MVP — один owner channel и одна уже авторизованная bot identity. Stage 8 добавил общий Redis send-rate limiter по bot identity, но PostgreSQL lease по-прежнему допускает только один активный Runtime; сам по себе распределённый limiter не делает весь Runtime active-active безопасным.
 - PostgreSQL `outbox_events` — durable handoff от Twitch transport к application consumer. Доставка at-least-once; downstream side effects защищены собственной идемпотентностью.
 - Stage 6.7 запускает `ChannelDecisionOutboxConsumer` для активной Runtime session; отдельный application process для MVP не нужен.
 - AI provider credentials получает только Runtime. Dashboard/API и migration container не получают `AI_API_KEY`.
@@ -75,8 +77,18 @@ Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл
 
 1. **Автоматическая отправка в shadow запрещена.** Runtime оценивает события без send intent; переход в `active` остаётся отдельной operator-only операцией. Global kill switch по умолчанию выключен.
 2. **Нет pricing-based cost estimate.** Token usage агрегируется безопасно, но денежная стоимость не рассчитывается без версионированного pricing catalog.
-3. **Нет shared send-rate coordination для нескольких Runtime replicas.** Один Runtime на одну bot identity остаётся обязательным ограничением.
+3. **Один активный Runtime на канал остаётся обязательным ограничением.** Stage 8 распределил только send-rate reservations через Redis; EventSub ownership, application processing и остальные session workloads остаются fenced существующим PostgreSQL lease. Не удалять lease и не включать active-active Runtime без отдельного этапа координации этих workloads.
 4. **Media processing реализован отдельным Stage 7.4.** В рамках Stage 6 provider/audio/video ingress не добавлялся; Runtime передаёт transcript/frame из отдельного media worker только при включённом media config и актуальном stream metadata. Production Streamlink extraction остаётся выключенным по умолчанию.
+
+## Принятый Stage 8 — distributed Twitch send-rate coordination
+
+Stage 8 переносит rate-limit state исходящей Twitch chat очереди из памяти одного процесса в общий Redis key, scoped по Twitch bot user ID. Lua reservation использует Redis TIME и sorted set, атомарно соблюдает не более одной отправки в секунду и не более 20 резервирований за rolling 30 секунд. Reservation фиксируется до HTTP dispatch, включая последующие Twitch drops/timeouts; это консервативное поведение сохраняет прежнюю защиту от burst.
+
+Redis недоступен или вернул некорректный результат — Runtime fail-closed, не отправляет сообщение и возвращает безопасную ошибку send_rate_limiter_unavailable. Durable AI send intent при точно известном pre-network rate-limiter failure безопасно возвращается в pending; неоднозначные исходы уже начатого Twitch request по-прежнему terminal unknown и не повторяются. Очередь и pending submissions остаются process-local/volatile, а PostgreSQL lease продолжает запрещать несколько активных Runtime для одной channel session.
+
+Stage 8 не добавляет migration, не меняет Twitch scopes и не включает live Twitch sends в CI. Общий limiter переживает Runtime process restart при сохранности общего Redis dataset; он не защищает от потери/очистки самого Redis dataset и не является разрешением на active-active Runtime. Подробности и acceptance — [Stage 8](STAGE8_DISTRIBUTED_SEND_RATE_RU.md).
+
+Кодовый checkpoint d4b6d1259adb9497944b27763da8ce1ef47d8a6f прошёл [полный CI #202](https://github.com/vladkom2-design/MADchatter/actions/runs/46253812121): Dashboard 77/77, Server unit 244/244, PostgreSQL/Redis integration 15/15, Media Worker 24/24, typechecks, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness. В Redis integration использовались три независимых клиента; минимальный интервал и rolling-window cap подтвердились на реальном Redis. Twitch HTTP/чат не вызывались.
 
 ## Принятый Slice 6.8
 
