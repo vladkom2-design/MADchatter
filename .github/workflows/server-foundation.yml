@@ -7,11 +7,13 @@ on:
       - feature/server-foundation
     paths:
       - "server/**"
+      - "media-worker/**"
       - "deploy/**"
       - "docs/STAGE3_FOUNDATION_RU.md"
       - "docs/STAGE5_TWITCH_CHAT_RU.md"
       - "docs/STAGE6_APPLICATION_PIPELINE_RU.md"
       - "docs/STAGE7_STREAM_AWARENESS_RU.md"
+      - "docs/STAGE7_4_SERVER_MEDIA_WORKER_RU.md"
       - "docs/SERVER_ROADMAP_RU.md"
       - ".dockerignore"
       - ".github/workflows/server-foundation.yml"
@@ -26,10 +28,12 @@ on:
       - master
     paths:
       - "server/**"
+      - "media-worker/**"
       - "deploy/**"
       - "docs/STAGE5_TWITCH_CHAT_RU.md"
       - "docs/STAGE6_APPLICATION_PIPELINE_RU.md"
       - "docs/STAGE7_STREAM_AWARENESS_RU.md"
+      - "docs/STAGE7_4_SERVER_MEDIA_WORKER_RU.md"
       - "docs/SERVER_ROADMAP_RU.md"
       - "src/**"
       - "scripts/**"
@@ -63,6 +67,19 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: media-worker/requirements-test.txt
+
+      - name: Test server media worker
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r media-worker/requirements-test.txt
+          python -m pytest -q media-worker/tests
 
       - name: Install Dashboard dependencies
         run: npm ci --no-audit --no-fund
@@ -103,6 +120,13 @@ jobs:
                 (.services.api.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI")) and
                 (.services.runtime.environment | has("TWITCH_CLIENT_ID") and has("TWITCH_CLIENT_SECRET") and has("TWITCH_REDIRECT_URI") and has("RUNTIME_CONTROL_TOKEN")) and
                 (.services.api.environment | has("RUNTIME_CONTROL_TOKEN") and has("RUNTIME_INTERNAL_URL")) and
+                (.services.api.environment | has("MEDIA_WORKER_CONTROL_TOKEN") | not) and
+                (.services.api.environment | has("TWITCH_MEDIA_ENABLED") | not) and
+                (.services.runtime.environment | has("MEDIA_WORKER_CONTROL_TOKEN") and has("MEDIA_WORKER_URL") and has("TWITCH_MEDIA_ENABLED")) and
+                (.services."media-worker".environment.TWITCH_MEDIA_ENABLED == "false") and
+                (.services."media-worker".environment.TWITCH_MEDIA_EXTRACTION_CONFIRMED == "false") and
+                (.services."media-worker" | has("ports") | not) and
+                (.services.runtime.depends_on."media-worker".condition == "service_healthy") and
                 (.services.migrate.environment | has("CORS_ORIGINS") and has("TWITCH_REDIRECT_URI"))
               '
 
@@ -123,6 +147,9 @@ jobs:
 
       - name: Build server image
         run: docker build --file server/Dockerfile --tag madchatter-server:ci .
+
+      - name: Build media worker image
+        run: docker build --file media-worker/Dockerfile --tag madchatter-media-worker:ci .
 
       - name: Create temporary integration environment
         shell: bash
@@ -218,6 +245,7 @@ jobs:
           fi
 
           curl --fail --silent http://127.0.0.1:8080/health/live >/dev/null
+          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T media-worker python -c "import json,urllib.request; body=json.load(urllib.request.urlopen('http://127.0.0.1:8090/health/ready')); assert body['status']=='disabled' and body['enabled'] is False"
           curl --fail --silent http://127.0.0.1:8080/api/foundation | grep -q '"phase":"foundation"'
 
           runtime_ready=0
