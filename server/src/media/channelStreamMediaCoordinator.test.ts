@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { ChannelStreamMediaCoordinator } from './channelStreamMediaCoordinator.js';
+import type { MediaWorkerClient, MediaSessionIdentity } from './mediaWorkerClient.js';
+import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import type { TwitchChannelStreamMetadataSnapshot } from '../chat/streamMetadata.js';
+
+const session = {
+  id: 'session-1', channelId: 'channel-1', broadcasterUserId: 'broadcaster-1',
+  twitchAccountId: 'account-1', generation: 2, leaseOwner: 'worker-1',
+  leaseUntil: new Date(Date.now() + 30_000), channelLogin: 'mychannel',
+  channelDisplayName: 'My Channel',
+} as RuntimeSessionIdentity;
+
+function live(streamId = 'stream-1'): TwitchChannelStreamMetadataSnapshot {
+  return {
+    broadcasterId: 'broadcaster-1', streamStatus: 'live', streamId, streamType: 'live',
+    streamTitle: 'Title', streamCategoryId: '1', streamCategoryName: 'Game',
+    streamLanguage: 'ru', streamStartedAt: new Date().toISOString(), viewerCount: 1,
+    streamTags: [], channelTitle: 'Channel', channelCategoryId: null, channelCategoryName: null,
+    broadcasterLanguage: 'ru', channelTags: [], contentClassificationLabels: [],
+    observedAt: new Date().toISOString(),
+  };
+}
+
+function fakeWorker() {
+  const calls: string[] = [];
+  const worker = {
+    async startSession(identity: MediaSessionIdentity) { calls.push('start:' + identity.streamId); },
+    async stopSession(reason: string) { calls.push('stop:' + reason); },
+    async getTranscript() {
+      return [{ id: 'tr_1', text: 'Hello', startedAt: new Date().toISOString(),
+        endedAt: new Date().toISOString(), latencyMs: 10 }];
+    },
+    async captureFrame() { return { mimeType: 'image/jpeg' as const, dataBase64: 'AQID' }; },
+  };
+  return { worker: worker as unknown as MediaWorkerClient, calls };
+}
+
+test('media is not started when disabled or metadata is offline/stale', async () => {
+  const disabled = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: false, session, broadcasterLogin: 'mychannel', worker: disabled.worker,
+  });
+  coordinator.applySnapshot(live());
+  await coordinator.stop('test');
+  assert.deepEqual(disabled.calls, []);
+
+  const stale = fakeWorker();
+  const active = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker: stale.worker,
+  });
+  const snapshot = live();
+  snapshot.observedAt = new Date(Date.now() - 600_000).toISOString();
+  active.applySnapshot(snapshot);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(stale.calls, []);
+  await active.stop('test');
+});
+
+test('fresh live snapshot starts once, stream change stops old and starts new, offline stops', async () => {
+  const fake = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+  });
+  coordinator.applySnapshot(live('stream-1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  coordinator.applySnapshot(live('stream-1'));
+  coordinator.applySnapshot(live('stream-2'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(fake.calls.slice(0, 3), ['start:stream-1', 'stop:stream_changed', 'start:stream-2']);
+  const offline = live();
+  offline.streamStatus = 'offline';
+  offline.streamId = null;
+  offline.streamType = null;
+  coordinator.applySnapshot(offline);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(fake.calls[3], 'stop:stream_not_live_or_snapshot_stale');
+  await coordinator.stop('test');
+});
+
+test('transcript and frame provider are bound to the exact active stream', async () => {
+  const fake = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+  });
+  assert.deepEqual(await coordinator.getTranscript('stream-1'), []);
+  assert.equal(await coordinator.captureFrame('stream-1'), null);
+  coordinator.applySnapshot(live('stream-1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal((await coordinator.getTranscript('stream-1')).length, 1);
+  assert.equal((await coordinator.captureFrame('stream-1'))?.mimeType, 'image/jpeg');
+  await coordinator.stop('test');
+});

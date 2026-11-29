@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { MediaWorkerClient, MediaWorkerClientError } from './mediaWorkerClient.js';
+
+const identity = {
+  sessionId: 'session-1',
+  generation: 2,
+  streamId: 'stream-1',
+  broadcasterLogin: 'mychannel',
+};
+
+function client(fetchImpl: typeof fetch): MediaWorkerClient {
+  return new MediaWorkerClient({
+    baseUrl: 'http://media-worker:8090',
+    controlToken: 'x'.repeat(40),
+    fetchImpl,
+  });
+}
+
+test('start and transcript requests are session scoped and use private bearer authentication', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const worker = client((async (input, init) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify(
+      String(input).endsWith('/session/start') ? { started: true } :
+        { segments: [{ id: 'tr_1', text: 'Привет', startedAt: '2026-11-29T00:00:00Z', endedAt: '2026-11-29T00:00:02Z', latencyMs: 120 }] },
+    ), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch);
+
+  await worker.startSession(identity);
+  const segments = await worker.getTranscript(identity);
+  assert.equal(calls[0]?.url, 'http://media-worker:8090/internal/v1/session/start');
+  assert.equal(new Headers(calls[0]?.init?.headers).get('authorization'), 'Bearer ' + 'x'.repeat(40));
+  assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {
+    sessionId: 'session-1', generation: 2, streamId: 'stream-1',
+  });
+  assert.equal(segments[0]?.text, 'Привет');
+});
+
+test('frame response is validated as a bounded JPEG and returned only in memory', async () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]);
+  const worker = client((async () => new Response(jpeg, {
+    status: 200, headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store' },
+  })) as typeof fetch);
+  const image = await worker.captureFrame(identity);
+  assert.equal(image.mimeType, 'image/jpeg');
+  assert.equal(Buffer.from(image.dataBase64, 'base64').length, jpeg.length);
+});
+
+test('worker errors do not expose response bodies', async () => {
+  const worker = client((async () => new Response('sensitive stream url', { status: 503 })) as typeof fetch);
+  await assert.rejects(worker.getTranscript(identity),
+    (error: unknown) => error instanceof MediaWorkerClientError && error.code === 'worker_unavailable');
+});
+
+test('invalid worker base URLs and short shared tokens are rejected', () => {
+  assert.throws(() => new MediaWorkerClient({ baseUrl: 'http://127.0.0.1:8090/path?x=1', controlToken: 'x'.repeat(40) }));
+  assert.throws(() => new MediaWorkerClient({ baseUrl: 'http://media-worker:8090', controlToken: 'short' }));
+});
