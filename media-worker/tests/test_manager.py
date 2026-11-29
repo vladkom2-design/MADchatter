@@ -169,3 +169,16 @@ def test_failed_worker_never_returns_previous_transcript():
     })
     assert manager.get_transcript("s1", 1, "st1") == []
     manager.stop_session()
+
+
+def test_audio_queue_overflow_discards_backlog_and_marks_discontinuity():
+    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    now = datetime.now(timezone.utc)
+    for _ in range(25):
+        manager._queue.put_nowait((b"\x00" * 3200, now))
+    manager._put_chunk(b"\x01" * 3200)
+    assert manager._queue.qsize() == 2
+    assert manager._queue.get_nowait() is None
+    chunk, _ = manager._queue.get_nowait()
+    assert chunk == b"\x01" * 3200
+    assert manager.snapshot()["chunksDropped"] == 25

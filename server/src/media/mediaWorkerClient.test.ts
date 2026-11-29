@@ -90,3 +90,18 @@ test('frame response without content-length is streamed with a strict one-megaby
   await assert.rejects(worker.captureFrame(identity),
     (error: unknown) => error instanceof MediaWorkerClientError && error.code === 'frame_too_large');
 });
+
+test('transcript client enforces the same maximum character budget as the media worker', async () => {
+  const segments = Array.from({ length: 8 }, (_, index) => ({
+    id: 'tr_' + index,
+    text: 'x'.repeat(1_200),
+    startedAt: '2026-11-29T00:00:00Z',
+    endedAt: '2026-11-29T00:00:01Z',
+    latencyMs: 1,
+  }));
+  const worker = client((async () => new Response(JSON.stringify({ segments }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  })) as typeof fetch);
+  await assert.rejects(worker.getTranscript(identity),
+    (error: unknown) => error instanceof MediaWorkerClientError && error.code === 'invalid_worker_response');
+});

@@ -124,12 +124,17 @@ export class MediaWorkerClient {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);
     }
     const result: MediaTranscriptSegment[] = [];
+    let totalCharacters = 0;
     for (const item of payload.segments) {
       if (!isRecord(item) || typeof item.id !== 'string' || item.id.length > 80 ||
           typeof item.text !== 'string' || !item.text.trim() || item.text.length > 1_200 ||
           typeof item.startedAt !== 'string' || !Number.isFinite(Date.parse(item.startedAt)) ||
           typeof item.endedAt !== 'string' || !Number.isFinite(Date.parse(item.endedAt)) ||
           typeof item.latencyMs !== 'number' || !Number.isFinite(item.latencyMs) || item.latencyMs < 0) {
+        throw new MediaWorkerClientError('invalid_worker_response', response.status);
+      }
+      totalCharacters += item.text.length;
+      if (totalCharacters > 8_000 || Date.parse(item.startedAt) > Date.parse(item.endedAt)) {
         throw new MediaWorkerClientError('invalid_worker_response', response.status);
       }
       result.push({
@@ -206,7 +211,7 @@ export class MediaWorkerClient {
   private async readBoundedFrame(response: Response): Promise<Buffer> {
     if (!response.body) throw new MediaWorkerClientError('invalid_worker_response', response.status);
     const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
+    const bounded = Buffer.allocUnsafe(1_048_576);
     let total = 0;
     try {
       while (true) {
@@ -217,7 +222,7 @@ export class MediaWorkerClient {
           await reader.cancel().catch(() => undefined);
           throw new MediaWorkerClientError('frame_too_large', response.status);
         }
-        chunks.push(Buffer.from(value));
+        Buffer.from(value).copy(bounded, total - value.byteLength);
       }
     } catch (error) {
       if (error instanceof MediaWorkerClientError) throw error;
@@ -225,7 +230,7 @@ export class MediaWorkerClient {
     } finally {
       reader.releaseLock();
     }
-    return Buffer.concat(chunks, total);
+    return bounded.subarray(0, total);
   }
 
   private async readJson(response: Response): Promise<unknown> {
