@@ -127,6 +127,7 @@ Media session identity is sessionId + generation + streamId. Every start, heartb
 - Offline, stale/unknown metadata or metadata poll failure: stop or invalidate media before it can enter application context.
 - Runtime lease loss or Runtime process death: worker's own 30-second renewable lease expires and worker stops; Runtime's periodic heartbeat renews it while active.
 - Runtime graceful stop: metadata poller stops, application pipeline is aborted, coordinator stops the media worker, then outstanding application processing is drained and remaining Runtime services close.
+- Streamlink reconnect/connecting: transcript reads are immediately fenced off; transcript segments, deduplication tail and last-transcript timestamp are cleared, the PCM queue and rolling inference window are reset, and late Whisper output from the disconnected source is rejected before publication.
 - Worker source/Whisper failure: media state goes degraded/error, transcript is cleared and no stale transcript is served; chat/EventSub remain independent.
 - Frame extraction rechecks identity before returning bytes; the coordinator exposes transcript/frame only when its stream state is active.
 
@@ -189,6 +190,7 @@ All CI media tests use synthetic fixtures:
 - fake Streamlink/FFmpeg subprocesses and fake Whisper engine;
 - synthetic 16 kHz PCM and JPEG bytes;
 - queue overflow and stale transcript cleanup;
+- Streamlink reconnect invalidation, rolling PCM reset and rejection of an in-flight Whisper result after source disconnect;
 - duplicate start, Runtime heartbeat, lease expiration, generation/stream identity fencing;
 - audio rendition fallback, FFmpeg audio-only output flags, one-shot frame limit and subprocess cleanup;
 - Runtime media coordinator start/stop/degraded recovery;
@@ -198,13 +200,36 @@ All CI media tests use synthetic fixtures:
 
 No live Twitch requests, actual Whisper model download/inference, paid AI API, Twitch chat sends or live media extraction run in CI.
 
-## 9. Platform extraction gate and acceptance status
+## 9. Platform extraction gate and implementation acceptance
 
 The operator confirms this MVP processes only the configured owner channel and that he controls the necessary rights in his own creator content. That content-rights assumption is distinct from the Twitch platform's terms governing the method of data acquisition. Stage 7.3 records the separate review gate and official references:
 - https://legal.twitch.com/en/legal/terms-of-service/
 - https://legal.twitch.com/en/legal/developer-agreement/
 - https://streamlink.github.io/latest/cli/plugins/twitch.html
 
+### Implementation acceptance — 2026-11-29
+
+The Stage 7.4 implementation is accepted on code checkpoint `639debf9b09c7b612b88a944636ebc9aa28373dc`. During the final contract audit, a reconnect gap was found: the worker previously retained transcript/deduplication context while Streamlink was reconnecting. The fix invalidates transcript access immediately on reconnect, resets the rolling PCM buffer, and rejects late Whisper results from the disconnected source. This behavior is covered by `test_source_reconnect_clears_transcript_and_discards_inflight_old_window`.
+
+**Final code CI:** [GitHub Actions #198 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46251470839), on the exact code checkpoint above.
+
+Verified results from that run:
+- Media worker: **24 passed**, 16 non-fatal deprecation warnings.
+- Dashboard: **77/77 suites passed**, 0 failed.
+- Server unit tests: **236/236 passed**, 0 failed, 0 skipped.
+- PostgreSQL/Redis integration tests: **13/13 passed**, 0 failed, 0 skipped.
+- Dashboard/server typecheck and production builds succeeded.
+- Compose configuration, Twitch OAuth/Runtime secret separation and AI credential/default-off assertions succeeded.
+- Server and media-worker Docker images built successfully.
+- Redis OAuth state creation, browser binding, atomic consume and replay protection passed against a real Redis container.
+- Six PostgreSQL migrations applied; a second migration-runner execution preserved all six records.
+- API and Runtime readiness passed; media-worker readiness correctly reported disabled; all thirteen Foundation tables were present.
+- The temporary integration environment was stopped and removed successfully.
+
+CI intentionally does not perform real Twitch extraction, download/load a Whisper model, run inference against a live stream, call a paid AI provider, or send Twitch chat messages. These are not claimed as tested or performed by this acceptance.
+
+### Separate Twitch production extraction gate
+
 The media implementation is complete and covered by synthetic CI, but Twitch extraction remains disabled until the exact extraction method is confirmed under the separate platform-terms gate and explicitly enabled by the operator. A live owner-channel smoke test is a separate operator action, not something CI or this implementation claims to have performed.
 
-Code CI checkpoint d9e75013b62c11517ad15451334746227e6fc077 passed [GitHub Actions #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). The final commit containing this Stage 7.4 documentation and aligned shutdown/health refinements is verified by the workflow associated with its final HEAD (recorded after that run completes).
+The platform-terms gate is independent of Stage 7.4 code acceptance: do not enable Streamlink against Twitch until the exact acquisition method is confirmed to be permitted or suitable written permission/legal clearance has been obtained. Do not bypass subscriber/access restrictions, scrape browser cookies or tokens, or route around Twitch client-integrity/access controls. If the agreed method is not available, leave media disabled.

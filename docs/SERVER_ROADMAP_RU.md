@@ -54,6 +54,8 @@ Audio design использует максимум 10 секунд PCM в RAM и
 
 Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до закрытия отдельного Twitch platform-terms gate и ручного подтверждения оператора.
 
+Финальный code checkpoint: `639debf9b09c7b612b88a944636ebc9aa28373dc`; [GitHub Actions #198](https://github.com/vladkom2-design/MADchatter/actions/runs/46251470839) завершился успешно. Подтверждены media-worker 24/24, Dashboard 77/77, server unit tests 236/236 и PostgreSQL/Redis integration tests 13/13, а также typecheck, production builds, обе Docker-сборки, Compose/security assertions, шесть идемпотентных миграций, API/Runtime readiness и тринадцать Foundation tables. Дополнительный reconnect regression очищает transcript/PCM и отклоняет поздний Whisper result от отключившегося source. Подробности — в [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md).
+
 Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл [полный CI #173](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187): Dashboard 77/77, Server unit 212/212, PostgreSQL/Redis integration 13/13, builds, Docker/Compose, migrations/idempotency and API/Runtime readiness successful.
 
 ## Принятый архитектурный baseline
