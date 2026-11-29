@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1 принят (2026-11-29).** Code checkpoint: `749c0ff8901a6c60c8c32bc9d266d52db39f0900`; [полный CI #166](https://github.com/vladkom2-design/MADchatter/actions/runs/46203443539) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling сам по себе не является захватом stream media.
+Статус: **Stage 7.1 и Stage 7.2 приняты (2026-11-29).** Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -62,11 +62,77 @@ PostgreSQL integration подтверждает отказ от записи у�
 
 ### Out of scope
 
-- EventSub `stream.online`, `stream.offline`, `channel.update` subscriptions — separate 7.2 design after polling baseline is accepted.
+- EventSub `stream.online`, `stream.offline`, `channel.update` subscriptions входят в отдельный принятый slice 7.2; детали и acceptance evidence приведены ниже.
 - Streamlink/FFmpeg, HLS segment download, audio capture, speech-to-text, video frame extraction, screenshot/image interpretation, VOD recording and media retention.
 - New Twitch OAuth scopes or browser-side capture.
 - Automatic moderation/decision policy changes based solely on viewer count or category.
 
-## 7.2 — Event-driven stream metadata refresh (planned)
+## 7.2 — EventSub-driven stream metadata refresh
 
-After 7.1 acceptance, add EventSub notifications for stream online/offline and channel update using existing WebSocket connection. Notifications trigger the same fenced metadata reconciliation; EventSub payload alone is not treated as the full authoritative snapshot. Dedupe/replay behavior and reconnect recovery must be tested before activation.
+Статус: **принят 2026-11-29**. Code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [GitHub Actions run #170 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598).
+
+### Subscriptions and authorization
+
+Используется существующий Runtime WebSocket EventSub connection. Новое WebSocket-соединение и новые OAuth scopes не добавляются.
+
+Runtime создаёт следующие WebSocket subscriptions для единственного настроенного broadcaster:
+
+| EventSub type | Version | Condition |
+| --- | ---: | --- |
+| `stream.online` | `1` | `broadcaster_user_id` |
+| `stream.offline` | `1` | `broadcaster_user_id` |
+| `channel.update` | `2` | `broadcaster_user_id` |
+
+Используется сохранённый bot user access token через существующий `TwitchTokenLifecycleService`; app access token не используется. Регистрация metadata subscriptions запускается параллельно с обязательной `channel.chat.message` subscription в окне после `session_welcome`. Ошибка регистрации metadata subscriptions не отключает чат: периодический Helix poller остаётся fallback. Ошибка обязательной chat subscription продолжает использовать прежнюю reconnect/error policy.
+
+### Notification trust and reconciliation
+
+- Проверяются `metadata.subscription_type`, `metadata.subscription_version`, совпадение с `payload.subscription.type/version/status=enabled`, `broadcaster_user_id` и `message_id`. Для неизвестной версии или другого broadcaster notification игнорируется.
+- EventSub payload — только сигнал к reconciliation. Текст, категория и прочие event fields не считаются authoritative и не передаются напрямую в application context.
+- Для каждого допустимого уведомления выполняются существующие Helix `GET /helix/streams` и `GET /helix/channels`; нормализация, offline fallback, bounds и freshness остаются контрактом Stage 7.1. Это особенно важно для `channel.update`, где для актуального состояния используется Get Channel Information.
+- Metadata reconciliation выполняется в отдельной последовательной очереди EventSub, не блокируя очередь chat notifications. Ошибка обработчика не помещает message id в in-memory dedupe cache.
+- После успешного commit message id попадает в in-memory dedupe cache. До обращения к Helix reconciler также делает durable preflight по `runtime_inbox`.
+
+### Durable idempotency and fencing
+
+- Durable receipt использует существующую таблицу `runtime_inbox`, consumer `twitch-stream-metadata-v1` и отдельный namespace event id `twitch:eventsub:stream-metadata:`; новая migration не требуется.
+- Один PostgreSQL transaction создаёт receipt, обновляет `channel_stream_snapshots` через Stage 7.1 session/channel/generation/lease-owner fences и затем фиксирует terminal result code.
+- `accepted`: текущий snapshot и receipt сохранены атомарно. `duplicate`: receipt уже существует; повторный payload не перезаписывает snapshot. `stale_generation`: Runtime generation/lease уже не актуальны либо snapshot не может пройти freshness fence; stale receipt фиксируется, чтобы не повторять бесполезную работу.
+- При Helix/DB failure транзакция откатывается, receipt не сохраняется; повторно доставленное уведомление может пройти reconciliation снова. Периодический poller остаётся eventual-consistency fallback, если Twitch не доставит повтор.
+- Raw EventSub payload, title, tags и provider response body не сохраняются в `runtime_inbox`; durable receipt содержит только event identity/consumer/result.
+
+### Reconnect and recovery
+
+- При обычном `session_reconnect` Twitch переносит подписки на новое соединение. Runtime сохраняет graceful handoff и не создаёт дублирующие subscriptions.
+- После неожиданной потери соединения/нового `session_welcome` Runtime создаёт subscriptions для нового WebSocket session id и вызывает `ChannelStreamMetadataPoller.refreshNow()`.
+- `refreshNow()` дожидается уже выполняющегося poll и запускает ещё одну Helix сверку, не создавая параллельный запрос. Это закрывает промежуток, за который EventSub не воспроизводит пропущенные notifications.
+- Revocation metadata subscription логируется как degraded metadata delivery, но не отключает chat connection; polling продолжает обновлять snapshot. Revocation обязательной chat subscription сохраняет прежнюю stop/reauth policy.
+- Runtime health дополнен безопасными counters reconciler: reconciled, duplicates, staleGeneration, failures, lastEventType, lastProcessedAt и lastErrorCode.
+
+### Acceptance evidence
+
+[Полный CI #170 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) на code checkpoint `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`.
+
+| Проверка | Результат |
+| --- | ---: |
+| Dashboard regression suites | 77/77 |
+| Server unit tests | 212/212 |
+| PostgreSQL/Redis integration tests | 13/13 |
+| TypeScript typechecks и production builds | Успешно |
+| Docker image / Compose validation | Успешно |
+| PostgreSQL migrations | 6 применено; повторный запуск идемпотентен |
+| Foundation schema | 13 таблиц обнаружены |
+| API / Runtime readiness | Успешно |
+
+Unit tests используют mocked Twitch EventSub/Helix responses и проверяют subscription types/versions, broadcaster validation, dedupe, retry, отдельную metadata queue, non-fatal metadata subscription failure и reconnect behavior. PostgreSQL integration проверяет accepted/duplicate/stale receipts, snapshot persistence и то, что новый snapshot становится виден в `ChannelContext`. Реальные Twitch API и AI provider не вызывались; сообщения в Twitch не отправлялись.
+
+### Out of scope
+
+- Streamlink/FFmpeg, HLS segment download, audio capture, speech-to-text, video frame extraction, screenshot/image interpretation, VOD recording and media retention.
+- EventSub webhook transport; MVP остаётся на WebSocket transport.
+- Новые Twitch OAuth scopes или browser-side capture.
+- Автоматические moderation/decision policy changes только на основании viewer count или категории.
+
+## 7.3 — Bounded stream media acquisition (planned)
+
+Следующий отдельный design slice должен определить bounded media acquisition от публичного Twitch stream: минимально необходимый audio/video input, ограничения CPU/network/storage, обработку reconnect и stream offline, privacy/retention policy и failure isolation от EventSub/chat. До отдельной приёмки нельзя запускать постоянную запись эфира, сохранять VOD или отправлять неограниченные audio/video frames в AI provider.

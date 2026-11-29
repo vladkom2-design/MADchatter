@@ -15,7 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1 принят**; public Twitch metadata only, no media capture; 7.2 planned |
+| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты**; public Twitch metadata + EventSub refresh; no media capture |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -34,9 +34,17 @@
 
 Stage 7.1 добавляет только bounded Helix metadata snapshot и freshness-aware server context. Аудио/видео acquisition, EventSub stream notifications и media retention не входят в принятый scope.
 
-## Следующая работа — Stage 7.2
+## Принятая часть — Stage 7.2
 
-Планируется EventSub-driven refresh для `stream.online`, `stream.offline` и `channel.update`. События будут запускать ту же fenced metadata reconciliation; EventSub payload не заменяет authoritative Helix snapshot. Перед включением потребуются проверки dedupe/replay и reconnect recovery.
+[Stage 7.2 — EventSub-driven stream metadata refresh](STAGE7_STREAM_AWARENESS_RU.md) принят на code checkpoint `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно.
+
+Подтверждённые результаты: Dashboard 77/77, Server unit 212/212, PostgreSQL/Redis integration 13/13; typechecks, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness прошли. Схема не изменилась: 6 migrations и 13 Foundation tables.
+
+Stage 7.2 использует три EventSub WebSocket subscriptions без новых OAuth scopes. Уведомления запускают Helix reconciliation, durable receipt и snapshot commit выполняются атомарно через существующий `runtime_inbox`; graceful handoff не пересоздаёт subscriptions, fresh reconnect запускает принудительную Helix сверку. Metadata subscription failures не отключают чат.
+
+## Следующая работа — Stage 7.3
+
+Планируется отдельное проектирование bounded stream media acquisition: audio/video источники, CPU/network limits, reconnect/offline handling, privacy и retention. Постоянная запись эфира, VOD storage и мультимодальная отправка в AI provider остаются выключенными до отдельной реализации и приёмки.
 
 ## Принятый архитектурный baseline
 
