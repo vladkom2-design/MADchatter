@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1 и Stage 7.2 приняты; design Stage 7.3 принят (2026-11-29).** Реализации media ingest пока нет. Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
+Статус: **Stage 7.1 и Stage 7.2 приняты; Stage 7.3 пересмотрен и принят как server-side media design (2026-11-29).** Реализации media workers пока нет. Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -133,88 +133,151 @@ Unit tests используют mocked Twitch EventSub/Helix responses и про
 - Новые Twitch OAuth scopes или browser-side capture.
 - Автоматические moderation/decision policy changes только на основании viewer count или категории.
 
-## 7.3 — Bounded stream media acquisition (design)
+## 7.3 — Server-side stream transcription and on-demand frame capture
 
-Статус: **архитектурное решение принято 2026-11-29**. Это design checkpoint, а не включённый media capture. Следующая реализация выделена в Stage 7.4.
+Статус: **архитектурное решение пересмотрено и принято 2026-11-29** по уточнённой целевой модели оператора. Это design checkpoint: производственные Streamlink/FFmpeg/Whisper workers пока не реализованы.
 
-### Решение по источнику
+### Целевая модель
 
-Сервер не должен самостоятельно извлекать публичный Twitch playback URL или скачивать Twitch HLS через Streamlink. Helix Get Streams предоставляет сведения о текущем эфире и не является API выдачи медиапотока. Условия Twitch отдельно ограничивают скачивание материалов сервиса, если оно прямо не разрешено Twitch. Публичная доступность страницы не трактуется как разрешение на server-side download.
+Захват и обработка выполняются на серверной стороне. OBS, browser capture и локальный producer в этот workflow не входят.
 
-Следовательно, Runtime принимает media только от отдельного явно подключённого оператором producer, который передаёт сигнал, принадлежащий оператору или для которого у него есть необходимые права. Предпочтительный источник — собственный audio mix до отправки трансляции на платформу (например, audio output из broadcast/OBS pipeline). Нельзя подменять этот producer произвольным URL Twitch, Kick или другого публичного плеера.
+Один настроенный broadcaster — собственный Twitch-канал оператора. Оператор подтвердил, что целевой контент является его собственным User Content и он обладает необходимыми правами на его обработку. Это продуктовая предпосылка Stage 7; права на стороннюю музыку, игровые материалы, голоса других лиц и иные элементы внутри трансляции должны оцениваться отдельно.
 
-Ссылки, проверенные при проектировании:
-- Twitch Helix Get Streams: https://dev.twitch.tv/docs/api/reference/#get-streams
-- Twitch Terms of Service, разделы о лицензии на материалы и ограничениях скачивания: https://legal.twitch.com/en/legal/terms-of-service
-- OBS custom streaming output / SRT как один из возможных transport вариантов producer-side: https://obsproject.com/kb/srt-protocol-streaming-guide
+### Два независимых media path
 
-### Первый media contract
+**A. Постоянная транскрипция во время активного эфира**
 
-Первый implementation slice ограничивается **audio-only PCM ingress**. Видео, HLS manifests и encoded media segments в Runtime не передаются.
+1. Runtime видит подтверждённый Helix snapshot со статусом live и активную session generation.
+2. Отдельный server-side Media Worker запускает Streamlink для текущего настроенного канала и передаёт поток в FFmpeg.
+3. FFmpeg извлекает аудио, декодирует и приводит его к 16 kHz, mono, signed 16-bit little-endian PCM.
+4. Ограниченный in-memory audio window передаётся локальному Whisper worker/server в приватной сети deployment. Внешний платный STT API не используется.
+5. Whisper возвращает финализированные timestamped transcript segments. В application context поступает текст, а не аудиозапись.
 
-| Поле | Контракт |
-| --- | --- |
-| Sample rate | 16 000 Hz |
-| Channels | 1 (mono) |
-| Sample format | signed 16-bit little-endian PCM (s16le) |
-| Chunk duration | 100–2 000 ms |
-| Maximum chunk | 64 KiB |
-| Maximum active producers | 1 на owner channel / Runtime session |
-| In-memory queue | не более 15 секунд PCM (около 480 KiB payload) |
-| Sustained ingress | hard cap 64 KiB/s; short burst до 128 KiB |
-| Idle timeout | 10 секунд без валидного audio chunk |
+Audio path работает независимо от того, собирается ли application pipeline прямо сейчас отправлять запрос платному AI provider. Он запускается только для активного live stream и прекращается при offline/stop/fencing.
 
-Producer обязан нормализовать звук до указанного формата до передачи в Runtime. Runtime не запускает FFmpeg, Streamlink или тяжёлый decoder. При переполнении queue старейшие chunks отбрасываются, чтобы сохранять realtime freshness; новый input не должен блокировать Twitch chat/EventSub обработчики.
+**B. Один кадр только перед конкретной AI-генерацией**
 
-Каждый chunk имеет монотонный sequence number. Server receive timestamp является authoritative; client timestamp может использоваться только как необязательная диагностика и не должен влиять на session fencing или порядок. Повторный sequence, неверный размер, формат, sample rate, channel count и превышение rate cap отклоняются.
+1. Application pipeline завершил decision/policy и действительно собирается вызвать AI Provider.
+2. Если выбранная модель поддерживает vision и включён stream-image context, Media Worker запускает bounded one-shot capture для того же активного stream id.
+3. Streamlink разрешает текущий live stream, FFmpeg декодирует ровно один актуальный video frame и выводит JPEG через stdout/pipe (без временного файла).
+4. Frame добавляется к конкретному AI request вместе с chat context, свежими stream metadata и недавним transcript text.
+5. После завершения или ошибки provider call frame buffer освобождается. Изображение не добавляется в историю кадров и не сохраняется в PostgreSQL, Redis, object storage или filesystem.
 
-### Authentication and ownership
+Не выполняются periodic screenshots, continuous frame extraction, screenshot history или VOD recording. Если provider не поддерживает vision, кадр не извлекается. Если frame capture не удался, политика по умолчанию — продолжить текстовый запрос без изображения и записать только safe error code.
 
-- Producer получает короткоживущий owner-scoped media-ingest token через authenticated API session. Токен ограничен owner, channel, Runtime session id, generation, текущим stream id и назначением media-ingest; рекомендуемый TTL — не более 5 минут.
-- API передаёт вход в Runtime только через существующий private Runtime control channel. Внешний producer не получает Twitch access/refresh token и RUNTIME_CONTROL_TOKEN.
-- Ingest token нельзя использовать для chat send, dashboard API или другого owner/channel. Смена generation или stream id немедленно делает его недействительным.
-- Media ingest остаётся default-off отдельной настройкой. Сам факт OAuth, EventSub connection или публичного live metadata не включает получение аудио.
-- Producer должен быть operator-configured и использоваться только для собственных/разрешённых материалов. Внешние произвольные media URLs, remote playlist fetching и SSRF-capable URL parameters не принимаются.
+### Схема
 
-### Lifecycle and fencing
+```text
+Twitch live stream (configured owner channel)
+       |
+       +--> Streamlink --> FFmpeg audio decode/resample
+       |                         |
+       |                  bounded RAM window
+       |                         |
+       |                  local Whisper worker
+       |                         |
+       |                  timestamped transcript text
+       |                         |
+       |                  bounded session context
+       |
+       +--> [only after AI generation is approved]
+                   Streamlink --> FFmpeg -frames:v 1
+                                         |
+                                   one JPEG in RAM
+                                         |
+Chat + metadata + transcript + frame --> AI Provider
+                                         |
+                                  release frame buffer
+```
 
-Ingest разрешён только одновременно при выполнении условий:
-1. Есть активная Runtime session с неистёкшим PostgreSQL lease.
-2. Последний channel_stream_snapshots snapshot для той же session/generation свежий и имеет streamStatus = live.
-3. Media ingest explicitly enabled оператором и для этой session выдан действующий ingest token.
+### Audio format, buffering and transcript context
 
-EventSub metadata notification остаётся сигналом, а не источником истины: переход в live/offline подтверждается текущим Helix snapshot по контракту Stage 7.1/7.2.
+- Internal PCM format: 16 kHz, mono, s16le (32 KiB/s before transport framing).
+- Rolling PCM window: maximum 10 seconds (approximately 320 KiB). It exists only in process memory for Whisper inference and is cleared after successful processing, on failure/overflow and on lifecycle stop.
+- Whisper operates locally inside the deployment boundary. The media worker must not call a paid cloud transcription API.
+- Audio chunks/windows are finalized into timestamped text segments. Overlap deduplication prevents repeated words at window boundaries.
+- Only a bounded recent transcript text window is exposed to application context: target maximum 5 minutes and 8 000 characters for the current Runtime generation. The exact window must be configurable within hard upper bounds.
+- Transcript text is not raw media. This design allows the bounded text window to be used in AI context; durable transcript history is not part of Stage 7.3 and requires a separate retention decision.
+- No raw PCM, encoded audio, HLS segments or audio files are written to PostgreSQL, Redis, runtime inbox/outbox, object storage, logs or filesystem. FFmpeg output is piped directly to memory/Whisper.
+- Microphone/system audio from the server host is not captured. The sole audio source is the configured stream.
 
-При stream offline, устаревшем/отсутствующем snapshot, lease loss, Runtime stop, EventSub/session generation change, смене stream id или истечении token Runtime закрывает producer session и очищает весь PCM queue. Audio bytes не переносятся между stream ids или Runtime generations. Reconnect создаёт новый ingest token и пустой queue.
+### On-demand frame contract
 
-### Resource limits, privacy and failure isolation
+- One frame maximum per actual provider generation request; not per incoming chat message or per decision event.
+- Frame must be associated with the same broadcaster, active stream id, Runtime session id and generation validated by the latest fresh metadata.
+- Target maximum dimension: 1280x720; JPEG output; hard maximum encoded image size: 1 MiB.
+- Capture timeout: 5 seconds; at most one frame capture in flight for the single-channel MVP. No unbounded queue of frame requests.
+- Image is held in memory only for the associated provider request and discarded on success, provider error, timeout, cancellation, stream change or session stop.
+- No capture for suppressed/no-provider-call decisions, non-vision models or disabled stream-image context.
+- The provider receives only the single selected image and transcript text with the rest of the application context. The provider's own retention/processing terms remain a separate data-sharing consideration.
 
-- Никаких audio/video payload в PostgreSQL, Redis, runtime_inbox, outbox, файлы, object storage или logs.
-- PCM существует только в bounded in-memory queue и освобождается при read, overflow, stop и любом fencing event.
-- Runtime health может показывать только counters/timestamps: accepted chunks, rejected chunks, dropped chunks, buffered milliseconds, last chunk time и safe error code. Никаких waveform, transcript, stream URL, token или payload.
-- В этом slice нет STT, transcript persistence, speaker diarization, VOD, replay, video frames, screenshots или прямой отправки audio в AI provider.
-- Ошибка producer/ingest не останавливает chat EventSub, Redis consumer, Helix metadata poller или send queue. Media path имеет отдельную lifecycle и error boundary.
-- Rate/size/queue limits hard-coded bounded defaults; изменения допустимы только вместе с обновлёнными resource tests и deployment budget.
+### Runtime lifecycle and fencing
 
-### Acceptance criteria for implementation (Stage 7.4)
+Media workers are tied to the existing Stage 7.1/7.2 metadata and Runtime session fences:
+1. active Runtime session and valid PostgreSQL lease;
+2. fresh metadata for the exact current session generation;
+3. stream status live and non-empty stream id;
+4. explicit operator opt-in for server media processing.
 
-- Owner/session/generation/stream-id scoped token, expiration and revocation tests; external caller never sees Twitch credentials or Runtime control secret.
-- Binary PCM parser validates content type, exact format, duration, sequence, max bytes and sustained/burst rate.
-- Bounded queue proves fixed memory cap, drop-oldest behavior, no unbounded pending promises and deterministic cleanup.
-- Integration tests verify live/fresh metadata + valid lease are required; offline, stale metadata, lease loss, stop and generation changes revoke ingress and clear audio.
-- API/Runtime auth and size limits; malformed payloads and rate floods do not affect chat/EventSub readiness or callbacks.
-- Health and logs contain counters/error codes only; no payload, token, transcript or external URL leakage.
-- No database migration or new Twitch OAuth scopes unless a demonstrated requirement is accepted separately.
-- CI uses synthetic PCM and fake producers only; it never downloads Twitch media, calls a real STT/AI provider or sends Twitch messages.
+Audio worker starts only after all conditions hold. It stops on stream offline, stale/unknown metadata beyond the configured bound, stream-id change, Runtime stop, lease loss, generation change or media feature disable. Reconnect starts a new worker with empty PCM window; it never reuses media from the previous stream/generation.
+
+Frame capture repeats the same checks immediately before starting and verifies the stream id again before attaching the image to the provider request. A frame from a prior stream or Runtime generation is discarded.
+
+### Resource isolation and failure handling
+
+- Media capture, FFmpeg and Whisper must run outside the Twitch EventSub/chat callback queues. Prefer a separately resource-limited media worker container/process so CPU/memory spikes cannot starve chat, Redis consumers, metadata polling or the send queue.
+- One active audio capture/Whisper pipeline and at most one frame extraction at a time for the single-channel MVP.
+- PCM memory, transcript text, image bytes, subprocess count, CPU, memory, network rate, process lifetime and restart backoff must have hard bounds.
+- Use bounded stdout/stderr reads. Provider URLs, HLS manifests, authorization headers, cookies, tokens, raw transcript content and media bytes must never appear in logs or health output.
+- Every subprocess has a watchdog, bounded shutdown deadline and terminate/kill cleanup; no orphan Streamlink/FFmpeg children after stop or lease loss.
+- Ads, HLS discontinuities, temporary network faults, stream reconnect and Whisper overload are recoverable media errors. They must not disconnect Twitch chat or EventSub. Use bounded exponential retry and safe error codes.
+- Streamlink/FFmpeg must not accept user-supplied arbitrary URLs, shell-interpolated arguments, playlist redirects or cross-host destinations. The only configured source is the one allowlisted broadcaster/channel identity. No subscriber-only/access-controlled bypass is permitted.
+- A critical transport detail must be tested: many live HLS variants multiplex audio and video. FFmpeg `-vn` prevents video output/decoding, but it does not necessarily mean Streamlink downloads audio-only network payload. Implementation must measure actual selected rendition/network rate and prefer a supported audio-only rendition if one is exposed; otherwise select the lowest acceptable bounded rendition for continuous transcription and document that video bytes may traverse the network even though no frames are extracted or stored. On-demand frame capture is a separate short-lived operation.
+- Health contains counters and timestamps only: audio worker state, Whisper queue/latency, transcript segments accepted/dropped, last successful transcription time, frame capture count/failures, last error code and restart count.
+
+### Twitch media extraction — separate pre-implementation compliance gate
+
+**Operator rights assumption:** the operator states that this deployment processes only the operator's own channel/content and that they control the rights needed for transcription and frame-based analysis. This addresses copyright/authorization to the underlying creator content to the extent represented by the operator; it is not an independent legal verification by MADchatter.
+
+**Platform terms are a separate question.** The current Twitch Terms of Service reviewed on 2026-11-29 distinguish User Content (Section 8, including creator rights representations) from the license/limitations for use of Twitch Services and Materials (Section 7). Section 7(d) restricts data-mining/robots/similar extraction methods; Section 7(e) restricts downloading portions of Twitch Services/Materials or information except as expressly permitted. Ownership of the stream content does not, by itself, settle whether a particular method of extracting playback data from Twitch complies with those platform terms.
+
+Official references reviewed:
+- Twitch Terms of Service (Sections 7 and 8): https://legal.twitch.com/en/legal/terms-of-service/
+- Twitch Developer Services Agreement: https://legal.twitch.com/en/legal/developer-agreement/
+- Streamlink Twitch plugin documentation (technical behavior, not Twitch authorization): https://streamlink.github.io/latest/cli/plugins/twitch.html
+
+Before enabling Streamlink against Twitch in production, separately document one of the following:
+- the selected extraction method is expressly permitted by Twitch terms / applicable developer terms or written Twitch authorization; or
+- the operator has reviewed the terms and obtained appropriate legal clearance for this exact private, owner-channel use.
+
+This gate is about platform access/extraction method, not about whether the operator owns the creator content. Streamlink documentation only explains how the software technically resolves and reads Twitch streams; it is not permission from Twitch. This design records the intended technical architecture, but does not claim that public playback extraction is automatically authorized. No bypass of access controls, client-integrity checks or subscription restrictions is in scope.
 
 ### Explicitly out of scope
 
-- Server-side Streamlink, Twitch HLS extraction, public player scraping or remote playlist URLs.
-- Continuous video/frame capture, thumbnail extraction loop, screenshots, VOD or archive recording.
-- Any persistent audio retention or raw media forwarding to an AI provider.
-- Automatic moderation, response or persona changes based on audio.
-- Multiple broadcasters/producers in the current single-channel Runtime MVP.
+- Browser/OBS/local-machine capture and client-side producers.
+- PCM push endpoint or external media-ingest token.
+- Saving raw audio, audio/video files, HLS segments, screenshots, VOD or frame history.
+- Continuous video decoding/frame extraction; only one frame per eligible AI request.
+- Paid STT provider calls; audio transcription is local to the server deployment.
+- Sending raw audio to an AI provider.
+- Durable transcript history or transcript analytics beyond the bounded recent session text window.
+- Speaker diarization and multi-channel/multi-broadcaster operation.
+- Automatic moderation, response or persona changes based solely on transcript/image content.
+
+### Implementation boundary — Stage 7.4
+
+Stage 7.4 should implement:
+- isolated server-side media worker and Streamlink/FFmpeg process lifecycle;
+- continuous audio-only output path (bounded 10-second PCM RAM window) to a local Whisper worker;
+- final timestamped transcript segment normalization, overlap deduplication and bounded 5-minute / 8 000-character session context;
+- request-triggered single-frame extraction via FFmpeg pipe, 1280x720 / 1 MiB / 5-second hard limits;
+- integration with Stage 7.1/7.2 stream metadata and Runtime generation/lease fences;
+- safe health counters, cancellation, reconnect and cleanup tests;
+- Docker image/deployment resource budget and process-isolation validation;
+- mocked subprocess and synthetic media tests in CI (no real Twitch downloads, paid STT or AI calls).
+
+The Stage 7.4 implementation must not enable production Twitch extraction until the separate compliance gate above has a recorded outcome. No new Twitch OAuth scopes or database migrations are expected unless implementation demonstrates a concrete need and a separate review accepts it.
 
 ### Следующий этап
 
-Stage 7.4 реализует authenticated PCM ingest, bounded in-memory queue и session lifecycle/fencing. STT и перевод transcript в ChannelContext следует оставить отдельным slice после доказанной стабильности ingress; video acquisition — отдельное проектирование.
+Stage 7.4 — **Server-side Stream Audio Transcription and On-demand Video Frame Provider**.

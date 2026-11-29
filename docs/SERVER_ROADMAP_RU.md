@@ -15,7 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят**; media ingest ещё не реализован |
+| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 server media design пересмотрен и принят**; workers ещё не реализованы |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -42,13 +42,17 @@ Stage 7.1 добавляет только bounded Helix metadata snapshot и fre
 
 Stage 7.2 использует три EventSub WebSocket subscriptions без новых OAuth scopes. Уведомления запускают Helix reconciliation, durable receipt и snapshot commit выполняются атомарно через существующий `runtime_inbox`; graceful handoff не пересоздаёт subscriptions, fresh reconnect запускает принудительную Helix сверку. Metadata subscription failures не отключают чат.
 
-## Принятое проектирование — Stage 7.3
+## Пересмотренное проектирование — Stage 7.3
 
-[Stage 7.3 — Bounded stream media acquisition design](STAGE7_STREAM_AWARENESS_RU.md#73--bounded-stream-media-acquisition-design) принято 2026-11-29 как архитектурное решение; это не означает, что media capture уже реализован или включён.
+[Stage 7.3 — Server-side stream transcription and on-demand frame capture](STAGE7_STREAM_AWARENESS_RU.md#73--server-side-stream-transcription-and-on-demand-frame-capture) пересмотрено и принято 2026-11-29 по уточнённой исходной задумке оператора.
 
-Ключевые решения: Runtime не извлекает Twitch HLS/публичные playback URLs через Streamlink; media поступает только от явно подключённого оператором producer, имеющего право передавать этот сигнал. Первый целевой контракт — authenticated audio-only PCM 16 kHz mono s16le, chunks 100–2 000 ms, queue до 15 секунд в памяти, 64 KiB/s sustained cap. Никаких raw audio/video payload в БД, Redis, outbox, логах или AI provider.
+Целевая модель: сервер непрерывно получает аудио собственного настроенного live-канала через Streamlink/FFmpeg, отправляет bounded in-memory PCM в локальный Whisper worker и использует только timestamped transcript text. Исходный звук не записывается и не хранится. Отдельно, только после решения pipeline действительно вызвать vision-capable AI Provider, сервер извлекает один актуальный frame через Streamlink/FFmpeg pipe, прикладывает к одному provider request и сразу освобождает image buffer. Нет OBS/browser capture, PCM push от клиента, VOD, periodic screenshots или frame history.
 
-Следующая реализация — Stage 7.4: owner/session/generation/stream-scoped ingest token, API→Runtime private handoff, bounded PCM queue и очистка по offline/stale metadata/lease loss/stop. STT, transcript context и video/frame acquisition остаются отдельными slices.
+Audio design использует максимум 10 секунд PCM в RAM и bounded recent transcript context до 5 минут / 8 000 символов на текущую Runtime generation. Frame capture ограничен 1280x720, 1 MiB и 5 секундами. Media worker должен быть изолирован от EventSub/chat callbacks.
+
+Оператор подтвердил, что для обработки используется только его собственный канал/контент и он контролирует права на этот контент. Это не подменяет отдельную проверку Twitch Terms: Sections 7(d)–(e) ограничивают некоторые способы извлечения/скачивания материалов платформы, тогда как Section 8 описывает User Content. До production-enabled Streamlink должен быть отдельно зафиксирован допустимый способ Twitch media extraction или соответствующее письменное разрешение/юридическая проверка. Streamlink docs описывают технический механизм, но не дают Twitch authorization.
+
+Следующая реализация — Stage 7.4: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration. CI использует mocked subprocess/synthetic media; реальный Twitch extraction остаётся отдельной operator-controlled smoke test после закрытия compliance gate.
 
 ## Принятый архитектурный baseline
 
@@ -91,7 +95,7 @@ Stage 7.2 использует три EventSub WebSocket subscriptions без н
 - typecheck, unit/regression suites, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness CI;
 - реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
 
-После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Первый slice Stage 7.1 с публичными Twitch metadata уже принят. Bounded audio/STT и video-frame ingestion остаются отдельными будущими задачами; до их проектирования нельзя включать неограниченную запись stream, перенос захвата в браузер или расширять OAuth scopes без подтверждённой необходимости.
+После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Stage 7.1/7.2 с публичными Twitch metadata и EventSub refresh приняты. Stage 7.3 утвердил серверный захват аудио для локального Whisper без сохранения raw audio и on-demand извлечение одного кадра только перед фактическим vision-capable AI request. Браузерный/OBS capture и постоянная видеозапись не входят в целевую архитектуру. Twitch media extraction имеет отдельный platform-terms compliance gate перед включением Streamlink в production.
 
 ## Проверенный baseline
 
