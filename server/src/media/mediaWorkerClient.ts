@@ -157,9 +157,9 @@ export class MediaWorkerClient {
       void response.body?.cancel().catch(() => undefined);
       throw new MediaWorkerClientError('frame_too_large', response.status);
     }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length < 4 || bytes.length > 1_048_576) {
-      throw new MediaWorkerClientError('frame_too_large', response.status);
+    const bytes = await this.readBoundedFrame(response);
+    if (bytes.length < 4) {
+      throw new MediaWorkerClientError('invalid_worker_response', response.status);
     }
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);
@@ -201,6 +201,31 @@ export class MediaWorkerClient {
       throw new MediaWorkerClientError('worker_unavailable', response.status);
     }
     return response;
+  }
+
+  private async readBoundedFrame(response: Response): Promise<Buffer> {
+    if (!response.body) throw new MediaWorkerClientError('invalid_worker_response', response.status);
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 1_048_576) {
+          await reader.cancel().catch(() => undefined);
+          throw new MediaWorkerClientError('frame_too_large', response.status);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } catch (error) {
+      if (error instanceof MediaWorkerClientError) throw error;
+      throw new MediaWorkerClientError('invalid_worker_response', response.status);
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
   }
 
   private async readJson(response: Response): Promise<unknown> {

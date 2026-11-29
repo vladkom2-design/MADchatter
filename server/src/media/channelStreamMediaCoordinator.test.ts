@@ -128,3 +128,27 @@ test('same live stream can recover after a worker lease/session failure', async 
   ]);
   await coordinator.stop('test');
 });
+
+
+test('degraded coordinator never exposes transcript or frame while worker stop is failing', async () => {
+  const calls: string[] = [];
+  const worker = {
+    async startSession(identity: MediaSessionIdentity) { calls.push('start:' + identity.streamId); },
+    async stopSession() { calls.push('stop'); throw new Error('worker unavailable'); },
+    async heartbeat() {},
+    async getTranscript() { calls.push('transcript'); return []; },
+    async captureFrame() { calls.push('frame'); return null; },
+  } as unknown as MediaWorkerClient;
+  const coordinator = new ChannelStreamMediaCoordinator({
+    enabled: true, session, broadcasterLogin: 'mychannel', worker,
+  });
+  coordinator.applySnapshot(live());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  coordinator.invalidate('metadata_unavailable');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(await coordinator.getTranscript('stream-1'), []);
+  assert.equal(await coordinator.captureFrame('stream-1'), null);
+  assert.equal(calls.includes('transcript'), false);
+  assert.equal(calls.includes('frame'), false);
+  await coordinator.stop('test').catch(() => undefined);
+});

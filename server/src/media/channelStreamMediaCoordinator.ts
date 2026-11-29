@@ -162,7 +162,8 @@ export class ChannelStreamMediaCoordinator {
   }
 
   async getTranscript(streamId: string, signal?: AbortSignal): Promise<MediaTranscriptSegment[]> {
-    if (!this.options.enabled || this.stopped || !streamId || this.activeStreamId !== streamId) return [];
+    if (!this.options.enabled || this.stopped || this.state !== 'active' ||
+        !streamId || this.activeStreamId !== streamId) return [];
     try {
       this.transcriptReads += 1;
       return await this.options.worker.getTranscript({
@@ -179,7 +180,8 @@ export class ChannelStreamMediaCoordinator {
   }
 
   async captureFrame(streamId: string, signal?: AbortSignal): Promise<AIProviderImage | null> {
-    if (!this.options.enabled || this.stopped || !streamId || this.activeStreamId !== streamId) return null;
+    if (!this.options.enabled || this.stopped || this.state !== 'active' ||
+        !streamId || this.activeStreamId !== streamId) return null;
     try {
       this.frameRequests += 1;
       return await this.options.worker.captureFrame({

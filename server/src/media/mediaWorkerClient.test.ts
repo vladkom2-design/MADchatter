@@ -75,3 +75,18 @@ test('Runtime lease heartbeat uses the active session identity and private beare
     sessionId: 'session-1', generation: 2, streamId: 'stream-1',
   });
 });
+
+
+test('frame response without content-length is streamed with a strict one-megabyte cap', async () => {
+  const oversized = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(1_048_577));
+      controller.close();
+    },
+  });
+  const worker = client((async () => new Response(oversized, {
+    status: 200, headers: { 'content-type': 'image/jpeg' },
+  })) as typeof fetch);
+  await assert.rejects(worker.captureFrame(identity),
+    (error: unknown) => error instanceof MediaWorkerClientError && error.code === 'frame_too_large');
+});
