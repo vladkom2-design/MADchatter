@@ -101,6 +101,9 @@ class TwitchStreamCapture:
                     stderr=subprocess.DEVNULL,
                     bufsize=0,
                 )
+                self._set_children(streamlink)
+                if self._stop.is_set():
+                    break
                 if streamlink.stdout is None:
                     raise MediaCaptureError("streamlink_pipe_unavailable")
                 ffmpeg = subprocess.Popen(
@@ -122,9 +125,11 @@ class TwitchStreamCapture:
                     bufsize=0,
                 )
                 streamlink.stdout.close()
+                self._set_children(streamlink, ffmpeg)
+                if self._stop.is_set():
+                    break
                 if ffmpeg.stdout is None:
                     raise MediaCaptureError("ffmpeg_pipe_unavailable")
-                self._set_children(streamlink, ffmpeg)
                 on_status("connected", None)
                 while not self._stop.is_set():
                     chunk = ffmpeg.stdout.read(3200)

@@ -156,6 +156,11 @@ class MediaManager:
     def _stop_session_unlocked(self, reason: str) -> dict:
         with self._lock:
             self._stop_event.set()
+            self._session = None
+            self._transcript.clear()
+            self._last_text = ""
+            self._lease_deadline = 0.0
+            self._last_error_code = "runtime_lease_expired" if reason == "runtime_lease_expired" else None
             source = self._source
             thread = self._thread
             reader = self._reader_thread
@@ -260,21 +265,26 @@ class MediaManager:
                     self.config.model_cache,
                 )
             self._engine.load()
-            with self._lock:
-                if not self._stop_event.is_set():
-                    self._state = "transcribing"
-            self._source = self._capture_factory(
+            if self._stop_event.is_set():
+                return
+            source = self._capture_factory(
                 session["broadcasterLogin"],
                 self.config.streamlink_path,
                 self.config.ffmpeg_path,
             )
-            self._reader_thread = threading.Thread(
-                target=self._source.run,
-                args=(self._put_chunk, self._on_source_status, self._on_source_reset),
-                daemon=True,
-                name="media-source-reader",
-            )
-            self._reader_thread.start()
+            with self._lock:
+                if self._stop_event.is_set():
+                    source.stop()
+                    return
+                self._source = source
+                self._reader_thread = threading.Thread(
+                    target=source.run,
+                    args=(self._put_chunk, self._on_source_status, self._on_source_reset),
+                    daemon=True,
+                    name="media-source-reader",
+                )
+                reader = self._reader_thread
+            reader.start()
             self._transcribe_loop()
         except Exception:
             with self._lock:
@@ -335,6 +345,8 @@ class MediaManager:
                 started = time.monotonic()
                 segments = self._engine.transcribe(window) if self._engine else []
                 latency = (time.monotonic() - started) * 1000
+                if self._stop_event.is_set():
+                    break
                 combined = " ".join(item["text"] for item in segments).strip()
                 with self._lock:
                     previous = self._last_text
