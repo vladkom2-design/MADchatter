@@ -54,6 +54,13 @@ export interface ChannelContextParticipation {
   } | null;
 }
 
+export interface ChannelContextTranscriptSegment {
+  id: string;
+  text: string;
+  startedAt: string;
+  endedAt: string;
+}
+
 export interface ChannelContext {
   schemaVersion: 2;
   event: { id: string; type: 'twitch.chat.message.received'; createdAt: string; currentMessage: ChannelContextChatMessage };
@@ -63,6 +70,8 @@ export interface ChannelContext {
   persona: ChannelContextPersona;
   participation: ChannelContextParticipation;
   recentChat: ChannelContextChatMessage[];
+  /** Transient in-memory transcript text only; raw audio is never attached. */
+  streamMedia?: { transcript: ChannelContextTranscriptSegment[] };
   streamMetadata: {
     availability: 'not_collected' | 'unknown' | 'offline' | 'live';
     observedAt: string | null;

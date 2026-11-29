@@ -1,4 +1,6 @@
 import type { Pool } from 'pg';
+import type { AIProviderImage } from './providerGateway.js';
+import type { MediaTranscriptSegment } from '../media/mediaWorkerClient.js';
 
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
@@ -11,6 +13,11 @@ const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
 const CONSUMER_NAME = 'madchatter:channel-decision:v1';
 const DEFAULT_MAX_EVENT_AGE_MS = 120_000;
 
+export interface ChannelDecisionOutboxConsumerMediaProvider {
+  getTranscript(streamId: string, signal?: AbortSignal): Promise<MediaTranscriptSegment[]>;
+  captureFrame(streamId: string, signal?: AbortSignal): Promise<AIProviderImage | null>;
+}
+
 export interface ChannelDecisionOutboxConsumerOptions {
   pool: Pool;
   session: RuntimeSessionIdentity;
@@ -20,6 +27,8 @@ export interface ChannelDecisionOutboxConsumerOptions {
   batchSize?: number;
   leaseMs?: number;
   deliveryMode?: 'shadow' | 'active';
+  streamMediaProvider?: ChannelDecisionOutboxConsumerMediaProvider;
+  visionEnabled?: boolean;
 }
 
 export interface ChannelDecisionOutboxConsumerSnapshot {
@@ -102,6 +111,14 @@ export class ChannelDecisionOutboxConsumer {
     const pipeline = new ChannelDecisionGenerationPipeline(options.gateway, {
       decisionMaxOutputTokens: 512,
       generationMaxOutputTokens: 768,
+      visionEnabled: options.visionEnabled === true,
+      ...(options.streamMediaProvider ? {
+        captureFrame: (context, signal) => {
+          const streamId = context.streamMetadata.availability === 'live'
+            ? context.streamMetadata.streamId : null;
+          return streamId ? options.streamMediaProvider!.captureFrame(streamId, signal) : Promise.resolve(null);
+        },
+      } : {}),
     });
     this.application = new ResponsePolicyApplicationService(decisions, pipeline, workerId);
   }
@@ -168,6 +185,22 @@ export class ChannelDecisionOutboxConsumer {
         context.session.generation !== this.options.session.generation ||
         context.channel.broadcasterId !== this.options.session.broadcasterUserId) {
       return;
+    }
+    const streamId = context.streamMetadata.availability === 'live' ? context.streamMetadata.streamId : null;
+    if (streamId && this.options.streamMediaProvider) {
+      try {
+        const transcript = await this.options.streamMediaProvider.getTranscript(streamId, signal);
+        context.streamMedia = {
+          transcript: transcript.slice(-100).map((segment) => ({
+            id: segment.id,
+            text: segment.text.slice(0, 1_200),
+            startedAt: segment.startedAt,
+            endedAt: segment.endedAt,
+          })),
+        };
+      } catch {
+        context.streamMedia = { transcript: [] };
+      }
     }
     await this.application.process(context, signal);
   }

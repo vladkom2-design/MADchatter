@@ -21,12 +21,19 @@ export interface AIProviderMessage {
   content: string;
 }
 
+export interface AIProviderImage {
+  mimeType: 'image/jpeg';
+  dataBase64: string;
+}
+
 export interface AIProviderRequest {
   system?: string;
   messages: AIProviderMessage[];
   responseFormat?: AIResponseFormat;
   temperature?: number;
   maxOutputTokens?: number;
+  /** A single request-scoped JPEG; never persisted by the gateway. */
+  image?: AIProviderImage;
 }
 
 export interface AIProviderUsage {
@@ -226,6 +233,22 @@ function validateRequest(request: AIProviderRequest): {
   if (request.system !== undefined && typeof request.system !== 'string') {
     throw new AIProviderGatewayError('invalid_request', 'The system instruction must be text.', false);
   }
+  if (request.image !== undefined) {
+    const image = request.image;
+    if (image.mimeType !== 'image/jpeg' || typeof image.dataBase64 !== 'string' ||
+        image.dataBase64.length < 8 || image.dataBase64.length > 1_400_000 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.dataBase64)) {
+      throw new AIProviderGatewayError('invalid_request', 'The image must be a bounded base64 JPEG.', false);
+    }
+    const bytes = Buffer.from(image.dataBase64, 'base64');
+    if (bytes.length < 4 || bytes.length > 1_048_576 ||
+        bytes.toString('base64') !== image.dataBase64 ||
+        bytes[0] !== 0xff || bytes[1] !== 0xd8 ||
+        bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9 ||
+        !request.messages.some((message) => message.role === 'user')) {
+      throw new AIProviderGatewayError('invalid_request', 'The image payload is invalid or exceeds 1 MiB.', false);
+    }
+  }
 
   const temperature = request.temperature ?? 0.7;
   const maxOutputTokens = request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -403,16 +426,33 @@ export class AIProviderGateway {
     const system = options.responseFormat === 'json'
       ? appendJsonInstruction(request.system)
       : request.system;
-    const messages = request.messages.map((message) => ({
+    const image = request.image;
+    const lastUserIndex = image
+      ? request.messages.reduce((last, message, index) => message.role === 'user' ? index : last, -1)
+      : -1;
+    const messages = request.messages.map((message, index) => ({
       role: message.role,
-      content: message.content,
+      content: image && index === lastUserIndex
+        ? [
+            { type: 'text', text: message.content },
+            {
+              type: 'image_url',
+              image_url: { url: 'data:' + image.mimeType + ';base64,' + image.dataBase64 },
+            },
+          ]
+        : message.content,
     }));
 
     if (provider === 'gemini') {
       const body: Record<string, unknown> = {
-        contents: messages.map((message) => ({
+        contents: request.messages.map((message, index) => ({
           role: message.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: message.content }],
+          parts: [
+            { text: message.content },
+            ...(image && index === lastUserIndex
+              ? [{ inlineData: { mimeType: image.mimeType, data: image.dataBase64 } }]
+              : []),
+          ],
         })),
         generationConfig: {
           temperature: options.temperature,
@@ -429,11 +469,23 @@ export class AIProviderGateway {
     }
 
     if (provider === 'anthropic') {
+      const anthropicMessages = request.messages.map((message, index) => ({
+        role: message.role,
+        content: image && index === lastUserIndex
+          ? [
+              { type: 'text', text: message.content },
+              {
+                type: 'image',
+                source: { type: 'base64', media_type: image.mimeType, data: image.dataBase64 },
+              },
+            ]
+          : message.content,
+      }));
       const body: Record<string, unknown> = {
         model,
         max_tokens: options.maxOutputTokens,
         temperature: options.temperature,
-        messages,
+        messages: anthropicMessages,
       };
       if (system) body.system = system;
       return {
@@ -452,7 +504,11 @@ export class AIProviderGateway {
         model,
         messages: [
           ...(system ? [{ role: 'system', content: system }] : []),
-          ...messages,
+          ...request.messages.map((message, index) => ({
+            role: message.role,
+            content: message.content,
+            ...(image && index === lastUserIndex ? { images: [image.dataBase64] } : {}),
+          })),
         ],
         stream: false,
         options: {

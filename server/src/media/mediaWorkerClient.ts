@@ -49,12 +49,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function safeErrorCode(error: unknown): MediaWorkerErrorCode {
-  const code = isRecord(error) && typeof error.detail === 'string' ? error.detail : null;
-  if (code === 'worker_disabled' || code === 'media_disabled') return 'worker_rejected';
-  return 'worker_rejected';
-}
-
 function identityBody(identity: MediaSessionIdentity): Record<string, unknown> {
   return {
     sessionId: identity.sessionId,
@@ -143,7 +137,8 @@ export class MediaWorkerClient {
       method: 'POST',
       body: JSON.stringify(identityBody(identity)),
     }, signal, this.frameTimeoutMs);
-    if ((response.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase() !== 'image/jpeg') {
+    const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    if (contentType !== 'image/jpeg') {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);
     }
     const bytes = Buffer.from(await response.arrayBuffer());
