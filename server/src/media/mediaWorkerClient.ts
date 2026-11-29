@@ -92,6 +92,17 @@ export class MediaWorkerClient {
     }
   }
 
+  async heartbeat(identity: MediaSessionIdentity, signal?: AbortSignal): Promise<void> {
+    const response = await this.request('/internal/v1/session/heartbeat', {
+      method: 'POST',
+      body: JSON.stringify(identityBody(identity)),
+    }, signal);
+    const payload: unknown = await this.readJson(response);
+    if (!isRecord(payload) || payload.heartbeat !== true) {
+      throw new MediaWorkerClientError('worker_rejected', response.status);
+    }
+  }
+
   async stopSession(reason: string, signal?: AbortSignal): Promise<void> {
     const response = await this.request('/internal/v1/session/stop', {
       method: 'POST',

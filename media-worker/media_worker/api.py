@@ -67,6 +67,13 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
             status_code = 409 if code == "media_disabled" else 400
             raise HTTPException(status_code=status_code, detail={"code": code}) from exc
 
+    @app.post("/internal/v1/session/heartbeat")
+    def heartbeat_session(body: MediaIdentityRequest, _: None = Depends(auth)) -> dict:
+        result = manager.heartbeat_session(body.sessionId, body.generation, body.streamId)
+        if not result.get("heartbeat"):
+            raise HTTPException(status_code=409, detail={"code": "media_session_unavailable"})
+        return result
+
     @app.post("/internal/v1/session/stop")
     def stop_session(body: StopSessionRequest, _: None = Depends(auth)) -> dict:
         return manager.stop_session(body.reason)

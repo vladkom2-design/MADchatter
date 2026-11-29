@@ -230,8 +230,8 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     clearInterval(session.applicationTimer);
     await session.streamMetadataPoller.stop().catch(() => undefined);
     session.applicationAbortController.abort();
-    await session.applicationOutboxConsumer.waitForIdle();
     await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
+    await session.applicationOutboxConsumer.waitForIdle();
     await session.sendQueue.close().catch(() => undefined);
     await session.eventSub.stop().catch(() => undefined);
     await session.consumer.stop().catch(() => undefined);
@@ -533,7 +533,10 @@ async function startRuntimeSession(): Promise<void> {
 
       const heartbeatTimer = setInterval(() => {
         void repository.heartbeat(identity, SESSION_LEASE_TTL_MS).then((alive) => {
-          if (alive) identity.leaseUntil = new Date(Date.now() + SESSION_LEASE_TTL_MS);
+          if (alive) {
+            identity.leaseUntil = new Date(Date.now() + SESSION_LEASE_TTL_MS);
+            void activeSession?.streamMediaCoordinator?.heartbeat().catch(() => undefined);
+          }
           if (!alive) {
             logger.error(
               { sessionId: identity.id, generation: identity.generation },

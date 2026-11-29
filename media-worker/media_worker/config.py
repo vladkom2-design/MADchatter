@@ -47,6 +47,7 @@ class WorkerConfig:
     transcript_window_seconds: int = 300
     transcript_max_characters: int = 8000
     frame_timeout_seconds: int = 5
+    runtime_lease_seconds: int = 30
     frame_max_bytes: int = 1_048_576
     frame_max_width: int = 1280
     frame_max_height: int = 720
@@ -92,6 +93,7 @@ class WorkerConfig:
             transcript_window_seconds=_bounded_int("MEDIA_TRANSCRIPT_WINDOW_SECONDS", 300, 30, 300),
             transcript_max_characters=_bounded_int("MEDIA_TRANSCRIPT_MAX_CHARACTERS", 8000, 1000, 8000),
             frame_timeout_seconds=_bounded_int("MEDIA_FRAME_TIMEOUT_SECONDS", 5, 1, 10),
+            runtime_lease_seconds=_bounded_int("MEDIA_RUNTIME_LEASE_SECONDS", 30, 15, 120),
             frame_max_bytes=_bounded_int("MEDIA_FRAME_MAX_BYTES", 1_048_576, 32_768, 1_048_576),
             frame_max_width=_bounded_int("MEDIA_FRAME_MAX_WIDTH", 1280, 160, 1280),
             frame_max_height=_bounded_int("MEDIA_FRAME_MAX_HEIGHT", 720, 90, 720),

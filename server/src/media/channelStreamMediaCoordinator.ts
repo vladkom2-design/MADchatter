@@ -85,9 +85,9 @@ export class ChannelStreamMediaCoordinator {
       this.state = 'offline';
       return;
     }
-    if (desiredStreamId === this.activeStreamId) return;
+    if (desiredStreamId === this.activeStreamId && this.state === 'active') return;
 
-    await this.stopWorker('stream_changed');
+    await this.stopWorker(desiredStreamId === this.activeStreamId ? 'worker_recovery' : 'stream_changed');
     this.state = 'starting';
     try {
       await this.options.worker.startSession({
@@ -116,13 +116,34 @@ export class ChannelStreamMediaCoordinator {
   private async stopWorker(reason: string): Promise<void> {
     if (!this.activeStreamId) return;
     this.state = 'stopping';
-    this.activeStreamId = null;
-    await this.options.worker.stopSession(reason).catch((error: unknown) => {
+    try {
+      await this.options.worker.stopSession(reason);
+      this.activeStreamId = null;
+      this.stops += 1;
+      this.lastTransitionAt = new Date().toISOString();
+    } catch (error) {
+      this.lastErrorCode = safeErrorCode(error);
+      this.state = 'degraded';
+      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
+      throw error;
+    }
+  }
+
+  async heartbeat(signal?: AbortSignal): Promise<void> {
+    const streamId = this.activeStreamId;
+    if (!this.options.enabled || this.stopped || !streamId) return;
+    try {
+      await this.options.worker.heartbeat({
+        sessionId: this.options.session.id,
+        generation: this.options.session.generation,
+        streamId,
+        broadcasterLogin: this.options.broadcasterLogin,
+      }, signal);
+    } catch (error) {
       this.lastErrorCode = safeErrorCode(error);
       try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
-    });
-    this.stops += 1;
-    this.lastTransitionAt = new Date().toISOString();
+      this.invalidate('worker_lease_unavailable');
+    }
   }
 
   invalidate(errorCode = 'metadata_unavailable'): void {

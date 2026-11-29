@@ -14,7 +14,9 @@ from .stream_capture import MediaCaptureError, TwitchStreamCapture, validate_log
 from .whisper_engine import FasterWhisperEngine
 
 
-_DEDUPE_SPACE = re.compile(r"\s+")
+_DEDUPE_SPACE = re.compile(r"\\s+")
+_PCM_BYTES_PER_SECOND = 16_000 * 2
+_READ_CHUNK_BYTES = 3_200
 
 
 def _utc_now() -> datetime:
@@ -47,7 +49,7 @@ def _dedupe(new_text: str, previous: str) -> Optional[str]:
 
 
 class MediaManager:
-    """Owns one bounded Twitch audio->Whisper session and one-shot frame capture."""
+    """One bounded, generation-scoped stream session with an independent Runtime lease."""
 
     def __init__(
         self,
@@ -59,14 +61,17 @@ class MediaManager:
         self._capture_factory = capture_factory
         self._engine_factory = engine_factory
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.Lock()
         self._frame_lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._queue: queue.Queue[Optional[bytes]] = queue.Queue(maxsize=100)
+        self._queue: queue.Queue[Optional[tuple[bytes, datetime]]] = queue.Queue(maxsize=100)
         self._thread: Optional[threading.Thread] = None
         self._reader_thread: Optional[threading.Thread] = None
+        self._lease_thread: Optional[threading.Thread] = None
         self._source: Optional[TwitchStreamCapture] = None
         self._engine: Optional[FasterWhisperEngine] = None
         self._session: Optional[dict] = None
+        self._lease_deadline = 0.0
         self._transcript: deque[dict] = deque()
         self._state = "disabled" if not config.enabled else "idle"
         self._source_state = "disabled" if not config.enabled else "idle"
@@ -88,69 +93,120 @@ class MediaManager:
             raise MediaCaptureError("invalid_session")
         if not isinstance(stream_id, str) or not stream_id or len(stream_id) > 100:
             raise MediaCaptureError("invalid_stream")
-        if not isinstance(generation, int) or generation < 1:
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
             raise MediaCaptureError("invalid_generation")
+
+        with self._lifecycle_lock:
+            with self._lock:
+                current = dict(self._session) if self._session else None
+                same_identity = bool(current and
+                    current["sessionId"] == session_id and
+                    current["generation"] == generation and
+                    current["streamId"] == stream_id)
+                running = bool(self._thread and self._thread.is_alive() and
+                    not self._stop_event.is_set() and self._state not in ("error", "stopped"))
+                if same_identity and running:
+                    self._lease_deadline = time.monotonic() + self.config.runtime_lease_seconds
+                    return {"started": True, "state": self._state}
+
+            if current:
+                stopped = self._stop_session_unlocked("stream_changed")
+                if not stopped["stopped"]:
+                    raise MediaCaptureError("media_shutdown_in_progress")
+
+            with self._lock:
+                if ((self._thread and self._thread.is_alive()) or
+                        (self._reader_thread and self._reader_thread.is_alive()) or
+                        (self._lease_thread and self._lease_thread.is_alive())):
+                    raise MediaCaptureError("media_shutdown_in_progress")
+                self._stop_event = threading.Event()
+                self._queue = queue.Queue(maxsize=100)
+                self._session = {
+                    "sessionId": session_id,
+                    "generation": generation,
+                    "streamId": stream_id,
+                    "broadcasterLogin": login,
+                }
+                self._lease_deadline = time.monotonic() + self.config.runtime_lease_seconds
+                self._transcript.clear()
+                self._last_text = ""
+                self._last_error_code = None
+                self._last_transcript_at = None
+                self._state = "starting"
+                self._source_state = "connecting"
+                self._thread = threading.Thread(target=self._run, daemon=True, name="media-transcription")
+                self._lease_thread = threading.Thread(target=self._watch_lease, daemon=True, name="media-runtime-lease")
+                self._thread.start()
+                self._lease_thread.start()
+            return {"started": True, "state": "starting"}
+
+    def heartbeat_session(self, session_id: str, generation: int, stream_id: str) -> dict:
         with self._lock:
-            if ((self._thread and self._thread.is_alive()) or
-                    (self._reader_thread and self._reader_thread.is_alive())):
-                raise MediaCaptureError("media_shutdown_in_progress")
-            current = self._session
-            if current and current["sessionId"] == session_id and current["generation"] == generation and current["streamId"] == stream_id:
-                return {"started": True, "state": self._state}
-        if current:
-            self.stop_session("stream_changed")
-        with self._lock:
-            if self._session is not None:
-                raise MediaCaptureError("media_session_transition_busy")
-            self._stop_event = threading.Event()
-            self._queue = queue.Queue(maxsize=100)
-            self._session = {
-                "sessionId": session_id,
-                "generation": generation,
-                "streamId": stream_id,
-                "broadcasterLogin": login,
-            }
-            self._transcript.clear()
-            self._last_text = ""
-            self._last_error_code = None
-            self._last_transcript_at = None
-            self._state = "starting"
-            self._source_state = "connecting"
-            self._thread = threading.Thread(target=self._run, daemon=True, name="media-transcription")
-            self._thread.start()
-        return {"started": True, "state": "starting"}
+            if (not self._matches(session_id, generation, stream_id) or
+                    self._stop_event.is_set() or self._state in ("error", "stopped", "idle", "disabled") or
+                    not self._thread or not self._thread.is_alive()):
+                return {"heartbeat": False}
+            self._lease_deadline = time.monotonic() + self.config.runtime_lease_seconds
+            return {"heartbeat": True, "leaseSeconds": self.config.runtime_lease_seconds}
 
     def stop_session(self, reason: str = "operator_stop") -> dict:
+        with self._lifecycle_lock:
+            return self._stop_session_unlocked(reason)
+
+    def _stop_session_unlocked(self, reason: str) -> dict:
         with self._lock:
             self._stop_event.set()
             source = self._source
             thread = self._thread
             reader = self._reader_thread
+            lease_thread = self._lease_thread
         if source:
             source.stop()
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=8)
         if reader and reader.is_alive() and reader is not threading.current_thread():
             reader.join(timeout=5)
-        if ((thread and thread.is_alive() and thread is not threading.current_thread()) or
-                (reader and reader.is_alive() and reader is not threading.current_thread())):
+        if lease_thread and lease_thread.is_alive() and lease_thread is not threading.current_thread():
+            lease_thread.join(timeout=2)
+
+        frame_acquired = self._frame_lock.acquire(timeout=self.config.frame_timeout_seconds + 1)
+        threads_alive = bool(
+            (thread and thread.is_alive() and thread is not threading.current_thread()) or
+            (reader and reader.is_alive() and reader is not threading.current_thread()) or
+            (lease_thread and lease_thread.is_alive() and lease_thread is not threading.current_thread())
+        )
+        if not frame_acquired or threads_alive:
+            if frame_acquired:
+                self._frame_lock.release()
             with self._lock:
                 self._state = "error"
                 self._source_state = "error"
                 self._last_error_code = "media_shutdown_timeout"
             return {"stopped": False, "reason": "media_shutdown_timeout"}
+
+        self._frame_lock.release()
         with self._lock:
             self._session = None
             self._source = None
             self._thread = None
             self._reader_thread = None
+            self._lease_thread = None
+            self._lease_deadline = 0.0
             self._transcript.clear()
             self._last_text = ""
             self._state = "disabled" if not self.config.enabled else "idle"
             self._source_state = self._state
-            self._last_error_code = None
+            self._last_error_code = "runtime_lease_expired" if reason == "runtime_lease_expired" else None
             self._clear_queue()
         return {"stopped": True, "reason": reason[:80]}
+
+    def _watch_lease(self) -> None:
+        while not self._stop_event.wait(0.5):
+            with self._lock:
+                expired = self._session is not None and time.monotonic() >= self._lease_deadline
+            if expired:
+                self.stop_session("runtime_lease_expired")
+                return
 
     def _clear_queue(self) -> None:
         while True:
@@ -160,16 +216,14 @@ class MediaManager:
                 return
 
     def _put_chunk(self, chunk: bytes) -> None:
+        if self._stop_event.is_set():
+            return
+        item = (chunk, _utc_now())
         try:
-            self._queue.put_nowait(chunk)
+            self._queue.put_nowait(item)
         except queue.Full:
-            try:
-                self._queue.get_nowait()
-                self._queue.put_nowait(chunk)
-                with self._lock:
-                    self._chunks_dropped += 1
-            except queue.Empty:
-                pass
+            with self._lock:
+                self._chunks_dropped += 1
 
     def _on_source_reset(self) -> None:
         self._clear_queue()
@@ -227,6 +281,7 @@ class MediaManager:
                 if not self._stop_event.is_set():
                     self._state = "error"
                     self._last_error_code = "whisper_or_media_worker_failed"
+                    self._stop_event.set()
         finally:
             if self._source:
                 self._source.stop()
@@ -238,51 +293,72 @@ class MediaManager:
                 elif self._state != "error":
                     self._state = "error"
                     self._last_error_code = self._last_error_code or "media_worker_stopped"
+                    self._stop_event.set()
 
     def _transcribe_loop(self) -> None:
-        window_bytes = self.config.audio_window_seconds * 16000 * 2
-        overlap_bytes = self.config.audio_overlap_seconds * 16000 * 2
+        window_bytes = self.config.audio_window_seconds * _PCM_BYTES_PER_SECOND
+        overlap_bytes = self.config.audio_overlap_seconds * _PCM_BYTES_PER_SECOND
+        advance_bytes = window_bytes - overlap_bytes
+        maximum_buffer_bytes = window_bytes + overlap_bytes
         buffer = bytearray()
-        audio_cursor_seconds = 0.0
+        buffer_started_at: Optional[datetime] = None
+
         while not self._stop_event.is_set():
             try:
-                chunk = self._queue.get(timeout=0.25)
+                item = self._queue.get(timeout=0.25)
             except queue.Empty:
                 continue
-            if chunk is None:
+            if item is None:
                 buffer.clear()
-                audio_cursor_seconds = 0.0
+                buffer_started_at = None
                 continue
+
+            chunk, received_at = item
+            chunk_duration = len(chunk) / _PCM_BYTES_PER_SECOND
+            if not buffer:
+                buffer_started_at = received_at - timedelta(seconds=chunk_duration)
             buffer.extend(chunk)
-            if len(buffer) > window_bytes + overlap_bytes:
-                del buffer[:len(buffer) - window_bytes - overlap_bytes]
-            if len(buffer) < window_bytes:
-                continue
-            window = bytes(buffer[:window_bytes])
-            del buffer[:window_bytes - overlap_bytes]
-            window_started = _utc_now() - timedelta(seconds=self.config.audio_window_seconds)
-            started = time.monotonic()
-            segments = self._engine.transcribe(window) if self._engine else []
-            latency = (time.monotonic() - started) * 1000
-            combined = " ".join(item["text"] for item in segments).strip()
-            with self._lock:
-                previous = self._last_text
-            text = _dedupe(combined, previous)
-            if not text:
-                continue
-            with self._lock:
-                self._last_text = (previous + " " + text).strip()[-500:]
-            # Keep timestamp bounds tied to the captured rolling window. Whisper
-            # offsets are relative to the 10-second in-memory sample.
-            start_offset = min((item["start"] for item in segments), default=0.0)
-            end_offset = max((item["end"] for item in segments), default=float(self.config.audio_window_seconds))
-            self._add_transcript({
-                "id": "tr_" + uuid.uuid4().hex[:20],
-                "text": text[:1200],
-                "startedAt": _iso(window_started + timedelta(seconds=start_offset)),
-                "endedAt": _iso(window_started + timedelta(seconds=end_offset)),
-                "latencyMs": round(latency),
-            })
+
+            if len(buffer) > maximum_buffer_bytes:
+                trim_bytes = len(buffer) - maximum_buffer_bytes
+                del buffer[:trim_bytes]
+                if buffer_started_at:
+                    buffer_started_at += timedelta(seconds=trim_bytes / _PCM_BYTES_PER_SECOND)
+
+            while len(buffer) >= window_bytes and not self._stop_event.is_set():
+                window = bytes(buffer[:window_bytes])
+                del buffer[:advance_bytes]
+                window_started = buffer_started_at or (received_at - timedelta(seconds=self.config.audio_window_seconds))
+                if buffer_started_at:
+                    buffer_started_at += timedelta(seconds=advance_bytes / _PCM_BYTES_PER_SECOND)
+
+                started = time.monotonic()
+                segments = self._engine.transcribe(window) if self._engine else []
+                latency = (time.monotonic() - started) * 1000
+                combined = " ".join(item["text"] for item in segments).strip()
+                with self._lock:
+                    previous = self._last_text
+                text = _dedupe(combined, previous)
+                if not text:
+                    continue
+                with self._lock:
+                    self._last_text = (previous + " " + text).strip()[-500:]
+
+                start_offset = min(
+                    self.config.audio_window_seconds,
+                    max(0.0, min((float(item["start"]) for item in segments), default=0.0)),
+                )
+                end_offset = min(
+                    self.config.audio_window_seconds,
+                    max(start_offset, max((float(item["end"]) for item in segments), default=float(self.config.audio_window_seconds))),
+                )
+                self._add_transcript({
+                    "id": "tr_" + uuid.uuid4().hex[:20],
+                    "text": text[:1200],
+                    "startedAt": _iso(window_started + timedelta(seconds=start_offset)),
+                    "endedAt": _iso(window_started + timedelta(seconds=end_offset)),
+                    "latencyMs": round(latency),
+                })
 
     def _add_transcript(self, segment: dict) -> None:
         now = _utc_now()
@@ -331,7 +407,7 @@ class MediaManager:
                 self.config.frame_max_height,
             )
             with self._lock:
-                if not self._matches(session_id, generation, stream_id):
+                if not self._matches(session_id, generation, stream_id) or self._stop_event.is_set():
                     raise MediaCaptureError("media_session_changed")
                 self._frame_count += 1
             return frame
