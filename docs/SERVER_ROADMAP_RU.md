@@ -15,7 +15,7 @@
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 server media design пересмотрен и принят**; workers ещё не реализованы |
+| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -52,7 +52,7 @@ Audio design использует максимум 10 секунд PCM в RAM и
 
 Оператор подтвердил, что для обработки используется только его собственный канал/контент и он контролирует права на этот контент. Это не подменяет отдельную проверку Twitch Terms: Sections 7(d)–(e) ограничивают некоторые способы извлечения/скачивания материалов платформы, тогда как Section 8 описывает User Content. До production-enabled Streamlink должен быть отдельно зафиксирован допустимый способ Twitch media extraction или соответствующее письменное разрешение/юридическая проверка. Streamlink docs описывают технический механизм, но не дают Twitch authorization.
 
-Следующая реализация — Stage 7.4: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration. CI использует mocked subprocess/synthetic media; реальный Twitch extraction остаётся отдельной operator-controlled smoke test после закрытия compliance gate.
+Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до закрытия отдельного Twitch platform-terms gate и ручного подтверждения оператора.
 
 Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл [полный CI #173](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187): Dashboard 77/77, Server unit 212/212, PostgreSQL/Redis integration 13/13, builds, Docker/Compose, migrations/idempotency and API/Runtime readiness successful.
 
@@ -71,7 +71,7 @@ Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл
 1. **Автоматическая отправка в shadow запрещена.** Runtime оценивает события без send intent; переход в `active` остаётся отдельной operator-only операцией. Global kill switch по умолчанию выключен.
 2. **Нет pricing-based cost estimate.** Token usage агрегируется безопасно, но денежная стоимость не рассчитывается без версионированного pricing catalog.
 3. **Нет shared send-rate coordination для нескольких Runtime replicas.** Один Runtime на одну bot identity остаётся обязательным ограничением.
-4. **Мультимодальный stream context ещё не перенесён на сервер.** Stage 6.3 явно возвращает `streamMetadata.availability = not_collected`; Streamlink/FFmpeg, audio/STT и video-frame ingestion остаются за пределами Stage 6.
+4. **Media processing реализован отдельным Stage 7.4.** В рамках Stage 6 provider/audio/video ingress не добавлялся; Runtime передаёт transcript/frame из отдельного media worker только при включённом media config и актуальном stream metadata. Production Streamlink extraction остаётся выключенным по умолчанию.
 
 ## Принятый Slice 6.8
 

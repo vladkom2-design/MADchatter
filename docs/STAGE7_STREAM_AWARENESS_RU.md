@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1 и Stage 7.2 приняты; Stage 7.3 пересмотрен и принят как server-side media design (2026-11-29).** Реализации media workers пока нет. Последний code checkpoint: `49fd54c74ead3768d55a0eb3b7f16da0ba1622b8`; [полный CI #170](https://github.com/vladkom2-design/MADchatter/actions/runs/46205671598) завершился успешно. Принятый baseline — Stage 6.8. Эта дорожная карта разделяет получение публичных Twitch metadata и будущую мультимодальную обработку; metadata polling и EventSub refresh сами по себе не являются захватом stream media.
+Статус: **Stage 7.1, 7.2 и реализация Stage 7.4 приняты; Stage 7.3 принят как уточнённый server-side media design.** Реализация Streamlink/FFmpeg/Whisper и on-demand frame provider присутствует в ветке, но production Twitch extraction остаётся выключенным до отдельного подтверждения platform extraction method. Последний успешный полный code CI до документационного checkpoint: [run #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). Принятый baseline — Stage 6.8. Metadata polling/EventSub и media capture работают раздельно; media worker изолирован от chat/EventSub обработки.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -264,38 +264,53 @@ This gate is about platform access/extraction method, not about whether the oper
 - Speaker diarization and multi-channel/multi-broadcaster operation.
 - Automatic moderation, response or persona changes based solely on transcript/image content.
 
-### Implementation boundary — Stage 7.4
+### Реализация и приёмка — Stage 7.4
 
-Stage 7.4 should implement:
-- isolated server-side media worker and Streamlink/FFmpeg process lifecycle;
-- continuous audio-only output path (bounded 10-second PCM RAM window) to a local Whisper worker;
-- final timestamped transcript segment normalization, overlap deduplication and bounded 5-minute / 8 000-character session context;
-- request-triggered single-frame extraction via FFmpeg pipe, 1280x720 / 1 MiB / 5-second hard limits;
-- integration with Stage 7.1/7.2 stream metadata and Runtime generation/lease fences;
-- safe health counters, cancellation, reconnect and cleanup tests;
-- Docker image/deployment resource budget and process-isolation validation;
-- mocked subprocess and synthetic media tests in CI (no real Twitch downloads, paid STT or AI calls).
+**Статус: реализация завершена; production Twitch extraction выключен по умолчанию.** Реальный запуск against Twitch не является частью CI и ожидает отдельного подтверждения extraction method/operator action. Подробности реализации, config и operational runbook: [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md).
 
-The Stage 7.4 implementation must not enable production Twitch extraction until the separate compliance gate above has a recorded outcome. No new Twitch OAuth scopes or database migrations are expected unless implementation demonstrates a concrete need and a separate review accepts it.
+Выполнено:
+- отдельный Python/FastAPI media-worker контейнер на непубликуемом backend network; Streamlink, FFmpeg и faster-whisper работают вне EventSub/chat callbacks;
+- непрерывный Streamlink → FFmpeg → PCM 16 kHz mono s16le → локальный Whisper. В качестве rendition применяется fallback list audio_only,worst: сначала пытаемся взять выделенную audio-only дорожку, иначе выбирается худший доступный rendition. FFmpeg использует -vn; это отключает video output/decoding, но не гарантирует, что upstream HLS bytes не содержат видео;
+- PCM window ограничен 10 секундами (~320 KiB), overlap — 2 секунды, producer queue — 25 chunks по 3 200 bytes. При переполнении старый backlog удаляется и окно сбрасывается, без отложенного воспроизведения звука;
+- Whisper transcript нормализуется в timestamped text, overlap dedupe, bounded recent context 5 минут / 8 000 characters. Ни исходное аудио, ни PCM, ни сегменты HLS не сохраняются;
+- отдельный one-shot frame путь запускается только после немолчаливого decision с confidence не ниже 0.65, при включённом AI_VISION_ENABLED, live metadata и vision-capable model. Один JPEG ограничен 1280×720, 1 MiB и 5 секундами; если frame capture не удался, generation выполняется text-only;
+- изображения передаются в поддерживаемом формате OpenAI-compatible, Gemini, Anthropic или Ollama. Каждый кадр относится ровно к одному generation request и не создаёт историю;
+- worker session привязана к Runtime sessionId/generation/streamId; 30-секундная renewable lease завершает захват при аварийном исчезновении Runtime. Stop/stream change/offline/stale metadata/error очищают временный контекст;
+- health exposes safe counters only: queue depth, Whisper latency, transcript/frame counters, selected rendition, количество bytes и среднюю скорость чтения Streamlink pipe. Это pipe throughput diagnostic, не точное измерение интерфейсного трафика;
+- отдельный Docker image с non-root user, cap_drop ALL, no-new-privileges, pids limit 64, CPU budget 2.0 и RAM budget 4 GiB; worker не публикует порт. Shutdown согласован: Runtime grace 45s, worker container grace 40s, internal stop request timeout 35s;
+- TWITCH_MEDIA_ENABLED=false, TWITCH_MEDIA_EXTRACTION_CONFIRMED=false, AI_VISION_ENABLED=false — defaults. Media worker запускается в idle/disabled состоянии и не обращается к Twitch.
 
-### Design acceptance evidence
+Новые Twitch OAuth scopes и DB migrations не потребовались.
 
-Documentation checkpoint: `9dd8c2605dc71542a951449a7ad404da34a932ff`.  
-[Полный CI #173 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46214797187).
+### CI evidence — Stage 7.4 code checkpoint
+
+Code checkpoint: d9e75013b62c11517ad15451334746227e6fc077.  
+[Полный GitHub Actions run #46244978254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254).
 
 | Проверка | Результат |
 | --- | ---: |
+| Synthetic media-worker tests | 23 passed |
 | Dashboard regression suites | 77/77 |
-| Server unit tests | 212/212 |
-| PostgreSQL/Redis integration tests | 13/13 |
-| TypeScript typechecks и production builds | Успешно |
-| Docker image / Compose validation | Успешно |
-| PostgreSQL migrations | 6 применено; повторный запуск идемпотентен |
-| Foundation schema | 13 таблиц обнаружены |
-| API / Runtime container readiness | Успешно |
+| Server unit tests | 236 passed, 0 failed |
+| PostgreSQL/Redis integration tests | 13 passed, 0 failed |
+| TypeScript typecheck и production builds | Успешно |
+| Docker server image и media-worker image | Оба собраны |
+| Compose validation / env secret boundaries | Успешно |
+| PostgreSQL migrations | 6 applied; повторный запуск idempotent |
+| Foundation schema | 13 таблиц |
+| API / Runtime / DB readiness | Успешно |
+| Media worker readiness | disabled, enabled=false |
 
-CI проверил существующий Foundation; media workers и реальные Twitch media extraction не тестировались и не включались.
+CI использовал только synthetic PCM/JPEG и fake subprocess; не делал реальных Twitch запросов, Whisper inference, AI provider calls или отправки Twitch chat. Финальный документационный HEAD будет проверен отдельным полным workflow.
 
-### Следующий этап
+### Production activation gate
 
-Stage 7.4 — **Server-side Stream Audio Transcription and On-demand Video Frame Provider**.
+Реализация Streamlink присутствует, но не активируется автоматически. До отдельного подтверждения Twitch extraction method оставлять:
+~~~
+TWITCH_MEDIA_ENABLED=false
+TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
+AI_VISION_ENABLED=false
+~~~
+
+После закрытия gate оператор вручную выставляет оба TWITCH_MEDIA_* флага в true, задаёт отдельный случайный MEDIA_WORKER_CONTROL_TOKEN длиной не менее 32 символов и включает AI_VISION_ENABLED=true только если выбранная модель поддерживает image input. Включение media не включает AI application или отправку сообщений: AI_APPLICATION_ENABLED остаётся отдельным kill switch.
+

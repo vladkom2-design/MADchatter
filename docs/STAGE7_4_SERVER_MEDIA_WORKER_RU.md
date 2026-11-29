@@ -1,0 +1,210 @@
+# Stage 7.4 — Server Media Worker, Streamlink Audio and On-demand Vision
+
+Дата реализации: 2026-11-29  
+Репозиторий: vladkom2-design/MADchatter  
+Рабочая ветка: feature/server-foundation  
+Статус: **реализация принята на code checkpoint; Twitch production extraction остаётся default-off до отдельного подтверждения платформенного способа извлечения.**
+
+## 1. Scope и границы
+
+Stage 7.4 реализует уточнённую Stage 7.3 архитектуру:
+
+- только настроенный broadcaster/канал владельца, один активный Runtime session для MVP;
+- серверный Streamlink + FFmpeg audio acquisition, непрерывная локальная Whisper transcription;
+- raw audio, PCM, HLS segments, video files, VOD и screenshots на диск/БД/Redis не сохраняются;
+- транскрипт — ограниченный временной контекст текущего streamId/Runtime generation;
+- frame extraction — ровно один актуальный кадр для одного реального vision generation request, без frame history;
+- worker faults изолированы от chat/EventSub/Helix polling и response send queue;
+- никакого browser/OBS/local client capture или external PCM push ingress.
+
+Реальные Twitch-запросы, Whisper model inference и AI provider calls не выполняются в CI. CI запускает worker с выключенными media flags и тестирует media pipeline через synthetic PCM/JPEG и fake subprocess.
+
+## 2. Deployment topology
+
+~~~
+PostgreSQL / Redis
+       |
+       +---- API
+       |
+       +---- Runtime (session lease, Helix/EventSub, app pipeline)
+                   |
+                   | private bearer token, internal HTTP
+                   v
+             media-worker (private backend network)
+                |           |
+           Streamlink     local faster-whisper
+                |
+              FFmpeg
+                |
+     PCM pipe / bounded RAM queue
+~~~
+
+media-worker — отдельный Docker service, запускается обычным Compose, но без активации остаётся в idle/disabled состоянии. Порт 8090 не публикуется на host. Доступ к internal endpoints защищён отдельным MEDIA_WORKER_CONTROL_TOKEN; он не переиспользует RUNTIME_CONTROL_TOKEN и не передаётся API container. Worker image работает от non-root user, с cap_drop ALL, no-new-privileges, pids_limit=64, default CPU limit 2 cores и RAM limit 4 GiB. Model cache хранится в отдельном Docker volume madchatter_media_models; transient audio/frame data не попадают в этот volume.
+
+Runtime starts the coordinator only when TWITCH_MEDIA_ENABLED=true. Свежий live snapshot из Stage 7.1/7.2 запускает audio worker. EventSub notification itself не передаёт media payload и остаётся только trigger для authoritative Helix reconciliation.
+
+## 3. Continuous audio capture and local Whisper
+
+### Source and FFmpeg
+
+Source URL формируется только из нормализованного broadcaster login из Runtime config; пользовательский произвольный URL не принимается. Subprocess запускаются аргументами, без shell interpolation.
+
+Streamlink CLI uses:
+- --no-config — не подхватывать локальные/custom Streamlink config;
+- --stdout, pipe to FFmpeg; --loglevel info только для безопасного определения выбранного rendition;
+- --ringbuffer-size 1M;
+- --hls-live-edge 2;
+- --stream-timeout 30, --stream-segment-timeout 10, --stream-segment-threads 1;
+- fallback list audio_only,worst: Streamlink принимает comma-separated fallback list и использует первый доступный rendition. Сначала запрашивается audio-only stream, если он опубликован под именем audio_only; иначе используется худший доступный вариант. В отдельных Twitch v2 playlists audio-only rendition может называться по bitrate, например 160k, и Streamlink отображает его как worst.
+
+FFmpeg принимает streamlink pipe, использует -vn и выдаёт 16 kHz mono signed 16-bit little-endian PCM. Важно: -vn запрещает video output/decoding в FFmpeg, но не доказывает, что downloaded HLS segments upstream содержат только audio. При fallback worst поток может быть multiplexed audio+video.
+
+Streamlink stdout bytes передаются отдельным pump thread в FFmpeg stdin. Safe health status включает:
+- selectedRendition — только короткое имя из regex-filtered строки Streamlink Opening stream;
+- sourceBytes — суммарное количество байтов, переданных по Streamlink stdout pipe;
+- sourceBytesPerSecond — rolling pipe throughput estimate за последние 10 секунд.
+
+Это измерение на межпроцессном pipe, а не точное измерение NIC/network-interface traffic. Оно позволяет сравнить фактические rendition и throughput во время разрешённого owner-channel smoke test. Ограничение ringbuffer, одна segment thread и выбор худшего rendition ограничивают внутреннее накопление/concurrency, но не являются строгим network rate shaper. Если измеренный bitrate слишком высок, production activation следует остановить и отдельно подобрать допустимый low-bandwidth source/egress limit.
+
+### PCM, queue and transcript
+
+| Параметр | Ограничение |
+|---|---:|
+| PCM format | 16 000 Hz, mono, s16le |
+| PCM data rate | 32 000 bytes/sec |
+| Inference window | 10 seconds, about 320 KiB |
+| Window overlap | 2 seconds |
+| Producer chunk | 3 200 bytes (100 ms) |
+| Bounded producer queue | 25 chunks (about 2.5 seconds / 80 KiB) |
+| Overflow | Drop backlog + reset marker; no stale audio replay |
+| Transcript context | 5 minutes, maximum 8 000 characters |
+| Per text segment | maximum 1 200 characters |
+| Whisper default | faster-whisper small, ru, CPU, int8 |
+
+Worker builds 10-second in-memory inference windows and advances 8 seconds, so neighbouring samples overlap. Text is normalized and overlap-deduplicated before a timestamped segment is added. Only finalized transcript text leaves the worker. A worker restart, stream reconnect/reset, metadata invalidation, stop, lease expiration or runtime generation change clears the transient PCM/transcript scope.
+
+No audio bytes, HLS payload, raw Whisper input, or transcript text is written to application logs or durable stores. The model weights may be cached separately in /models; that volume does not contain stream data.
+
+## 4. On-demand frame capture and provider request
+
+Frame capture is called from the generation pipeline only after:
+1. current event/context passed deterministic pre-policy gates;
+2. model decision is not deliberate_silence;
+3. decision confidence is at least 0.65 (same default as final ResponsePolicy);
+4. AI_VISION_ENABLED=true;
+5. metadata snapshot is fresh and identifies the current live streamId;
+6. selected provider/model is configured by the operator to accept image input.
+
+Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpeg extracts exactly one frame with -frames:v 1. JPEG is returned through stdout; no file is created.
+
+| Ограничение | Значение |
+|---|---:|
+| Max frame | 1 per eligible generation request |
+| Concurrent frame captures | 1 |
+| Resolution | 1280 × 720 max |
+| JPEG payload | 1 MiB max |
+| Capture timeout | 5 seconds |
+| HTTP response | image/jpeg, Cache-Control: no-store |
+| Provider payload retention inside Runtime | in-memory request only |
+
+Runtime client streams the response into a fixed 1 MiB buffer and rejects a body that exceeds it even when Content-Length is absent. JPEG signature/end marker and MIME type are validated. Frame extraction errors degrade to text-only generation and are counted with safe error codes.
+
+Supported image transport mappings:
+- OpenAI/OpenAI-compatible: image_url with data:image/jpeg;base64,...
+- Gemini: inlineData;
+- Anthropic: base64 image content block;
+- Ollama: native images array.
+
+The actual model's vision capability is operator-selected: keep AI_VISION_ENABLED=false unless the configured AI_PROVIDER + AI_MODEL supports image input. Media enable alone does not turn on AI response generation or Twitch chat sending; AI_APPLICATION_ENABLED remains an independent global kill switch.
+
+## 5. Runtime lifecycle and fencing
+
+Media session identity is sessionId + generation + streamId. Every start, heartbeat, transcript and frame request carries this identity. The worker accepts heartbeat only while that same session is active.
+
+- Fresh live Helix snapshot: start exactly one continuous audio/Whisper worker.
+- Duplicate snapshot for same stream: no duplicate worker; renew lease via Runtime heartbeat.
+- Stream ID change: stop old stream worker and clear all old transcript state before starting new.
+- Offline, stale/unknown metadata or metadata poll failure: stop or invalidate media before it can enter application context.
+- Runtime lease loss or Runtime process death: worker's own 30-second renewable lease expires and worker stops; Runtime's periodic heartbeat renews it while active.
+- Runtime graceful stop: metadata poller stops, application pipeline is aborted, coordinator stops the media worker, then outstanding application processing is drained and remaining Runtime services close.
+- Worker source/Whisper failure: media state goes degraded/error, transcript is cleared and no stale transcript is served; chat/EventSub remain independent.
+- Frame extraction rechecks identity before returning bytes; the coordinator exposes transcript/frame only when its stream state is active.
+
+Shutdown timing is aligned: media worker stop HTTP timeout 35 seconds, Docker media-worker grace period 40 seconds, Runtime grace period 45 seconds. The worker uses terminate/kill/reap for child processes and reports a safe shutdown timeout instead of pretending cleanup succeeded.
+
+## 6. Health, security and error isolation
+
+Internal safe worker status includes:
+- state/source/model state, active streamId/generation;
+- queue depth, dropped chunks, Whisper last latency;
+- transcript accepted/dropped counters and last transcript timestamp;
+- frame captured/failed counters;
+- selected rendition, pipe bytes and rolling pipe throughput;
+- reconnect count and a sanitized error code.
+
+It never includes token, URL, HLS manifest, raw subprocess stderr, cookie, transcript body, audio bytes or frame bytes.
+
+The worker is not exposed outside Docker backend network. Separate Runtime-to-worker bearer secret uses a placeholder only while disabled; worker itself rejects placeholder secrets when media is enabled. CPU/RAM/PID limits, bounded in-memory queues, no-new-privileges and dropped Linux capabilities isolate it from chat workloads.
+
+## 7. Environment and activation
+
+Default deploy/.env.example keeps:
+~~~
+TWITCH_MEDIA_ENABLED=false
+TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
+AI_VISION_ENABLED=false
+MEDIA_WORKER_URL=http://media-worker:8090
+MEDIA_WORKER_CONTROL_TOKEN=replace-with-at-least-32-random-characters
+MEDIA_WHISPER_MODEL=small
+MEDIA_WHISPER_LANGUAGE=ru
+MEDIA_WHISPER_DEVICE=cpu
+MEDIA_WHISPER_COMPUTE_TYPE=int8
+MEDIA_AUDIO_WINDOW_SECONDS=10
+MEDIA_AUDIO_OVERLAP_SECONDS=2
+MEDIA_TRANSCRIPT_WINDOW_SECONDS=300
+MEDIA_TRANSCRIPT_MAX_CHARACTERS=8000
+MEDIA_FRAME_TIMEOUT_SECONDS=5
+MEDIA_RUNTIME_LEASE_SECONDS=30
+MEDIA_FRAME_MAX_BYTES=1048576
+MEDIA_FRAME_MAX_WIDTH=1280
+MEDIA_FRAME_MAX_HEIGHT=720
+MEDIA_WORKER_MEMORY_LIMIT=4g
+MEDIA_WORKER_CPUS=2.0
+~~~
+
+The operator leaves these values unchanged until the separate Twitch extraction-method gate is confirmed. After confirmation, activation is an explicit manual deployment change:
+1. Set MEDIA_WORKER_CONTROL_TOKEN to an independent random value (for example openssl rand -hex 32).
+2. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record operator confirmation of the exact extraction method.
+3. Set TWITCH_MEDIA_ENABLED=true.
+4. Keep AI_VISION_ENABLED=false until the configured provider/model has been verified as vision-capable; enable it separately when appropriate.
+5. Deploy and verify the worker's safe rendition/throughput counters on the configured owner channel, within the approved usage scope.
+
+Do not bypass subscriber/access restrictions, scrape browser cookies or tokens, or route around Twitch client-integrity/access controls. If the agreed method is not available, leave media disabled.
+
+These flags are not Twitch legal authorization by themselves. They are an operator-controlled fail-closed deployment gate.
+
+## 8. CI and acceptance
+
+All CI media tests use synthetic fixtures:
+- fake Streamlink/FFmpeg subprocesses and fake Whisper engine;
+- synthetic 16 kHz PCM and JPEG bytes;
+- queue overflow and stale transcript cleanup;
+- duplicate start, Runtime heartbeat, lease expiration, generation/stream identity fencing;
+- audio rendition fallback, FFmpeg audio-only output flags, one-shot frame limit and subprocess cleanup;
+- Runtime media coordinator start/stop/degraded recovery;
+- vision call ordering, low confidence/silence/no-live/no-vision gates;
+- OpenAI-compatible, Gemini, Anthropic and Ollama image payload mapping;
+- Compose assertions: worker exists by default, receives no published port, media flags are false, API does not receive worker secret, Runtime depends on worker health, worker readiness reports disabled.
+
+No live Twitch requests, actual Whisper model download/inference, paid AI API, Twitch chat sends or live media extraction run in CI.
+
+## 9. Platform extraction gate and acceptance status
+
+The operator confirms this MVP processes only the configured owner channel and that he controls the necessary rights in his own creator content. That content-rights assumption is distinct from the Twitch platform's terms governing the method of data acquisition. Stage 7.3 records the separate review gate and official references:
+- https://legal.twitch.com/en/legal/terms-of-service/
+- https://legal.twitch.com/en/legal/developer-agreement/
+- https://streamlink.github.io/latest/cli/plugins/twitch.html
+
+The media implementation is complete and covered by synthetic CI, but Twitch extraction remains disabled until the exact extraction method is confirmed under the separate platform-terms gate and explicitly enabled by the operator. A live owner-channel smoke test is a separate operator action, not something CI or this implementation claims to have performed.
+
+Code CI checkpoint d9e75013b62c11517ad15451334746227e6fc077 passed [GitHub Actions #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). The final commit containing this Stage 7.4 documentation and aligned shutdown/health refinements is verified by the workflow associated with its final HEAD (recorded after that run completes).

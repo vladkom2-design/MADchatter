@@ -167,15 +167,15 @@ Design checkpoint commit: `9dd8c2605dc71542a951449a7ad404da34a932ff`.
 
 This validates the repository baseline and documentation checkpoint only. It does not execute Whisper, Streamlink, FFmpeg or real Twitch media extraction.
 
-## 9. Next implementation — Stage 7.4
+## 9. Implementation acceptance — Stage 7.4
 
-Implement an isolated server-side media worker and Runtime coordinator:
-1. Streamlink/FFmpeg audio capture with bounded PCM RAM window.
-2. Local Whisper worker integration and finalized timestamped transcript context.
-3. On-demand one-frame FFmpeg pipe with size/time/concurrency limits.
-4. Stage 7.1/7.2 metadata, lease, stream-id and generation fencing.
-5. Process watchdogs, resource caps, safe health counters and deterministic cleanup.
-6. CI with mocked Streamlink/FFmpeg processes and synthetic PCM/frame fixtures only. No live Twitch calls, real Whisper inference, paid AI calls or Twitch chat sends in CI.
-7. Production Streamlink activation only after the Twitch extraction compliance gate is closed.
+The server-side media worker, Streamlink/FFmpeg capture process management, local Whisper integration, generation-scoped transcript context and on-demand frame provider have been implemented in the repository.
 
-No new Twitch OAuth scopes or database migration are assumed; any demonstrated requirement must be separately reviewed.
+See [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md) for:
+- worker/container architecture, health contract and resource budgets;
+- Runtime lease renewal and cleanup behavior;
+- exact audio/frame capture limits and AI provider image formats;
+- .env defaults and controlled activation procedure;
+- synthetic test coverage and full CI acceptance evidence.
+
+The design's platform-terms gate remains in force: implementation is present, but live production Streamlink extraction must remain disabled until the exact Twitch extraction method is separately confirmed and the operator explicitly enables both media environment flags. No new Twitch OAuth scopes or database migrations were required.
