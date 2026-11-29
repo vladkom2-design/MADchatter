@@ -52,9 +52,12 @@ export interface ChannelDecisionModelGateway {
   ): Promise<AIProviderResult>;
 }
 
+export const DEFAULT_RESPONSE_MINIMUM_CONFIDENCE = 0.65;
+
 export interface ChannelDecisionPipelineConfig {
   decisionMaxOutputTokens?: number;
   generationMaxOutputTokens?: number;
+  minimumConfidence?: number;
   visionEnabled?: boolean;
   captureFrame?: (context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>;
 }
@@ -288,6 +291,7 @@ function generationInput(context: ChannelContext, decision: ChannelDecision): un
 export class ChannelDecisionGenerationPipeline {
   private readonly decisionMaxOutputTokens: number;
   private readonly generationMaxOutputTokens: number;
+  private readonly minimumConfidence: number;
   private readonly visionEnabled: boolean;
   private readonly captureFrame: ((context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>) | undefined;
 
@@ -297,6 +301,7 @@ export class ChannelDecisionGenerationPipeline {
   ) {
     this.decisionMaxOutputTokens = config.decisionMaxOutputTokens ?? DEFAULT_DECISION_TOKENS;
     this.generationMaxOutputTokens = config.generationMaxOutputTokens ?? DEFAULT_GENERATION_TOKENS;
+    this.minimumConfidence = config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE;
     this.visionEnabled = config.visionEnabled === true;
     this.captureFrame = config.captureFrame;
     if (
@@ -305,7 +310,8 @@ export class ChannelDecisionGenerationPipeline {
       this.decisionMaxOutputTokens > MAX_TOKENS ||
       !Number.isSafeInteger(this.generationMaxOutputTokens) ||
       this.generationMaxOutputTokens < 64 ||
-      this.generationMaxOutputTokens > MAX_TOKENS
+      this.generationMaxOutputTokens > MAX_TOKENS ||
+      !Number.isFinite(this.minimumConfidence) || this.minimumConfidence < 0 || this.minimumConfidence > 1
     ) throw new Error('Invalid channel decision pipeline configuration');
   }
 
@@ -365,7 +371,7 @@ export class ChannelDecisionGenerationPipeline {
       evidenceMessageIds: parsedDecision.data.evidence_message_ids,
     };
 
-    if (decision.action === 'deliberate_silence') {
+    if (decision.action === 'deliberate_silence' || decision.confidence < this.minimumConfidence) {
       return {
         eventId: context.event.id,
         status: 'completed',

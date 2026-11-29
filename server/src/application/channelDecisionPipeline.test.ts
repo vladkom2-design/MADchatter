@@ -450,3 +450,24 @@ test('frame extraction failure degrades to text-only generation', async () => {
   assert.equal(requests.length, 2);
   assert.equal(requests[1]?.image, undefined);
 });
+
+
+test('low-confidence decision skips both frame extraction and generation provider call', async () => {
+  const { gateway, requests } = makeGateway([decision({ confidence: 0.4 })]);
+  let frameCalls = 0;
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway, {
+    visionEnabled: true,
+    captureFrame: async () => {
+      frameCalls += 1;
+      return {
+        mimeType: 'image/jpeg',
+        dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+      };
+    },
+  });
+  const result = await pipeline.process(makeContext({ liveStream: true }));
+  assert.equal(result.generation.status, 'not_requested');
+  assert.equal(result.decision.confidence, 0.4);
+  assert.equal(requests.length, 1, 'only decision call should be made');
+  assert.equal(frameCalls, 0);
+});

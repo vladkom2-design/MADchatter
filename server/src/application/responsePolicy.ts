@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ChannelContext } from './channelContextAssembler.js';
-import type {
-  ChannelDecisionGenerationPipeline,
-  ChannelDecisionPipelineResult,
+import {
+  DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
+  type ChannelDecisionGenerationPipeline,
+  type ChannelDecisionPipelineResult,
 } from './channelDecisionPipeline.js';
 
 export type ResponsePolicyReason =
@@ -155,7 +156,7 @@ export function evaluateResponsePolicy(
   if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
   if (result.status !== 'completed' || result.source !== 'model') return suppressed('pipeline_skipped', result);
   if (result.decision.action === 'deliberate_silence') return suppressed('deliberate_silence', result);
-  if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? 0.65)) {
+  if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE)) {
     return suppressed('low_confidence', result);
   }
   if (result.generation.status !== 'generated') return suppressed('missing_candidate', result);
@@ -246,7 +247,7 @@ export class ResponseDecisionRepository {
   constructor(private readonly pool: Pool, config: ResponsePolicyConfig) {
     this.workerId = safeWorkerId(config.workerId);
     this.evaluationLeaseMs = config.evaluationLeaseMs ?? 300_000;
-    this.minimumConfidence = config.minimumConfidence ?? 0.65;
+    this.minimumConfidence = config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE;
     this.minimumIntervalMs = config.minimumIntervalMs ?? 15_000;
     this.companionMinimumIntervalMs = config.companionMinimumIntervalMs ?? 90_000;
     this.messagesPerTenMinutes = config.messagesPerTenMinutes ?? 8;

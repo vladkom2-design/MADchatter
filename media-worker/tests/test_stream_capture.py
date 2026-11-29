@@ -81,7 +81,7 @@ def test_login_is_normalized_and_rejects_raw_urls():
         validate_login("https://twitch.tv/channel")
 
 
-def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
+def test_continuous_audio_prefers_audio_only_then_lowest_rendition_and_16khz_mono(monkeypatch):
     calls = []
     processes = []
 
@@ -108,7 +108,7 @@ def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
     assert len(calls) == 2
     streamlink_args = calls[0][0]
     ffmpeg_args = calls[1][0]
-    assert streamlink_args[-1] == "worst"
+    assert streamlink_args[-1] == "audio_only,worst"
     assert streamlink_args[streamlink_args.index("--ringbuffer-size") + 1] == "1M"
     assert streamlink_args[streamlink_args.index("--stream-timeout") + 1] == "30"
     assert streamlink_args[streamlink_args.index("--stream-segment-threads") + 1] == "1"

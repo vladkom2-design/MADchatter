@@ -4,7 +4,10 @@ import type { MediaTranscriptSegment } from '../media/mediaWorkerClient.js';
 
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
-import { ChannelDecisionGenerationPipeline } from './channelDecisionPipeline.js';
+import {
+  ChannelDecisionGenerationPipeline,
+  DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
+} from './channelDecisionPipeline.js';
 import { ChannelContextAssembler } from './channelContextAssembler.js';
 import { PostgresOutboxDispatcher, type OutboxDispatchBatchResult, type OutboxDispatchEvent } from './outboxDispatcher.js';
 import { ResponseDecisionRepository, ResponsePolicyApplicationService } from './responsePolicy.js';
@@ -111,6 +114,7 @@ export class ChannelDecisionOutboxConsumer {
     const pipeline = new ChannelDecisionGenerationPipeline(options.gateway, {
       decisionMaxOutputTokens: 512,
       generationMaxOutputTokens: 768,
+      minimumConfidence: DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
       visionEnabled: options.visionEnabled === true,
       ...(options.streamMediaProvider ? {
         captureFrame: (context, signal) => {

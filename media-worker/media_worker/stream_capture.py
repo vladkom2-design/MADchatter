@@ -79,11 +79,27 @@ class TwitchStreamCapture:
 
     def _record_streamlink_log(self, stream) -> None:
         pattern = re.compile(r"Opening stream:\s*([A-Za-z0-9._-]{1,40})")
-        for line in iter(stream.readline, b""):
-            match = pattern.search(line.decode("utf-8", errors="ignore"))
-            if match:
-                with self._metrics_lock:
-                    self._selected_rendition = match.group(1)
+        line = bytearray()
+        dropping_oversized_line = False
+        while True:
+            chunk = stream.read(4096)
+            if not chunk:
+                break
+            for value in chunk:
+                if value == 10:
+                    if not dropping_oversized_line:
+                        match = pattern.search(line.decode("utf-8", errors="ignore"))
+                        if match:
+                            with self._metrics_lock:
+                                self._selected_rendition = match.group(1)
+                    line.clear()
+                    dropping_oversized_line = False
+                elif not dropping_oversized_line:
+                    if len(line) < 4096:
+                        line.append(value)
+                    else:
+                        line.clear()
+                        dropping_oversized_line = True
 
     def snapshot(self) -> dict:
         now = time.monotonic()
@@ -137,7 +153,7 @@ class TwitchStreamCapture:
                         "--stream-segment-timeout", "10",
                         "--stream-segment-threads", "1",
                         url,
-                        "worst",
+                        "audio_only,worst",
                     ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
