@@ -9,11 +9,21 @@ class FakePipe:
     def __init__(self, chunks=None):
         self.chunks = list(chunks or [])
         self.closed = False
+        self.writes = []
 
     def read(self, size):
         if self.chunks:
             return self.chunks.pop(0)
         return b""
+
+    def readline(self):
+        if self.chunks:
+            return self.chunks.pop(0)
+        return b""
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+        return len(data)
 
     def close(self):
         self.closed = True
@@ -29,13 +39,18 @@ class FakeProcess:
         self.frame = frame
         self.timeout = timeout
         self.stdout = stdout
+        self.stderr = stderr
         if args[0] == "streamlink":
-            self.stdout = FakePipe()
+            self.stdout = FakePipe([b"mock-stream-bytes", b""])
+            if stderr == subprocess.PIPE:
+                self.stderr = FakePipe([b"[streamlink][cli][info] Opening stream: 160k (hls)\n", b""])
         elif args[0] == "ffmpeg":
+            if stdin == subprocess.PIPE:
+                self.stdin = FakePipe()
             if frame is not None:
                 self.stdout = FakePipe()
             else:
-                self.stdout = FakePipe([b"\x00" * 3200, b""])
+                self.stdout = FakePipe([bytes((0,)) * 3200, b""])
 
     def poll(self):
         return self.returncode
@@ -82,6 +97,10 @@ def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
     capture = TwitchStreamCapture("mychannel", "streamlink", "ffmpeg")
 
     def on_chunk(_chunk):
+        import time
+        deadline = time.monotonic() + 1
+        while capture.snapshot()["sourceBytes"] == 0 and time.monotonic() < deadline:
+            time.sleep(0.001)
         capture.stop()
 
     capture.run(on_chunk, lambda *_: None, lambda: None)
@@ -99,6 +118,10 @@ def test_continuous_audio_uses_audio_only_rendition_and_16khz_mono(monkeypatch):
     assert ffmpeg_args[ffmpeg_args.index("-ar") + 1] == "16000"
     assert ffmpeg_args[ffmpeg_args.index("-f") + 1] == "s16le"
     assert all(process.terminated or process.returncode == 0 for process in processes)
+    metrics = capture.snapshot()
+    assert metrics["sourceBytes"] == len(b"mock-stream-bytes")
+    assert metrics["sourceBytesPerSecond"] > 0
+    assert metrics["selectedRendition"] == "160k"
 
 
 def test_on_demand_frame_extracts_exactly_one_bounded_jpeg(monkeypatch):

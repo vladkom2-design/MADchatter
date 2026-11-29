@@ -16,7 +16,6 @@ from .whisper_engine import FasterWhisperEngine
 
 _DEDUPE_SPACE = re.compile(r"\s+")
 _PCM_BYTES_PER_SECOND = 16_000 * 2
-_READ_CHUNK_BYTES = 3_200
 
 
 def _utc_now() -> datetime:
@@ -458,6 +457,7 @@ class MediaManager:
 
     def snapshot(self) -> dict:
         with self._lock:
+            source_metrics = self._source.snapshot() if self._source and hasattr(self._source, "snapshot") else {}
             return {
                 "enabled": self.config.enabled and self.config.extraction_confirmed,
                 "state": self._state,
@@ -469,6 +469,9 @@ class MediaManager:
                 "segmentsDropped": self._segments_dropped,
                 "chunksDropped": self._chunks_dropped,
                 "reconnects": self._reconnects,
+                "sourceBytes": int(source_metrics.get("sourceBytes", 0)),
+                "sourceBytesPerSecond": float(source_metrics.get("sourceBytesPerSecond", 0.0)),
+                "selectedRendition": source_metrics.get("selectedRendition"),
                 "lastTranscriptAt": self._last_transcript_at,
                 "framesCaptured": self._frame_count,
                 "frameFailures": self._frame_failures,
