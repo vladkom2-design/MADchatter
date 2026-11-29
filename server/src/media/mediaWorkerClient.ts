@@ -96,7 +96,7 @@ export class MediaWorkerClient {
     const response = await this.request('/internal/v1/session/stop', {
       method: 'POST',
       body: JSON.stringify({ reason: reason.slice(0, 80) }),
-    }, signal);
+    }, signal, 20_000);
     const payload: unknown = await this.readJson(response);
     if (!isRecord(payload) || payload.stopped !== true) {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);
@@ -140,6 +140,11 @@ export class MediaWorkerClient {
     const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
     if (contentType !== 'image/jpeg') {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);
+    }
+    const advertisedLength = Number(response.headers.get('content-length') ?? 0);
+    if (Number.isFinite(advertisedLength) && advertisedLength > 1_048_576) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new MediaWorkerClientError('frame_too_large', response.status);
     }
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length < 4 || bytes.length > 1_048_576) {

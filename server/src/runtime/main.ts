@@ -37,6 +37,8 @@ import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServe
 import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
 import { AIProviderGateway } from '../application/providerGateway.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
+import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
+import { ChannelStreamMediaCoordinator } from '../media/channelStreamMediaCoordinator.js';
 
 interface RuntimeTokenServices {
   lifecycle: TwitchTokenLifecycleService;
@@ -57,6 +59,7 @@ interface ActiveRuntimeSession {
   applicationTimer: NodeJS.Timeout;
   streamMetadataPoller: ChannelStreamMetadataPoller;
   streamMetadataEventReconciler: ChannelStreamMetadataEventReconciler;
+  streamMediaCoordinator: ChannelStreamMediaCoordinator | null;
   heartbeatTimer: NodeJS.Timeout;
 }
 
@@ -228,6 +231,7 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     await session.streamMetadataPoller.stop().catch(() => undefined);
     session.applicationAbortController.abort();
     await session.applicationOutboxConsumer.waitForIdle();
+    await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
     await session.sendQueue.close().catch(() => undefined);
     await session.eventSub.stop().catch(() => undefined);
     await session.consumer.stop().catch(() => undefined);
@@ -306,6 +310,28 @@ async function startRuntimeSession(): Promise<void> {
         pool, 'runtime-response-' + workerId, 600_000,
         env.AI_APPLICATION_ENABLED && env.AI_APPLICATION_MODE === 'active',
       );
+      const applicationAbortController = new AbortController();
+      const streamMetadataRepository = new PostgresChannelStreamMetadataRepository(pool);
+      const streamMetadataClient = new TwitchHelixStreamMetadataClient({
+        clientId: env.TWITCH_CLIENT_ID,
+      }, tokenServices!.lifecycle);
+      const streamMediaCoordinator = env.TWITCH_MEDIA_ENABLED
+        ? new ChannelStreamMediaCoordinator({
+            enabled: true,
+            session: identity,
+            broadcasterLogin: broadcaster.login,
+            worker: new MediaWorkerClient({
+              baseUrl: env.MEDIA_WORKER_URL,
+              controlToken: env.MEDIA_WORKER_CONTROL_TOKEN,
+              requestTimeoutMs: 5_000,
+              frameTimeoutMs: 7_000,
+            }),
+            onError: (errorCode) => logger.warn(
+              { generation: identity.generation, errorCode },
+              'Server media worker находится в degraded состоянии; EventSub и чат продолжают работу',
+            ),
+          })
+        : null;
       const applicationOutboxConsumer = new ChannelDecisionOutboxConsumer({
         pool,
         session: identity,
@@ -315,12 +341,9 @@ async function startRuntimeSession(): Promise<void> {
         batchSize: 1,
         leaseMs: 240_000,
         deliveryMode: env.AI_APPLICATION_MODE,
+        streamMediaProvider: streamMediaCoordinator ?? undefined,
+        visionEnabled: env.AI_VISION_ENABLED,
       });
-      const applicationAbortController = new AbortController();
-      const streamMetadataRepository = new PostgresChannelStreamMetadataRepository(pool);
-      const streamMetadataClient = new TwitchHelixStreamMetadataClient({
-        clientId: env.TWITCH_CLIENT_ID,
-      }, tokenServices!.lifecycle);
       const streamMetadataPoller = new ChannelStreamMetadataPoller({
         intervalMs: STREAM_METADATA_POLL_MS,
         fetchSnapshot: (signal) => streamMetadataClient.getSnapshot({
@@ -328,8 +351,12 @@ async function startRuntimeSession(): Promise<void> {
           broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
         }, signal),
         saveSnapshot: (snapshot) => streamMetadataRepository.saveSnapshot(identity, snapshot),
-        onError: (errorCode) => logger.warn({ generation: identity.generation, errorCode },
-          'Не удалось обновить stream metadata; следующая попытка останется запланированной'),
+        onSnapshot: (snapshot) => streamMediaCoordinator?.applySnapshot(snapshot),
+        onError: (errorCode) => {
+          streamMediaCoordinator?.invalidate('metadata_poll_failed');
+          logger.warn({ generation: identity.generation, errorCode },
+            'Не удалось обновить stream metadata; media ingress будет остановлен до следующего актуального snapshot, следующая попытка останется запланированной');
+        },
       });
       const streamMetadataEventReconciler = new ChannelStreamMetadataEventReconciler(
         identity,
@@ -340,6 +367,7 @@ async function startRuntimeSession(): Promise<void> {
           { generation: identity.generation, eventType, errorCode },
           'Не удалось согласовать EventSub stream metadata через Helix; периодическая сверка остаётся резервным механизмом',
         ),
+        (snapshot) => streamMediaCoordinator?.applySnapshot(snapshot),
       );
       const publisher = createStreamPublisher();
 
@@ -574,6 +602,7 @@ async function startRuntimeSession(): Promise<void> {
         applicationTimer,
         streamMetadataPoller,
         streamMetadataEventReconciler,
+        streamMediaCoordinator,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
@@ -689,6 +718,14 @@ const healthServer = createServer(async (req, res) => {
           ...(session?.streamMetadataEventReconciler.getSnapshot() ?? {
             reconciled: 0, duplicates: 0, staleGeneration: 0, failures: 0,
             lastEventType: null, lastProcessedAt: null, lastErrorCode: null,
+          }),
+        },
+        {
+          name: 'channelStreamMediaCoordinator',
+          ...(session?.streamMediaCoordinator?.getSnapshot() ?? {
+            enabled: false, state: 'disabled', streamId: null, starts: 0, stops: 0,
+            transcriptReads: 0, frameRequests: 0, frameFailures: 0,
+            lastTransitionAt: null, lastErrorCode: null,
           }),
         },
         {

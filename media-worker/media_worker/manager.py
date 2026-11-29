@@ -91,6 +91,9 @@ class MediaManager:
         if not isinstance(generation, int) or generation < 1:
             raise MediaCaptureError("invalid_generation")
         with self._lock:
+            if ((self._thread and self._thread.is_alive()) or
+                    (self._reader_thread and self._reader_thread.is_alive())):
+                raise MediaCaptureError("media_shutdown_in_progress")
             current = self._session
             if current and current["sessionId"] == session_id and current["generation"] == generation and current["streamId"] == stream_id:
                 return {"started": True, "state": self._state}
@@ -128,7 +131,14 @@ class MediaManager:
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=8)
         if reader and reader.is_alive() and reader is not threading.current_thread():
-            reader.join(timeout=3)
+            reader.join(timeout=5)
+        if ((thread and thread.is_alive() and thread is not threading.current_thread()) or
+                (reader and reader.is_alive() and reader is not threading.current_thread())):
+            with self._lock:
+                self._state = "error"
+                self._source_state = "error"
+                self._last_error_code = "media_shutdown_timeout"
+            return {"stopped": False, "reason": "media_shutdown_timeout"}
         with self._lock:
             self._session = None
             self._source = None

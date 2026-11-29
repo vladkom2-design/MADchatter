@@ -48,6 +48,7 @@ export class ChannelStreamMediaCoordinator {
   private frameFailures = 0;
   private lastTransitionAt: string | null = null;
   private lastErrorCode: string | null = null;
+  private latestSnapshotAtMs = 0;
   private stopped = false;
 
   constructor(private readonly options: ChannelStreamMediaCoordinatorOptions) {
@@ -73,6 +74,8 @@ export class ChannelStreamMediaCoordinator {
   private async reconcile(snapshot: TwitchChannelStreamMetadataSnapshot): Promise<void> {
     if (this.stopped) return;
     const observed = Date.parse(snapshot.observedAt);
+    if (!Number.isFinite(observed) || observed < this.latestSnapshotAtMs) return;
+    this.latestSnapshotAtMs = observed;
     const age = Date.now() - observed;
     const fresh = Number.isFinite(observed) && age >= -30_000 && age <= this.maximumSnapshotAgeMs;
     const desiredStreamId = fresh && snapshot.streamStatus === 'live' && snapshot.streamId
@@ -120,6 +123,21 @@ export class ChannelStreamMediaCoordinator {
     });
     this.stops += 1;
     this.lastTransitionAt = new Date().toISOString();
+  }
+
+  invalidate(errorCode = 'metadata_unavailable'): void {
+    if (!this.options.enabled || this.stopped) return;
+    this.transition = this.transition.then(async () => {
+      if (this.stopped) return;
+      await this.stopWorker(errorCode);
+      this.state = 'degraded';
+      this.lastErrorCode = /^[a-z0-9_]{1,80}$/i.test(errorCode) ? errorCode : 'metadata_unavailable';
+      this.lastTransitionAt = new Date().toISOString();
+      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
+    }).catch((error: unknown) => {
+      this.lastErrorCode = safeErrorCode(error);
+      this.state = 'degraded';
+    });
   }
 
   async getTranscript(streamId: string, signal?: AbortSignal): Promise<MediaTranscriptSegment[]> {

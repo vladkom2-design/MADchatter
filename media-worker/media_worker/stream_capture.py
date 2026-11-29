@@ -153,11 +153,8 @@ class TwitchStreamCapture:
 
             if self._stop.is_set():
                 break
-            if attempt >= len(backoff):
-                on_status("error", "stream_reconnect_exhausted")
-                return
-            delay = backoff[attempt]
-            attempt += 1
+            delay = backoff[min(attempt, len(backoff) - 1)]
+            attempt = min(attempt + 1, len(backoff) - 1)
             on_status("reconnecting", "stream_disconnected")
             self._stop.wait(delay)
 
