@@ -30,6 +30,45 @@ services:
       retries: 20
     networks: [backend]
 
+  media-worker:
+    profiles: ["media"]
+    build:
+      context: ..
+      dockerfile: media-worker/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    environment:
+      TWITCH_MEDIA_ENABLED: ${TWITCH_MEDIA_ENABLED:-false}
+      TWITCH_MEDIA_EXTRACTION_CONFIRMED: ${TWITCH_MEDIA_EXTRACTION_CONFIRMED:-false}
+      MEDIA_WORKER_CONTROL_TOKEN: ${MEDIA_WORKER_CONTROL_TOKEN:-}
+      MEDIA_WHISPER_MODEL: ${MEDIA_WHISPER_MODEL:-small}
+      MEDIA_WHISPER_LANGUAGE: ${MEDIA_WHISPER_LANGUAGE:-ru}
+      MEDIA_WHISPER_DEVICE: ${MEDIA_WHISPER_DEVICE:-cpu}
+      MEDIA_WHISPER_COMPUTE_TYPE: ${MEDIA_WHISPER_COMPUTE_TYPE:-int8}
+      MEDIA_AUDIO_WINDOW_SECONDS: ${MEDIA_AUDIO_WINDOW_SECONDS:-10}
+      MEDIA_AUDIO_OVERLAP_SECONDS: ${MEDIA_AUDIO_OVERLAP_SECONDS:-2}
+      MEDIA_TRANSCRIPT_WINDOW_SECONDS: ${MEDIA_TRANSCRIPT_WINDOW_SECONDS:-300}
+      MEDIA_TRANSCRIPT_MAX_CHARACTERS: ${MEDIA_TRANSCRIPT_MAX_CHARACTERS:-8000}
+      MEDIA_FRAME_TIMEOUT_SECONDS: ${MEDIA_FRAME_TIMEOUT_SECONDS:-5}
+      MEDIA_FRAME_MAX_BYTES: ${MEDIA_FRAME_MAX_BYTES:-1048576}
+      MEDIA_FRAME_MAX_WIDTH: ${MEDIA_FRAME_MAX_WIDTH:-1280}
+      MEDIA_FRAME_MAX_HEIGHT: ${MEDIA_FRAME_MAX_HEIGHT:-720}
+      HF_HOME: /models
+    volumes:
+      - madchatter_media_models:/models
+    mem_limit: ${MEDIA_WORKER_MEMORY_LIMIT:-4g}
+    cpus: ${MEDIA_WORKER_CPUS:-2.0}
+    pids_limit: 64
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/live', timeout=2).read()"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 30s
+    networks: [backend]
+
   api:
     build:
       context: ..
@@ -103,6 +142,11 @@ services:
       TWITCH_BOT_USER_ID: ${TWITCH_BOT_USER_ID:-}
       TWITCH_BROADCASTER_USER_ID: ${TWITCH_BROADCASTER_USER_ID:-}
       RUNTIME_CONTROL_TOKEN: ${RUNTIME_CONTROL_TOKEN:?Set RUNTIME_CONTROL_TOKEN in deploy/.env}
+      TWITCH_MEDIA_ENABLED: ${TWITCH_MEDIA_ENABLED:-false}
+      TWITCH_MEDIA_EXTRACTION_CONFIRMED: ${TWITCH_MEDIA_EXTRACTION_CONFIRMED:-false}
+      MEDIA_WORKER_URL: ${MEDIA_WORKER_URL:-http://media-worker:8090}
+      MEDIA_WORKER_CONTROL_TOKEN: ${MEDIA_WORKER_CONTROL_TOKEN:-}
+      AI_VISION_ENABLED: ${AI_VISION_ENABLED:-false}
       AI_APPLICATION_ENABLED: ${AI_APPLICATION_ENABLED:-false}
       AI_APPLICATION_MODE: ${AI_APPLICATION_MODE:-shadow}
       AI_PROVIDER: ${AI_PROVIDER:-disabled}
@@ -126,6 +170,7 @@ services:
 volumes:
   madchatter_postgres:
   madchatter_redis:
+  madchatter_media_models:
 
 networks:
   backend:

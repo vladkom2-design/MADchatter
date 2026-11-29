@@ -14,6 +14,11 @@ test('parseEnv принимает минимальную конфигураци�
   assert.equal(config.NODE_ENV, 'development');
   assert.equal(config.PORT, 8080);
   assert.equal(config.SESSION_TTL_DAYS, 14);
+  assert.equal(config.TWITCH_MEDIA_ENABLED, false);
+  assert.equal(config.TWITCH_MEDIA_EXTRACTION_CONFIRMED, false);
+  assert.equal(config.AI_VISION_ENABLED, false);
+  assert.equal(config.MEDIA_WORKER_CONTROL_TOKEN, '');
+  assert.equal(config.MEDIA_WORKER_URL, 'http://media-worker:8090');
   assert.deepEqual(config.CORS_ORIGIN_LIST, ['http://localhost:5173', 'http://localhost:8080']);
 });
 
@@ -271,5 +276,55 @@ test('Runtime application worker needs an explicit global enable flag and a conf
     AI_PROVIDER: 'openai',
     AI_MODEL: 'gpt-test',
     AI_API_KEY: 'runtime-only-test-key',
+  }));
+});
+
+
+test('server media extraction defaults off and requires explicit platform confirmation and private worker token', () => {
+  assert.equal(parseEnv(base).TWITCH_MEDIA_ENABLED, false);
+  assert.equal(parseEnv(base).TWITCH_MEDIA_EXTRACTION_CONFIRMED, false);
+
+  const twitchReady = {
+    ...base,
+    TWITCH_EVENTSUB_ENABLED: 'true',
+    TWITCH_CLIENT_ID: 'client-id',
+    TWITCH_CLIENT_SECRET: 'client-secret',
+    TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 6).toString('base64'),
+    TWITCH_BOT_USER_ID: 'bot-123',
+    TWITCH_BROADCASTER_USER_ID: 'broadcaster-456',
+  };
+  assert.throws(() => parseEnv({
+    ...twitchReady,
+    TWITCH_MEDIA_ENABLED: 'true',
+  }), /TWITCH_MEDIA_EXTRACTION_CONFIRMED/);
+  assert.throws(() => parseEnv({
+    ...twitchReady,
+    TWITCH_MEDIA_ENABLED: 'true',
+    TWITCH_MEDIA_EXTRACTION_CONFIRMED: 'true',
+  }), /MEDIA_WORKER_CONTROL_TOKEN/);
+  assert.doesNotThrow(() => parseEnv({
+    ...twitchReady,
+    TWITCH_MEDIA_ENABLED: 'true',
+    TWITCH_MEDIA_EXTRACTION_CONFIRMED: 'true',
+    MEDIA_WORKER_CONTROL_TOKEN: 'media-worker-secret-token'.padEnd(40, 'x'),
+  }));
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_VISION_ENABLED: 'true',
+  }), /TWITCH_MEDIA_ENABLED/);
+});
+
+test('media worker URL rejects credentials and non-private unencrypted HTTP endpoints', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    MEDIA_WORKER_URL: 'http://user:pass@media-worker:8090',
+  }), /MEDIA_WORKER_URL/);
+  assert.throws(() => parseEnv({
+    ...base,
+    MEDIA_WORKER_URL: 'http://public.example.test:8090',
+  }), /MEDIA_WORKER_URL/);
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    MEDIA_WORKER_URL: 'http://media-worker:8090',
   }));
 });

@@ -55,13 +55,13 @@ class WorkerConfig:
     def from_env(cls) -> "WorkerConfig":
         enabled = _bool("TWITCH_MEDIA_ENABLED", False)
         confirmed = _bool("TWITCH_MEDIA_EXTRACTION_CONFIRMED", False)
-        token = os.getenv("RUNTIME_CONTROL_TOKEN", "")
+        token = os.getenv("MEDIA_WORKER_CONTROL_TOKEN", "")
         if enabled and not confirmed:
             raise ValueError(
                 "TWITCH_MEDIA_ENABLED=true requires TWITCH_MEDIA_EXTRACTION_CONFIRMED=true"
             )
         if enabled and len(token) < 32:
-            raise ValueError("RUNTIME_CONTROL_TOKEN must contain at least 32 characters")
+            raise ValueError("MEDIA_WORKER_CONTROL_TOKEN must contain at least 32 characters")
         model = os.getenv("MEDIA_WHISPER_MODEL", "small").strip()
         language = os.getenv("MEDIA_WHISPER_LANGUAGE", "ru").strip()
         device = os.getenv("MEDIA_WHISPER_DEVICE", "cpu").strip().lower()

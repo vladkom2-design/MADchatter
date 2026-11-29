@@ -22,6 +22,11 @@ const envSchema = z.object({
   TWITCH_EVENTSUB_ENABLED: booleanFromEnv,
   TWITCH_BOT_USER_ID: z.string().trim().default(''),
   TWITCH_BROADCASTER_USER_ID: z.string().trim().default(''),
+  TWITCH_MEDIA_ENABLED: booleanFromEnv,
+  TWITCH_MEDIA_EXTRACTION_CONFIRMED: booleanFromEnv,
+  MEDIA_WORKER_URL: z.string().url().default('http://media-worker:8090'),
+  MEDIA_WORKER_CONTROL_TOKEN: z.string().default(''),
+  AI_VISION_ENABLED: booleanFromEnv,
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
   TOKEN_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).default('v1'),
   SESSION_COOKIE_NAME: z.string().trim().min(1).default('madchatter_session'),
@@ -75,6 +80,26 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
     !parsed.TWITCH_BROADCASTER_USER_ID
   )) {
     throw new Error('Для Twitch EventSub нужны Twitch OAuth credentials, TOKEN_ENCRYPTION_KEY, TWITCH_BOT_USER_ID и TWITCH_BROADCASTER_USER_ID.');
+  }
+  if (parsed.TWITCH_MEDIA_ENABLED && (
+    !parsed.TWITCH_EVENTSUB_ENABLED || !parsed.TWITCH_MEDIA_EXTRACTION_CONFIRMED ||
+    parsed.MEDIA_WORKER_CONTROL_TOKEN.trim().length < 32 ||
+    parsed.MEDIA_WORKER_CONTROL_TOKEN.startsWith('replace-')
+  )) {
+    throw new Error('Для Twitch media нужны включённый EventSub, TWITCH_MEDIA_EXTRACTION_CONFIRMED=true и отдельный MEDIA_WORKER_CONTROL_TOKEN длиной не менее 32 символов.');
+  }
+  if (parsed.AI_VISION_ENABLED && !parsed.TWITCH_MEDIA_ENABLED) {
+    throw new Error('Для AI_VISION_ENABLED=true требуется TWITCH_MEDIA_ENABLED=true.');
+  }
+  let mediaWorkerUrl: URL;
+  try { mediaWorkerUrl = new URL(parsed.MEDIA_WORKER_URL); }
+  catch { throw new Error('MEDIA_WORKER_URL должен быть корректным абсолютным URL.'); }
+  if (!['http:', 'https:'].includes(mediaWorkerUrl.protocol) ||
+      mediaWorkerUrl.username || mediaWorkerUrl.password ||
+      mediaWorkerUrl.search || mediaWorkerUrl.hash ||
+      (mediaWorkerUrl.protocol === 'http:' &&
+       !['media-worker', 'localhost', '127.0.0.1', '[::1]'].includes(mediaWorkerUrl.hostname.toLowerCase()))) {
+    throw new Error('MEDIA_WORKER_URL должен быть внутренним HTTP(S) URL без credentials, query и fragment.');
   }
   if (parsed.SERVICE_NAME === 'madchatter-runtime' && parsed.AI_APPLICATION_ENABLED && parsed.AI_PROVIDER === 'disabled') {
     throw new Error('Для AI_APPLICATION_ENABLED=true в Runtime требуется AI_PROVIDER.');
