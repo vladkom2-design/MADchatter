@@ -107,7 +107,7 @@ export class MediaWorkerClient {
     const response = await this.request('/internal/v1/session/stop', {
       method: 'POST',
       body: JSON.stringify({ reason: reason.slice(0, 80) }),
-    }, signal, 20_000);
+    }, signal, 35_000);
     const payload: unknown = await this.readJson(response);
     if (!isRecord(payload) || payload.stopped !== true) {
       throw new MediaWorkerClientError('invalid_worker_response', response.status);

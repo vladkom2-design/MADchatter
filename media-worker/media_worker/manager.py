@@ -78,6 +78,7 @@ class MediaManager:
         self._source_state = "disabled" if not config.enabled else "idle"
         self._last_error_code: Optional[str] = None
         self._last_transcript_at: Optional[str] = None
+        self._last_whisper_latency_ms = 0
         self._segments_accepted = 0
         self._segments_dropped = 0
         self._chunks_dropped = 0
@@ -365,6 +366,8 @@ class MediaManager:
                     window.release()
                     del window
                 latency = (time.monotonic() - started) * 1000
+                with self._lock:
+                    self._last_whisper_latency_ms = max(0, round(latency))
                 del buffer[:advance_bytes]
                 if buffer_started_at:
                     buffer_started_at += timedelta(seconds=advance_bytes / _PCM_BYTES_PER_SECOND)
@@ -463,6 +466,8 @@ class MediaManager:
                 "state": self._state,
                 "sourceState": self._source_state,
                 "modelState": self._engine.state if self._engine else "idle",
+                "queueDepth": self._queue.qsize(),
+                "lastWhisperLatencyMs": self._last_whisper_latency_ms,
                 "streamId": self._session["streamId"] if self._session else None,
                 "generation": self._session["generation"] if self._session else None,
                 "segmentsAccepted": self._segments_accepted,

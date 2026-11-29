@@ -61,8 +61,8 @@ class WorkerConfig:
             raise ValueError(
                 "TWITCH_MEDIA_ENABLED=true requires TWITCH_MEDIA_EXTRACTION_CONFIRMED=true"
             )
-        if enabled and len(token) < 32:
-            raise ValueError("MEDIA_WORKER_CONTROL_TOKEN must contain at least 32 characters")
+        if enabled and (len(token) < 32 or token.startswith("replace-")):
+            raise ValueError("MEDIA_WORKER_CONTROL_TOKEN must be a non-placeholder secret of at least 32 characters")
         model = os.getenv("MEDIA_WHISPER_MODEL", "small").strip()
         language = os.getenv("MEDIA_WHISPER_LANGUAGE", "ru").strip()
         device = os.getenv("MEDIA_WHISPER_DEVICE", "cpu").strip().lower()

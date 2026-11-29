@@ -35,7 +35,7 @@ services:
       context: ..
       dockerfile: media-worker/Dockerfile
     restart: unless-stopped
-    stop_grace_period: 20s
+    stop_grace_period: 40s
     environment:
       TWITCH_MEDIA_ENABLED: ${TWITCH_MEDIA_ENABLED:-false}
       TWITCH_MEDIA_EXTRACTION_CONFIRMED: ${TWITCH_MEDIA_EXTRACTION_CONFIRMED:-false}

@@ -71,6 +71,10 @@ def test_session_uses_synthetic_audio_and_transcript_is_memory_only():
     segments = manager.get_transcript("s1", 1, "st1")
     assert segments
     assert "hello stream" in segments[0]["text"]
+    health = manager.snapshot()
+    assert health["queueDepth"] <= 25
+    assert isinstance(health["lastWhisperLatencyMs"], int)
+    assert health["lastWhisperLatencyMs"] >= 0
     assert segments[0]["startedAt"] < segments[0]["endedAt"]
     assert datetime.fromisoformat(segments[0]["endedAt"].replace("Z", "+00:00")) <= datetime.now(timezone.utc)
     assert manager.get_transcript("s2", 1, "st1") == []

@@ -33,6 +33,10 @@ def test_media_activation_requires_separate_explicit_confirmation_and_token(monk
     with pytest.raises(ValueError, match="MEDIA_WORKER_CONTROL_TOKEN"):
         WorkerConfig.from_env()
 
+    monkeypatch.setenv("MEDIA_WORKER_CONTROL_TOKEN", "replace-with-at-least-32-random-characters")
+    with pytest.raises(ValueError, match="non-placeholder"):
+        WorkerConfig.from_env()
+
     monkeypatch.setenv("MEDIA_WORKER_CONTROL_TOKEN", "x" * 40)
     monkeypatch.setenv("MEDIA_RUNTIME_LEASE_SECONDS", "45")
     config = WorkerConfig.from_env()
