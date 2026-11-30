@@ -73,7 +73,7 @@ def wait_for(predicate, timeout=3):
 
 
 def test_session_uses_synthetic_audio_and_transcript_is_memory_only():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager.start_session("s1", 1, "st1", "mychannel", workload())
     assert wait_for(lambda: bool(manager.get_transcript("s1", 1, "st1", workload())))
     segments = manager.get_transcript("s1", 1, "st1", workload())
@@ -92,7 +92,7 @@ def test_session_uses_synthetic_audio_and_transcript_is_memory_only():
 
 
 def test_repeated_start_is_idempotent_and_runtime_heartbeat_is_identity_scoped():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     first = manager.start_session("s1", 2, "st1", "mychannel", workload())
     second = manager.start_session("s1", 2, "st1", "mychannel", workload())
     assert first["started"] is True
@@ -105,7 +105,7 @@ def test_repeated_start_is_idempotent_and_runtime_heartbeat_is_identity_scoped()
 
 
 def test_runtime_lease_expiry_stops_capture_and_purges_generation_transcript():
-    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager.start_session("s1", 3, "st1", "mychannel", workload())
     assert wait_for(lambda: bool(manager.get_transcript("s1", 3, "st1", workload())))
     assert wait_for(lambda: manager.snapshot()["streamId"] is None, timeout=4)
@@ -116,7 +116,7 @@ def test_runtime_lease_expiry_stops_capture_and_purges_generation_transcript():
 
 
 def test_runtime_heartbeat_keeps_session_alive_until_explicit_stop():
-    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(runtime_lease_seconds=1), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager.start_session("s1", 4, "st1", "mychannel", workload())
     for _ in range(5):
         time.sleep(0.25)
@@ -130,7 +130,7 @@ def test_stream_identity_is_required_for_transcript_and_one_shot_frame(monkeypat
         "media_worker.manager.TwitchStreamCapture.capture_frame",
         staticmethod(lambda *args: bytes((0xFF, 0xD8, 0xFF, 0xD9))),
     )
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager.start_session("s1", 5, "st1", "mychannel", workload())
     assert wait_for(lambda: manager.snapshot()["state"] == "transcribing")
     assert manager.get_transcript("s1", 4, "st1", workload()) == []
@@ -146,7 +146,7 @@ def test_stream_identity_is_required_for_transcript_and_one_shot_frame(monkeypat
 
 
 def test_recent_transcript_is_bounded_by_character_budget():
-    manager = MediaManager(make_config(transcript_max_characters=1000), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(transcript_max_characters=1000), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager._session = {"sessionId": "s1", "generation": 1, "streamId": "st1", "broadcasterLogin": "mychannel", "workload": workload()}
     manager._state = "transcribing"
     manager._source_state = "connected"
@@ -172,7 +172,7 @@ def test_overlap_deduplication_normalizes_whitespace_and_preserves_new_words():
 
 
 def test_failed_worker_never_returns_previous_transcript():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager._session = {"sessionId": "s1", "generation": 1, "streamId": "st1", "broadcasterLogin": "mychannel", "workload": workload()}
     manager._state = "error"
     manager._stop_event.set()
@@ -186,7 +186,7 @@ def test_failed_worker_never_returns_previous_transcript():
 
 
 def test_audio_queue_overflow_discards_backlog_and_marks_discontinuity():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     now = datetime.now(timezone.utc)
     for _ in range(25):
         manager._queue.put_nowait((b"\x00" * 3200, now))
@@ -198,7 +198,7 @@ def test_audio_queue_overflow_discards_backlog_and_marks_discontinuity():
     assert manager.snapshot()["chunksDropped"] == 25
 
 def test_source_reconnect_clears_transcript_and_discards_inflight_old_window():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     manager._session = {
         "sessionId": "s1", "generation": 6, "streamId": "st1", "broadcasterLogin": "mychannel", "workload": workload()
     }
@@ -240,7 +240,7 @@ def test_source_reconnect_clears_transcript_and_discards_inflight_old_window():
 
 
 def test_stale_grant_cannot_replace_or_stop_a_newer_media_session():
-    manager = MediaManager(make_config(), FakeSource, FakeEngine)
+    manager = MediaManager(make_config(), FakeSource, FakeEngine, workload_validator=lambda *_: True)
     old_grant = workload()
     new_grant = workload("33333333-3333-4333-8333-333333333333", "2")
     manager.start_session("s1", 7, "st1", "mychannel", old_grant)
@@ -260,3 +260,16 @@ def test_stale_grant_cannot_replace_or_stop_a_newer_media_session():
         assert exc.code == "stale_workload_lease"
     assert manager.snapshot()["streamId"] == "st2"
     assert manager.stop_session("s2", 8, "st2", new_grant)["stopped"] is True
+
+
+def test_manager_refuses_a_grant_that_is_not_current_in_runtime_authority():
+    manager = MediaManager(
+        make_config(), FakeSource, FakeEngine,
+        workload_validator=lambda *_args: False,
+    )
+    try:
+        manager.start_session("s1", 1, "st1", "mychannel", workload())
+        assert False, "stale grants must not start after a Worker process restart"
+    except MediaCaptureError as exc:
+        assert exc.code == "stale_workload_lease"
+    assert manager.snapshot()["streamId"] is None

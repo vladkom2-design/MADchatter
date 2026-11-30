@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from .config import WorkerConfig
+from .lease_validator import RuntimeWorkloadLeaseValidator
 from .stream_capture import MediaCaptureError, TwitchStreamCapture, validate_login
 from .whisper_engine import FasterWhisperEngine
 
@@ -57,10 +58,12 @@ class MediaManager:
         config: WorkerConfig,
         capture_factory: Callable[..., TwitchStreamCapture] = TwitchStreamCapture,
         engine_factory: Callable[..., FasterWhisperEngine] = FasterWhisperEngine,
+        workload_validator: Optional[Callable[[str, int, str, dict, str], bool]] = None,
     ):
         self.config = config
         self._capture_factory = capture_factory
         self._engine_factory = engine_factory
+        self._workload_validator = workload_validator or RuntimeWorkloadLeaseValidator(config)
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.Lock()
         self._frame_lock = threading.Lock()
@@ -87,6 +90,16 @@ class MediaManager:
         self._frame_count = 0
         self._frame_failures = 0
 
+    def _has_current_workload_authority(
+        self, session_id: str, generation: int, stream_id: str, workload: dict, operation: str,
+    ) -> bool:
+        try:
+            return bool(self._workload_validator(session_id, generation, stream_id, workload, operation))
+        except MediaCaptureError:
+            raise
+        except Exception as exc:
+            raise MediaCaptureError("workload_validation_unavailable") from exc
+
     def start_session(
         self, session_id: str, generation: int, stream_id: str,
         broadcaster_login: str, workload: dict,
@@ -103,6 +116,8 @@ class MediaManager:
             raise MediaCaptureError("invalid_generation")
 
         with self._lifecycle_lock:
+            if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "start"):
+                raise MediaCaptureError("stale_workload_lease")
             with self._lock:
                 current = dict(self._session) if self._session else None
                 same_identity = bool(current and
@@ -156,10 +171,15 @@ class MediaManager:
                 self._lease_thread = threading.Thread(target=self._watch_lease, daemon=True, name="media-runtime-lease")
                 self._thread.start()
                 self._lease_thread.start()
+            if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "start"):
+                self._stop_session_unlocked("stale_workload_lease")
+                raise MediaCaptureError("stale_workload_lease")
             return {"started": True, "state": "starting"}
 
     def heartbeat_session(self, session_id: str, generation: int, stream_id: str, workload: dict) -> dict:
         workload = self._validate_workload(workload)
+        if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "heartbeat"):
+            return {"heartbeat": False}
         with self._lock:
             if (not self._matches(session_id, generation, stream_id, workload) or
                     self._stop_event.is_set() or self._state in ("error", "stopped", "idle", "disabled") or
@@ -179,6 +199,8 @@ class MediaManager:
                     return {"stopped": True, "alreadyStopped": True}
                 if not self._matches(session_id, generation, stream_id, workload):
                     raise MediaCaptureError("stale_workload_lease")
+            if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "stop"):
+                raise MediaCaptureError("stale_workload_lease")
             return self._stop_session_unlocked(reason)
 
     def shutdown(self) -> dict:
@@ -493,6 +515,8 @@ class MediaManager:
 
     def get_transcript(self, session_id: str, generation: int, stream_id: str, workload: dict) -> list[dict]:
         workload = self._validate_workload(workload)
+        if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "transcript"):
+            return []
         with self._lock:
             if (not self._matches(session_id, generation, stream_id, workload) or self._stop_event.is_set() or
                     self._state != "transcribing" or self._source_state != "connected"):
@@ -518,6 +542,8 @@ class MediaManager:
 
     def capture_frame(self, session_id: str, generation: int, stream_id: str, workload: dict) -> bytes:
         workload = self._validate_workload(workload)
+        if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "frame"):
+            raise MediaCaptureError("stale_workload_lease")
         if not self._frame_lock.acquire(blocking=False):
             raise MediaCaptureError("frame_capture_busy")
         try:
@@ -535,6 +561,8 @@ class MediaManager:
                 self.config.frame_max_width,
                 self.config.frame_max_height,
             )
+            if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "frame"):
+                raise MediaCaptureError("stale_workload_lease")
             with self._lock:
                 if not self._matches(session_id, generation, stream_id, workload) or self._stop_event.is_set():
                     raise MediaCaptureError("media_session_changed")

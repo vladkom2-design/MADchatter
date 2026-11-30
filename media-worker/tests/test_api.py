@@ -60,6 +60,7 @@ def config(enabled=True):
         model_cache="/tmp/models",
         streamlink_path="streamlink",
         ffmpeg_path="ffmpeg",
+        runtime_lease_validator_url="http://runtime:8081/internal/v1/media-workload/validate",
     )
 
 

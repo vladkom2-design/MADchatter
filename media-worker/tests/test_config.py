@@ -9,6 +9,7 @@ def test_media_worker_defaults_to_disabled_without_any_runtime_token(monkeypatch
         "TWITCH_MEDIA_EXTRACTION_CONFIRMED",
         "MEDIA_WORKER_CONTROL_TOKEN",
         "MEDIA_RUNTIME_LEASE_SECONDS",
+        "RUNTIME_LEASE_VALIDATOR_URL",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -17,6 +18,7 @@ def test_media_worker_defaults_to_disabled_without_any_runtime_token(monkeypatch
     assert config.extraction_confirmed is False
     assert config.control_token == ""
     assert config.runtime_lease_seconds == 30
+    assert config.runtime_lease_validator_url == "http://runtime:8081/internal/v1/media-workload/validate"
     assert config.audio_window_seconds == 10
     assert config.audio_overlap_seconds == 2
 
@@ -39,10 +41,12 @@ def test_media_activation_requires_separate_explicit_confirmation_and_token(monk
 
     monkeypatch.setenv("MEDIA_WORKER_CONTROL_TOKEN", "x" * 40)
     monkeypatch.setenv("MEDIA_RUNTIME_LEASE_SECONDS", "45")
+    monkeypatch.setenv("RUNTIME_LEASE_VALIDATOR_URL", "http://runtime:8081/internal/v1/media-workload/validate")
     config = WorkerConfig.from_env()
     assert config.enabled is True
     assert config.extraction_confirmed is True
     assert config.runtime_lease_seconds == 45
+    assert config.runtime_lease_validator_url.endswith("/internal/v1/media-workload/validate")
 
 
 def test_media_limits_and_compute_configuration_are_validated(monkeypatch):

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 
 
@@ -42,6 +43,8 @@ class WorkerConfig:
     model_cache: str
     streamlink_path: str
     ffmpeg_path: str
+    runtime_lease_validator_url: str = "http://runtime:8081/internal/v1/media-workload/validate"
+    runtime_validation_timeout_seconds: int = 3
     audio_window_seconds: int = 10
     audio_overlap_seconds: int = 2
     transcript_window_seconds: int = 300
@@ -63,6 +66,17 @@ class WorkerConfig:
             )
         if enabled and (len(token) < 32 or token.startswith("replace-")):
             raise ValueError("MEDIA_WORKER_CONTROL_TOKEN must be a non-placeholder secret of at least 32 characters")
+        validator_url = os.getenv(
+            "RUNTIME_LEASE_VALIDATOR_URL",
+            "http://runtime:8081/internal/v1/media-workload/validate",
+        ).strip()
+        parsed_validator = urlsplit(validator_url)
+        if (parsed_validator.scheme not in ("http", "https") or not parsed_validator.hostname or
+                parsed_validator.username or parsed_validator.password or parsed_validator.query or
+                parsed_validator.fragment or parsed_validator.path != "/internal/v1/media-workload/validate" or
+                (parsed_validator.scheme == "http" and parsed_validator.hostname.lower() not in
+                 ("runtime", "localhost", "127.0.0.1", "::1"))):
+            raise ValueError("RUNTIME_LEASE_VALIDATOR_URL must be an internal Runtime validation URL")
         model = os.getenv("MEDIA_WHISPER_MODEL", "small").strip()
         language = os.getenv("MEDIA_WHISPER_LANGUAGE", "ru").strip()
         device = os.getenv("MEDIA_WHISPER_DEVICE", "cpu").strip().lower()
@@ -81,6 +95,8 @@ class WorkerConfig:
             enabled=enabled,
             extraction_confirmed=confirmed,
             control_token=token,
+            runtime_lease_validator_url=validator_url,
+            runtime_validation_timeout_seconds=_bounded_int("MEDIA_RUNTIME_VALIDATION_TIMEOUT_SECONDS", 3, 1, 10),
             whisper_model=model,
             whisper_language=language,
             whisper_device=device,
