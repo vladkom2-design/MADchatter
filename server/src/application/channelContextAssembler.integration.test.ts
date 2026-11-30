@@ -5,6 +5,7 @@ import { after, test } from 'node:test';
 import { closeDatabase, pool } from '../db/client.js';
 import { PostgresChannelStreamMetadataRepository, ChannelStreamMetadataRepositoryError } from '../chat/runtime/channelStreamMetadataRepository.js';
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import { RuntimeWorkloadLeaseRepository } from '../chat/runtime/workloadLeaseRepository.js';
 import { ChannelContextAssembler } from './channelContextAssembler.js';
 
 const suffix = randomUUID().replaceAll('-', '');
@@ -81,7 +82,16 @@ after(async () => {
   if (metadataEventIds.length) {
     await pool.query('DELETE FROM runtime_inbox WHERE event_id = ANY($1::text[])', [metadataEventIds]).catch(() => undefined);
   }
-  if (sessionId || nextSessionId) await pool.query('DELETE FROM channel_sessions WHERE id = ANY($1::uuid[])', [[sessionId, nextSessionId].filter(Boolean)]).catch(() => undefined);
+  if (sessionId || nextSessionId) {
+    await pool.query(
+      'DELETE FROM runtime_workload_lease_grants WHERE session_id = ANY($1::uuid[])',
+      [[sessionId, nextSessionId].filter(Boolean)],
+    ).catch(() => undefined);
+    await pool.query(
+      'DELETE FROM channel_sessions WHERE id = ANY($1::uuid[])',
+      [[sessionId, nextSessionId].filter(Boolean)],
+    ).catch(() => undefined);
+  }
   if (channelId) await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   if (accountId) await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
   if (ownerId) await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
@@ -162,6 +172,15 @@ test('Channel context is assembled from persisted settings and earlier messages 
     leaseUntil: new Date(Date.now() + 5 * 60_000),
     desiredState: 'running',
   };
+  const workloadLeaseRepository = new RuntimeWorkloadLeaseRepository(pool);
+  const workloadLease = await workloadLeaseRepository.claim({
+    session: runtimeIdentity,
+    workloadType: 'eventsub_ingress',
+    ownerId: 'eventsub-' + suffix,
+    leaseTtlMs: 30_000,
+  });
+  assert.ok(workloadLease);
+
   const metadataRepository = new PostgresChannelStreamMetadataRepository(pool);
   const liveSnapshot = {
     broadcasterId,
@@ -334,7 +353,7 @@ test('Channel context is assembled from persisted settings and earlier messages 
   };
   assert.equal(
     await metadataRepository.saveSnapshotForEvent(
-      runtimeIdentity, eventSnapshot, eventSubMessageId, 'stream.online',
+      runtimeIdentity, eventSnapshot, eventSubMessageId, 'stream.online', workloadLease,
     ),
     'accepted',
   );
@@ -346,6 +365,7 @@ test('Channel context is assembled from persisted settings and earlier messages 
         observedAt: new Date(Date.now() + 2_000).toISOString() },
       eventSubMessageId,
       'stream.online',
+      workloadLease,
     ),
     'duplicate',
   );
@@ -372,6 +392,7 @@ test('Channel context is assembled from persisted settings and earlier messages 
         observedAt: new Date(Date.now() + 3_000).toISOString() },
       staleEventMessageId,
       'channel.update',
+      workloadLease,
     ),
     'stale_generation',
   );
@@ -384,6 +405,7 @@ test('Channel context is assembled from persisted settings and earlier messages 
       { ...eventSnapshot, streamTags: Array.from({ length: 21 }, (_, index) => 'tag-' + index) },
       rejectedEventMessageId,
       'channel.update',
+      workloadLease,
     ),
     (error: unknown) => error instanceof ChannelStreamMetadataRepositoryError && error.code === 'invalid_event',
   );
