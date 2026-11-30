@@ -84,6 +84,7 @@ test('PostgreSQL workload leases serialize owners, fence stale grants and remain
   assert.equal(mediaLease.workloadType, 'media_capture');
   assert.equal(mediaLease.fencingToken, '1');
   assert.equal(await workloads.isCurrent(mediaLease), true);
+  assert.equal(await workloads.validateWorkerOperation(mediaLease, 'start'), true);
 
   const renewedMediaLease = await workloads.renew(mediaLease, 30_000);
   assert.ok(renewedMediaLease);
@@ -92,12 +93,16 @@ test('PostgreSQL workload leases serialize owners, fence stale grants and remain
 
   assert.equal(await workloads.beginDrain(renewedMediaLease), true);
   assert.equal(await workloads.isCurrent(renewedMediaLease), false, 'draining blocks new media operations');
+  assert.equal(await workloads.validateWorkerOperation(renewedMediaLease, 'frame'), false);
+  assert.equal(await workloads.validateWorkerOperation(renewedMediaLease, 'stop'), true, 'exact owner may still clean up while draining');
   assert.equal(await workloads.claim({
     session: firstSession,
     workloadType: 'media_capture',
     ownerId: 'media-worker-b-' + suffix,
   }), null, 'draining media owner still excludes a replacement');
   assert.equal(await workloads.release(renewedMediaLease), true);
+  assert.equal(await workloads.validateWorkerOperation(renewedMediaLease, 'start'), false);
+  assert.equal(await workloads.validateWorkerOperation(renewedMediaLease, 'stop'), true, 'terminal grant identity remains verifiable for cleanup');
   assert.equal(await workloads.release(renewedMediaLease), false, 'media grant release is terminal');
 
   const ownerA = 'eventsub-worker-a-' + suffix;

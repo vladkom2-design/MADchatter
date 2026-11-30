@@ -270,10 +270,16 @@ class MediaManager:
             with self._lock:
                 current = dict(self._session) if self._session is not None and time.monotonic() >= self._lease_deadline else None
             if current:
-                self.stop_session(
-                    current["sessionId"], current["generation"], current["streamId"],
-                    current["workload"], "runtime_lease_expired",
-                )
+                # Local TTL expiry is the final fail-safe when Runtime/PostgreSQL
+                # cannot be reached; never require the remote validator to stop.
+                with self._lifecycle_lock:
+                    with self._lock:
+                        still_current = self._matches(
+                            current["sessionId"], current["generation"],
+                            current["streamId"], current["workload"],
+                        )
+                    if still_current:
+                        self._stop_session_unlocked("runtime_lease_expired")
                 return
 
     def _clear_queue(self) -> None:

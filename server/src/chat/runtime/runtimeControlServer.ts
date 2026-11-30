@@ -170,9 +170,18 @@ export async function handleRuntimeControlRequest(
     }
     const row = identity as Record<string, unknown>;
     const requiredText = ['id', 'channelId', 'sessionId', 'workloadType', 'ownerId', 'parentLeaseOwner', 'fencingToken'];
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const fencingToken = typeof row.fencingToken === 'string' && /^[1-9][0-9]{0,18}$/.test(row.fencingToken)
+      ? BigInt(row.fencingToken) : 0n;
     if (requiredText.some((key) => typeof row[key] !== 'string' || (row[key] as string).trim().length === 0) ||
+        row.workloadType !== 'media_capture' ||
+        !uuidPattern.test(String(row.id)) || !uuidPattern.test(String(row.channelId)) ||
+        !uuidPattern.test(String(row.sessionId)) ||
         !Number.isSafeInteger(row.sessionGeneration) || (row.sessionGeneration as number) < 1 ||
-        !/^[1-9][0-9]{0,18}$/.test(String(row.fencingToken))) {
+        fencingToken < 1n || fencingToken > 9_223_372_036_854_775_807n ||
+        typeof row.ownerId !== 'string' || row.ownerId.length > 200 ||
+        typeof row.parentLeaseOwner !== 'string' || row.parentLeaseOwner.length > 200 ||
+        typeof row.streamId !== 'string' || row.streamId.length < 1 || row.streamId.length > 100) {
       respond(res, 400, { error: { code: 'invalid_lease_identity' } });
       return true;
     }
