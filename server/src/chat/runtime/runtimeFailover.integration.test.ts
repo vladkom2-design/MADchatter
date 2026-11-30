@@ -8,6 +8,7 @@ import { env } from '../../config/env.js';
 import { closeDatabase, pool } from '../../db/client.js';
 import {
   RuntimeSessionRepository,
+  RuntimeSessionRepositoryError,
   type RuntimeSessionIdentity,
 } from './runtimeSessionRepository.js';
 import {
@@ -290,7 +291,20 @@ test('separate Runtime processes fail over through parent and child lease expiry
     max: 1,
   });
   try {
+    const unavailableSessions = new RuntimeSessionRepository(unavailablePool);
     const unavailableWorkloads = new RuntimeWorkloadLeaseRepository(unavailablePool);
+    await assert.rejects(
+      unavailableSessions.heartbeat(replacementSession, 30_000),
+      (error: unknown) =>
+        error instanceof RuntimeSessionRepositoryError && error.code === 'database_unavailable',
+      'a Runtime process must not renew its cached parent lease while PostgreSQL is unreachable',
+    );
+    await assert.rejects(
+      unavailableWorkloads.renew(replacementLease),
+      (error: unknown) =>
+        error instanceof RuntimeWorkloadLeaseRepositoryError && error.code === 'database_unavailable',
+      'a child worker must not renew its cached grant while PostgreSQL is unreachable',
+    );
     await assert.rejects(
       unavailableWorkloads.claim({
         session: replacementSession,
