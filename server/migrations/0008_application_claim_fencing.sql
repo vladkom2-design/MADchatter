@@ -31,3 +31,15 @@ ALTER TABLE outbox_consumer_deliveries
 ALTER TABLE outbox_consumer_deliveries
   ADD CONSTRAINT outbox_consumer_deliveries_lease_epoch_check
   CHECK (lease_epoch >= 0);
+
+
+-- A previous-version application process may still be inside a provider call.
+-- Its evaluation can no longer be associated with the new delivery attempt,
+-- so preserve the no-replay rule and block stale completion.
+UPDATE channel_decisions
+   SET status = 'indeterminate',
+       reason_code = 'evaluation_interrupted',
+       lease_owner = NULL,
+       lease_until = NULL,
+       updated_at = clock_timestamp()
+ WHERE status = 'evaluating';
