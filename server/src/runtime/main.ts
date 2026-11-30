@@ -897,7 +897,10 @@ async function startRuntimeSession(): Promise<void> {
 const healthServer = createServer(async (req, res) => {
   const controlHandled = await handleRuntimeControlRequest(req, res, {
     controlToken: env.RUNTIME_CONTROL_TOKEN,
+    mediaWorkerControlToken: env.MEDIA_WORKER_CONTROL_TOKEN,
     getSendQueue: () => activeSession?.sendQueue ?? null,
+    validateMediaWorkloadLease: (identity, operation) =>
+      new RuntimeWorkloadLeaseRepository(pool).validateWorkerOperation(identity, operation),
   });
   if (controlHandled) return;
 

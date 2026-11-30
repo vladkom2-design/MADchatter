@@ -29,7 +29,9 @@ function createHandler(queue: TwitchChatSendQueue | null) {
   return async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
     const handled = await handleRuntimeControlRequest(req, res, {
       controlToken: token,
+      mediaWorkerControlToken: token + '-media',
       getSendQueue: () => queue,
+      validateMediaWorkloadLease: async (_identity, operation) => operation !== 'frame',
     });
     if (!handled) { res.writeHead(404); res.end(); }
   };
@@ -98,5 +100,100 @@ test('Runtime internal send endpoint fails closed when shared rate coordination 
     });
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { error: { code: 'send_rate_limiter_unavailable' } });
+  });
+});
+
+
+test('Runtime media lease validator rejects missing service credentials', async () => {
+  const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
+    const handled = await handleRuntimeControlRequest(req, res, {
+      controlToken: token, mediaWorkerControlToken: token + '-media',
+      getSendQueue: () => null,
+      validateMediaWorkloadLease: async () => true,
+    });
+    if (!handled) { res.writeHead(404); res.end(); }
+  };
+  await withServer(handler, async (url) => {
+    const response = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(response.status, 401);
+  });
+});
+
+test('Runtime media lease validator checks exact grant identity and allows cleanup after drain', async () => {
+  const operations: string[] = [];
+  const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
+    const handled = await handleRuntimeControlRequest(req, res, {
+      controlToken: token, mediaWorkerControlToken: token + '-media',
+      getSendQueue: () => null,
+      validateMediaWorkloadLease: async (_identity, operation) => {
+        operations.push(operation);
+        return operation !== 'frame';
+      },
+    });
+    if (!handled) { res.writeHead(404); res.end(); }
+  };
+  const identity = {
+    id: '11111111-1111-4111-8111-111111111111',
+    channelId: '22222222-2222-4222-8222-222222222222',
+    sessionId: '33333333-3333-4333-8333-333333333333',
+    sessionGeneration: 2,
+    workloadType: 'media_capture',
+    ownerId: 'media-worker-1',
+    parentLeaseOwner: 'runtime-worker-1',
+    fencingToken: '7',
+  };
+  await withServer(handler, async (url) => {
+    const headers = {
+      Authorization: 'Bearer ' + token + '-media',
+      'Content-Type': 'application/json',
+    };
+    const accepted = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST', headers, body: JSON.stringify({ identity, operation: 'stop' }),
+    });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { current: true });
+
+    const rejected = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST', headers, body: JSON.stringify({ identity, operation: 'frame' }),
+    });
+    assert.equal(rejected.status, 409);
+    assert.deepEqual(await rejected.json(), { current: false });
+
+    const malformed = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST', headers, body: JSON.stringify({ identity: { ...identity, fencingToken: '0' }, operation: 'start' }),
+    });
+    assert.equal(malformed.status, 400);
+  });
+  assert.deepEqual(operations, ['stop', 'frame']);
+});
+
+test('Runtime media lease validator fails closed when PostgreSQL authority is unavailable', async () => {
+  const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
+    const handled = await handleRuntimeControlRequest(req, res, {
+      controlToken: token, mediaWorkerControlToken: token + '-media',
+      getSendQueue: () => null,
+      validateMediaWorkloadLease: async () => { throw new Error('database unavailable'); },
+    });
+    if (!handled) { res.writeHead(404); res.end(); }
+  };
+  const identity = {
+    id: '11111111-1111-4111-8111-111111111111',
+    channelId: '22222222-2222-4222-8222-222222222222',
+    sessionId: '33333333-3333-4333-8333-333333333333',
+    sessionGeneration: 2, workloadType: 'media_capture',
+    ownerId: 'media-worker-1', parentLeaseOwner: 'runtime-worker-1', fencingToken: '7',
+  };
+  await withServer(handler, async (url) => {
+    const response = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token + '-media', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identity, operation: 'start' }),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: { code: 'lease_validation_unavailable' } });
   });
 });

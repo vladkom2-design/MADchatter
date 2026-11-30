@@ -10,10 +10,19 @@ import {
   TwitchChatSendQueueError,
   type TwitchChatSendQueue,
 } from '../twitchChatSendQueue.js';
+import type {
+  RuntimeWorkloadLeaseValidationIdentity,
+  RuntimeWorkloadLeaseValidationOperation,
+} from './workloadLeaseRepository.js';
 
 export interface RuntimeControlServerOptions {
   controlToken: string;
+  mediaWorkerControlToken: string;
   getSendQueue(): TwitchChatSendQueue | null;
+  validateMediaWorkloadLease(
+    identity: RuntimeWorkloadLeaseValidationIdentity,
+    operation: RuntimeWorkloadLeaseValidationOperation,
+  ): Promise<boolean>;
 }
 
 function respond(
@@ -121,12 +130,15 @@ export async function handleRuntimeControlRequest(
   options: RuntimeControlServerOptions,
 ): Promise<boolean> {
   const requestUrl = new URL(req.url ?? '/', 'http://runtime.internal');
-  if (requestUrl.pathname !== '/internal/chat/send') return false;
+  const sendRequest = requestUrl.pathname === '/internal/chat/send';
+  const mediaLeaseRequest = requestUrl.pathname === '/internal/v1/media-workload/validate';
+  if (!sendRequest && !mediaLeaseRequest) return false;
   if (req.method !== 'POST') {
     respond(res, 405, { error: { code: 'method_not_allowed' } });
     return true;
   }
-  if (options.controlToken.length < 32 || !hasValidBearer(req, options.controlToken)) {
+  const expectedToken = mediaLeaseRequest ? options.mediaWorkerControlToken : options.controlToken;
+  if (expectedToken.length < 32 || !hasValidBearer(req, expectedToken)) {
     respond(res, 401, { error: { code: 'unauthorized' } });
     return true;
   }
@@ -143,6 +155,39 @@ export async function handleRuntimeControlRequest(
     respond(res, tooLarge ? 413 : 400, { error: { code: tooLarge ? 'body_too_large' : 'invalid_json' } });
     return true;
   }
+  if (mediaLeaseRequest) {
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      respond(res, 400, { error: { code: 'invalid_lease_identity' } });
+      return true;
+    }
+    const value = body as Record<string, unknown>;
+    const operation = value.operation;
+    const identity = value.identity;
+    const allowedOperations = ['start', 'heartbeat', 'transcript', 'frame', 'stop'];
+    if (!allowedOperations.includes(String(operation)) || typeof identity !== 'object' || identity === null || Array.isArray(identity)) {
+      respond(res, 400, { error: { code: 'invalid_lease_identity' } });
+      return true;
+    }
+    const row = identity as Record<string, unknown>;
+    const requiredText = ['id', 'channelId', 'sessionId', 'workloadType', 'ownerId', 'parentLeaseOwner', 'fencingToken'];
+    if (requiredText.some((key) => typeof row[key] !== 'string' || (row[key] as string).trim().length === 0) ||
+        !Number.isSafeInteger(row.sessionGeneration) || (row.sessionGeneration as number) < 1 ||
+        !/^[1-9][0-9]{0,18}$/.test(String(row.fencingToken))) {
+      respond(res, 400, { error: { code: 'invalid_lease_identity' } });
+      return true;
+    }
+    try {
+      const current = await options.validateMediaWorkloadLease(
+        row as unknown as RuntimeWorkloadLeaseValidationIdentity,
+        operation as RuntimeWorkloadLeaseValidationOperation,
+      );
+      respond(res, current ? 200 : 409, { current });
+    } catch {
+      respond(res, 503, { error: { code: 'lease_validation_unavailable' } });
+    }
+    return true;
+  }
+
   const input = parseInput(body);
   if (!input) {
     respond(res, 400, { error: { code: 'invalid_message' } });

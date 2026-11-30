@@ -23,6 +23,14 @@ export interface RuntimeWorkloadLease {
   leaseUntil: Date;
 }
 
+export type RuntimeWorkloadLeaseValidationOperation = 'start' | 'heartbeat' | 'transcript' | 'frame' | 'stop';
+
+export type RuntimeWorkloadLeaseValidationIdentity = Pick<
+  RuntimeWorkloadLease,
+  'id' | 'channelId' | 'sessionId' | 'sessionGeneration' | 'workloadType' |
+  'ownerId' | 'parentLeaseOwner' | 'fencingToken'
+>;
+
 export type ParentRuntimeSessionIdentity = Pick<
   RuntimeSessionIdentity,
   'id' | 'channelId' | 'generation' | 'leaseOwner'
@@ -570,7 +578,38 @@ export class RuntimeWorkloadLeaseRepository {
 
   async isCurrent(lease: RuntimeWorkloadLease): Promise<boolean> {
     validateLeaseIdentity(lease);
+    return this.validateWorkerOperation(lease, 'start');
+  }
+
+  async validateWorkerOperation(
+    identity: RuntimeWorkloadLeaseValidationIdentity,
+    operation: RuntimeWorkloadLeaseValidationOperation,
+  ): Promise<boolean> {
+    validateLeaseIdentity({ ...identity, status: 'active', leaseUntil: new Date() });
     try {
+      if (operation === 'stop') {
+        // Stop is cleanup only. It may target a grant which has entered drain
+        // or become terminal, but only when every immutable grant field matches.
+        const result = await this.pool.query<{ current: boolean }>(
+          "SELECT TRUE AS current FROM runtime_workload_lease_grants AS g " +
+            "WHERE g.id = $1 AND g.channel_id = $2 AND g.session_id = $3 " +
+            "AND g.session_generation = $4 AND g.workload_type = $5 AND g.owner_id = $6 " +
+            "AND g.parent_lease_owner = $7 AND g.fencing_token = $8 " +
+            "AND g.status IN ('active', 'draining', 'released', 'expired', 'revoked')",
+          [
+            identity.id,
+            identity.channelId,
+            identity.sessionId,
+            identity.sessionGeneration,
+            identity.workloadType,
+            identity.ownerId,
+            identity.parentLeaseOwner,
+            identity.fencingToken,
+          ],
+        );
+        return result.rows.length === 1;
+      }
+
       const result = await this.pool.query<{ current: boolean }>(
         "SELECT TRUE AS current " +
           "FROM runtime_workload_lease_grants AS g " +
@@ -585,14 +624,14 @@ export class RuntimeWorkloadLeaseRepository {
           "AND s.desired_state = 'running' AND s.lease_until > CLOCK_TIMESTAMP() " +
           "AND a.revoked_at IS NULL AND a.auth_status = 'active'",
         [
-          lease.id,
-          lease.channelId,
-          lease.sessionId,
-          lease.sessionGeneration,
-          lease.workloadType,
-          lease.ownerId,
-          lease.parentLeaseOwner,
-          lease.fencingToken,
+          identity.id,
+          identity.channelId,
+          identity.sessionId,
+          identity.sessionGeneration,
+          identity.workloadType,
+          identity.ownerId,
+          identity.parentLeaseOwner,
+          identity.fencingToken,
         ],
       );
       return result.rows.length === 1;
