@@ -106,7 +106,9 @@ export class ChannelDecisionOutboxConsumer {
     this.assembler = new ChannelContextAssembler(options.pool);
     const decisions = new ResponseDecisionRepository(options.pool, {
       workerId,
-      evaluationLeaseMs: 300_000,
+      // The pipeline performs up to two sequential provider calls, each bounded by AI_TIMEOUT_MS (max 180s).
+      // Keep the durable decision lease above that combined ceiling; expired evaluations remain indeterminate.
+      evaluationLeaseMs: 600_000,
       evaluationsPerTenMinutes: 20,
       evaluationsPerHour: 60,
       deliveryMode: options.deliveryMode ?? 'active',
