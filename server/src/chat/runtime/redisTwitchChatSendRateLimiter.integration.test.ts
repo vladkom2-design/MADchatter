@@ -4,6 +4,7 @@ import { after, test } from 'node:test';
 import { Redis } from 'ioredis';
 
 import { env } from '../../config/env.js';
+import { TwitchChatSendQueue, TwitchChatSendQueueError } from '../twitchChatSendQueue.js';
 import {
   RedisTwitchChatSendRateLimiter,
   type RedisTwitchChatSendRateLimitRedisClient,
@@ -80,4 +81,44 @@ test('independent Runtime Redis clients share the rolling per-account window cap
   const elapsedMs = Date.now() - startedAt;
   assert.ok(elapsedMs >= windowMs * 2 - 80,
     'six reservations with a two-per-window cap should span at least two window waits (observed ' + elapsedMs + 'ms)');
+});
+
+
+test('Redis outage fails closed before Twitch transport handoff', async () => {
+  const unavailableRedis = new Redis({
+    host: '127.0.0.1',
+    port: 1,
+    lazyConnect: true,
+    connectTimeout: 250,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
+  });
+  const limiter = createLimiter(unavailableRedis, 'madchatter:test:send-rate:unavailable:' + suffix, {
+    minIntervalMs: 1_000,
+    maxMessagesInWindow: 20,
+    windowMs: 30_000,
+  });
+  let sendCalls = 0;
+  const queue = new TwitchChatSendQueue(async () => {
+    sendCalls += 1;
+    return {
+      status: 'sent',
+      messageId: 'must-not-send',
+      isSent: true,
+      dropReason: null,
+    };
+  }, {}, undefined, limiter);
+
+  try {
+    await assert.rejects(
+      queue.enqueue({ message: 'Must not reach Twitch when Redis is unavailable' }),
+      (error: unknown) =>
+        error instanceof TwitchChatSendQueueError && error.code === 'rate_limit_unavailable',
+    );
+    assert.equal(sendCalls, 0, 'send operation must not begin without a Redis reservation');
+  } finally {
+    await queue.close();
+    if (unavailableRedis.status === 'ready') await unavailableRedis.quit();
+    else unavailableRedis.disconnect();
+  }
 });
