@@ -60,7 +60,9 @@ export class PostgresResponseIntentDispatcher {
     queue: TwitchChatSendQueue,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this.inFlight) return this.inFlight;
+    // Overlapping timer polls are coalesced without awaiting the active
+    // dispatch. Shutdown uses waitForIdle() when it must join that work.
+    if (this.inFlight) return Promise.resolve();
     const task = this.dispatch(session, queue, signal).finally(() => {
       if (this.inFlight === task) this.inFlight = null;
     });
