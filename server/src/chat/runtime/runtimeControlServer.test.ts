@@ -167,6 +167,16 @@ test('Runtime media lease validator checks exact grant identity and allows clean
       method: 'POST', headers, body: JSON.stringify({ identity: { ...identity, fencingToken: '0' }, operation: 'start' }),
     });
     assert.equal(malformed.status, 400);
+
+    const wrongWorkloadType = await fetch(url + '/internal/v1/media-workload/validate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        identity: { ...identity, workloadType: 'eventsub_ingress' },
+        operation: 'start',
+      }),
+    });
+    assert.equal(wrongWorkloadType.status, 400);
   });
   assert.deepEqual(operations, ['stop', 'frame']);
 });
