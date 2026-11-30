@@ -119,7 +119,8 @@ class MediaManager:
             if current:
                 previous_workload = current.get("workload", {})
                 if previous_workload.get("grantId") == workload["grantId"]:
-                    if previous_workload != workload:
+                    if (previous_workload != workload or current["sessionId"] != session_id or
+                            current["generation"] != generation):
                         raise MediaCaptureError("stale_workload_lease")
                 elif previous_workload.get("channelId") == workload["channelId"]:
                     previous_token = int(previous_workload.get("fencingToken", "0"))

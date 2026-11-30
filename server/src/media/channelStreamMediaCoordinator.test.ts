@@ -14,7 +14,7 @@ const workloadLease = {
 };
 
 const session = {
-  id: 'session-1', channelId: 'channel-1', broadcasterUserId: 'broadcaster-1',
+  id: 'session-1', channelId: '22222222-2222-4222-8222-222222222222', broadcasterUserId: 'broadcaster-1',
   twitchAccountId: 'account-1', generation: 2, leaseOwner: 'worker-1',
   leaseUntil: new Date(Date.now() + 30_000), desiredState: 'running',
 } as RuntimeSessionIdentity;

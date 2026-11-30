@@ -86,7 +86,7 @@ test('Runtime lease heartbeat uses the active session identity and private beare
   assert.equal(captured.url, 'http://media-worker:8090/internal/v1/session/heartbeat');
   assert.equal(new Headers(captured.init?.headers).get('authorization'), 'Bearer ' + 'x'.repeat(40));
   assert.deepEqual(JSON.parse(String(captured.init?.body)), {
-    sessionId: 'session-1', generation: 2, streamId: 'stream-1',
+    sessionId: 'session-1', generation: 2, streamId: 'stream-1', workload: identity.workload,
   });
 });
 

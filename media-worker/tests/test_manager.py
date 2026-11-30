@@ -200,7 +200,7 @@ def test_audio_queue_overflow_discards_backlog_and_marks_discontinuity():
 def test_source_reconnect_clears_transcript_and_discards_inflight_old_window():
     manager = MediaManager(make_config(), FakeSource, FakeEngine)
     manager._session = {
-        "sessionId": "s1", "generation": 6, "streamId": "st1", "broadcasterLogin": "mychannel",, "workload": workload()
+        "sessionId": "s1", "generation": 6, "streamId": "st1", "broadcasterLogin": "mychannel", "workload": workload()
     }
     manager._state = "transcribing"
     manager._source_state = "connected"

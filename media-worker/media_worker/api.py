@@ -106,7 +106,7 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
             payload = manager.capture_frame(body.sessionId, body.generation, body.streamId, dict(body.workload))
         except MediaCaptureError as exc:
             status_code = 429 if exc.code == "frame_capture_busy" else 409 if exc.code in (
-                "media_session_unavailable", "media_session_changed"
+                "media_session_unavailable", "media_session_changed", "stale_workload_lease"
             ) else 503
             raise HTTPException(status_code=status_code, detail={"code": exc.code}) from exc
         return Response(
