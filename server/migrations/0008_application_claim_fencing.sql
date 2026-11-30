@@ -5,6 +5,11 @@ ALTER TABLE outbox_consumer_deliveries
   ADD COLUMN claim_token UUID,
   ADD COLUMN lease_epoch BIGINT NOT NULL DEFAULT 0;
 
+-- Preserve monotonicity across the pre-fencing deployment: attempt_count is
+-- the durable count of all earlier claims for this delivery.
+UPDATE outbox_consumer_deliveries
+   SET lease_epoch = attempt_count::bigint;
+
 UPDATE outbox_consumer_deliveries
    SET status = 'pending',
        available_at = clock_timestamp(),

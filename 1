@@ -1,0 +1,23 @@
+undefined
+
+test('an active handler renews its claim so another worker cannot steal a long-running event', async () => {
+  const eventId = await insertEvent();
+  let resolveHandler!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { resolveHandler = resolve; });
+  const ownerRun = makeDispatcher('renewing-worker', 3, 300).dispatchBatch(async (event) => {
+    assert.equal(event.id, eventId);
+    markStarted();
+    await gate;
+  });
+  await started;
+  await wait(750);
+  const contender = await makeDispatcher('contending-worker', 3, 300).dispatchBatch(async () => {
+    assert.fail('a live renewed lease must not be claimable by another worker');
+  });
+  assert.equal(contender.claimed, 0);
+  resolveHandler();
+  const completed = await ownerRun;
+  assert.equal(completed.delivered, 1);
+});

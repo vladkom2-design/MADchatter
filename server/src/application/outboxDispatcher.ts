@@ -102,25 +102,96 @@ export class PostgresOutboxDispatcher {
         if (await this.release(event.id, attempt)) result.released += 1; else result.leaseLost += 1;
         continue;
       }
+
+      // A batch may wait behind earlier handlers. Revalidate/extend this
+      // particular claim immediately before invoking its handler.
+      if (!(await this.renewClaim(event.id, attempt))) {
+        result.leaseLost += 1;
+        continue;
+      }
+
+      const handlerController = new AbortController();
+      const abortFromCaller = () => handlerController.abort(signal.reason);
+      if (signal.aborted) abortFromCaller();
+      else signal.addEventListener('abort', abortFromCaller, { once: true });
+      const stopRenewal = this.startLeaseRenewal(event.id, attempt, handlerController);
+      let handlerFailed = false;
+      let handlerError: unknown;
       try {
-        await handler(event, { signal, idempotencyKey: event.id, attemptCount: event.attemptCount, ...attempt });
-        if (signal.aborted) {
-          if (await this.release(event.id, attempt)) result.released += 1; else result.leaseLost += 1;
-          continue;
-        }
-        if (await this.acknowledge(event.id, attempt)) result.delivered += 1; else result.leaseLost += 1;
+        await handler(event, {
+          signal: handlerController.signal,
+          idempotencyKey: event.id,
+          attemptCount: event.attemptCount,
+          ...attempt,
+        });
       } catch (error) {
-        if (signal.aborted || isAbortError(error)) {
-          if (await this.release(event.id, attempt)) result.released += 1; else result.leaseLost += 1;
-          continue;
-        }
-        const status = await this.scheduleRetry(event.id, event.attemptCount, toOutboxErrorCode(error), attempt);
+        handlerFailed = true;
+        handlerError = error;
+      }
+
+      await stopRenewal();
+      signal.removeEventListener('abort', abortFromCaller);
+
+      if (handlerController.signal.aborted || (handlerFailed && isAbortError(handlerError))) {
+        if (await this.release(event.id, attempt)) result.released += 1; else result.leaseLost += 1;
+        continue;
+      }
+      if (handlerFailed) {
+        const status = await this.scheduleRetry(event.id, event.attemptCount, toOutboxErrorCode(handlerError), attempt);
         if (status === 'pending') result.retried += 1;
         else if (status === 'dead_letter') result.deadLettered += 1;
         else result.leaseLost += 1;
+        continue;
       }
+      if (await this.acknowledge(event.id, attempt)) result.delivered += 1;
+      else result.leaseLost += 1;
     }
     return result;
+  }
+
+  private async renewClaim(
+    eventId: string,
+    attempt: { workerId: string; claimToken: string; leaseEpoch: string },
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      "UPDATE outbox_consumer_deliveries SET lease_until = clock_timestamp() + ($6::bigint * INTERVAL '1 millisecond'), updated_at = clock_timestamp() " +
+      "WHERE consumer_name = $1 AND outbox_event_id = $2 AND status = 'processing' AND lease_owner = $3 AND claim_token = $4 " +
+      "AND lease_epoch = $5::bigint AND lease_until > clock_timestamp()",
+      [this.config.consumerName, eventId, attempt.workerId, attempt.claimToken, attempt.leaseEpoch, this.config.leaseMs],
+    );
+    return result.rowCount === 1;
+  }
+
+  private startLeaseRenewal(
+    eventId: string,
+    attempt: { workerId: string; claimToken: string; leaseEpoch: string },
+    controller: AbortController,
+  ): () => Promise<void> {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight: Promise<void> | null = null;
+    const schedule = (): void => {
+      if (stopped || controller.signal.aborted) return;
+      timer = setTimeout(() => {
+        timer = null;
+        inFlight = this.renewClaim(eventId, attempt)
+          .then((current) => {
+            if (!current) controller.abort(new Error('outbox_claim_lost'));
+          })
+          .catch((error: unknown) => controller.abort(error))
+          .finally(() => {
+            inFlight = null;
+            schedule();
+          });
+      }, Math.max(25, Math.floor(this.config.leaseMs / 3)));
+    };
+    schedule();
+    return async () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await inFlight;
+    };
   }
 
   private async claimBatch(): Promise<ClaimedOutboxItem[]> {

@@ -163,6 +163,9 @@ test('Application outbox claims use per-attempt tokens and monotonic lease epoch
   const drizzleSchema = await readFile(schemaPath, 'utf8');
   assert.ok(sql.includes('ADD COLUMN claim_token UUID'));
   assert.ok(sql.includes('ADD COLUMN lease_epoch BIGINT NOT NULL DEFAULT 0'));
+  assert.ok(sql.includes('SET lease_epoch = attempt_count::bigint'));
+  assert.ok(sql.includes("UPDATE channel_decisions"));
+  assert.ok(sql.includes("SET status = 'indeterminate'"));
   assert.ok(sql.includes("WHERE status = 'processing'"), 'legacy in-flight deliveries are reset before the stronger lease constraint is installed');
   assert.ok(sql.includes('outbox_consumer_deliveries_claim_fence_check'));
   assert.ok(sql.includes('claim_token IS NOT NULL AND lease_epoch >= 1'));
