@@ -66,7 +66,7 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
     channelDisplayName: 'Intent Failover Channel',
     leaseTtlMs: 120_000,
   });
-  assert.ok(session);
+  if (session === null) throw new Error('Failed to claim Runtime session for response intent test');
   sessionId = session.id;
   channelId = session.channelId;
 
