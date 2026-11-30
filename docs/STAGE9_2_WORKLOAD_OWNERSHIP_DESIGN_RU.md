@@ -42,16 +42,11 @@ PostgresOutboxDispatcher уже claim-ит отдельные (consumer_name, ou
 
 Оставшийся hardening для следующей реализации: delivery claim должен получать уникальный fencing/claim token на каждую попытку, а не полагаться только на worker_id; renewal/timeout должны быть согласованы с верхней границей provider request. Это не меняет принцип per-event ownership.
 
-### 2.4 Media worker
+### 2.4 Media worker — ограничения, выявленные до Slice 9.3c
 
-Текущий Python MediaManager хранит один process-local _session, один transcription thread и собственный 30-секундный heartbeat deadline. Он сверяет session ID, generation и stream ID при чтении transcript/frame.
+До реализации 9.3c Python MediaManager хранил один process-local `_session`, один transcription thread и собственный heartbeat deadline. API сверял session ID/generation/stream ID только с локальной памятью; `stop` не имел session/grant identity, а start не проверял монотонный fencing token. Статический `MEDIA_WORKER_CONTROL_TOKEN` аутентифицировал сервисный вызов, но не доказывал актуальное владение.
 
-Аудит выявил два важных ограничения перед разделением worker-ов:
-
-1. POST /internal/v1/session/stop принимает только reason, без session ID, generation или lease identity. Запоздалый stop старого Runtime теоретически способен остановить более новую media session.
-2. start_session заменяет отличающуюся текущую session после shutdown, но не проверяет монотонный fencing token/lease authority. Запоздалый start старого владельца может перезаписать более новую session, если запросы придут в неправильном порядке.
-
-Статический MEDIA_WORKER_CONTROL_TOKEN аутентифицирует сервисный вызов, но сам по себе не доказывает актуальное владение media workload.
+**Эти ограничения закрыты Slice 9.3c:** все endpoints теперь требуют полную grant identity; start/heartbeat/transcript/frame/stop проходят PostgreSQL-backed Runtime validation; stale start/stop и старые read/frame запросы отклоняются; локальный TTL watchdog сохраняет fail-safe поведение при потере Runtime. Подробности и acceptance: [Stage 9.3c Media Worker fencing](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
 
 ### 2.5 Outbound chat
 
@@ -238,10 +233,10 @@ A worker that loses connection to PostgreSQL is not allowed to continue indefini
 
 ## 9. Rollout plan after design approval
 
-1. **9.3a — PostgreSQL lease primitive. Принят.** Migration 0007, Drizzle schema, RuntimeWorkloadLeaseRepository с claim/renew/drain/release/isCurrent, parent-session validation и persistent monotonic BIGINT fence реализованы. Acceptance: [GitHub Actions #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226), 253/253 unit tests и 16/16 PostgreSQL/Redis integration tests. До выполнения 9.3b/9.3c worker-ы остаются на прежнем single-owner пути. См. [Stage 9.3a implementation record](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
-2. **9.3b — EventSub + Redis envelope.** Add EventSub child grant, propagate fence through publisher/stream consumer/PostgreSQL pipeline; exercise graceful handoff, duplicate, stale and pre-cutoff pending events.
-3. **9.3c — Media worker fencing.** Make stop identity-scoped; pass grant identity on every endpoint; validate fence after process restart; test stale start/heartbeat/transcript/frame/stop requests.
-4. **9.3d — Application worker claims.** Add per-attempt claim token/lease epoch and lease-safe ack/retry/release; preserve indeterminate decision semantics and per-channel budget locking.
+1. **9.3a — PostgreSQL lease primitive. Принят.** Migration 0007, Drizzle schema и RuntimeWorkloadLeaseRepository с claim/renew/drain/release/isCurrent, parent-session validation и persistent monotonic BIGINT fence реализованы. См. [Stage 9.3a implementation record](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
+2. **9.3b — EventSub + Redis envelope. Принят.** Child grant и fence проходят через publisher/Redis consumer/PostgreSQL pipeline; handoff, duplicate, stale и pre-cutoff pending events проверены. См. [Stage 9.3b acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
+3. **9.3c — Media Worker fencing. Принят.** Identity-scoped stop, grant identity на каждом endpoint, PostgreSQL-backed Runtime validation после Worker restart, stale start/heartbeat/transcript/frame/stop tests. См. [Stage 9.3c acceptance record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
+4. **9.3d — Application worker claims. Следующий.** Per-attempt claim token/lease epoch и lease-safe ack/retry/release; preserve indeterminate decision semantics and per-channel budget locking.
 5. **9.3e — Sender architecture.** Before multiple send owners, make AI and manual send intents share one durable ordered queue per bot ID, retaining Stage 8 Redis rate reservation and Stage 9.1 pre/post-handoff semantics.
 6. **9.4 — Failure/chaos acceptance.** Run multiple worker processes against real PostgreSQL and Redis; kill/partition/slow workers; prove stale fences cannot write or invoke side effects; verify resource cleanup and no duplicate Twitch send. Keep production single-owner until the full matrix passes.
 

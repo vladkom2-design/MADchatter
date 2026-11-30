@@ -25,7 +25,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2, 9.3a и 9.3b приняты** — EventSub child fencing подключён; следующий 9.3c — Media Worker fencing; active-active не включён; финальная регрессионная проверка [CI #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473) на HEAD `71b2569dc574868c4fe50391967c97f12495f66e` |
+| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2, 9.3a–9.3c приняты** — EventSub и Media Worker используют отдельные PostgreSQL child grants с fencing; следующий 9.3d — application worker claims; active-active не включён; acceptance: [CI #229](https://github.com/vladkom2-design/MADchatter/actions/runs/46407692614) + [CI #231](https://github.com/vladkom2-design/MADchatter/actions/runs/46408546934), финальный code HEAD `22986eb94e379a73f1a92b42924c6f3fdff9a745` |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -43,6 +43,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9.2 — Runtime workload ownership and fencing design](STAGE9_2_WORKLOAD_OWNERSHIP_DESIGN_RU.md)
 - [Stage 9.3a — PostgreSQL Workload Lease Primitive](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md)
 - [Stage 9.3b — EventSub ingress fencing](STAGE9_3B_EVENTSUB_FENCING_RU.md)
+- [Stage 9.3c — Media Worker fencing](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 
 ## Принятая часть — Stage 7.1
@@ -146,7 +147,11 @@ Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub 
 
 **Slice 9.3b принят:** EventSub получил singleton child grant `eventsub_ingress`; grant identity/fence и неизменяемый receive timestamp проходят через Redis Stream, а PostgreSQL проверяет их при durable handoff. Graceful drain допускает только callbacks, полученные до cutoffs; chat replay после handoff проверяется по grant history, metadata callbacks после drain отклоняются и восстанавливаются Helix poller. [Подробный implementation/acceptance record Stage 9.3b](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 
-Первичная code acceptance `30554d9f2d07501a40091f30b8fb1888475f186b` прошла [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694): Server unit 254/254 и PostgreSQL/Redis integration 16/16. После стабилизации retry-timing regression итоговый branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e` повторно прошёл [полный GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473): те же 254/254 unit и 16/16 integration tests, typecheck/build, Docker images, 7 миграций с идемпотентным rerun, API/Runtime readiness и aggregate validation. #215 — актуальное финальное подтверждение baseline перед 9.3c. Следующий slice — **9.3c Media Worker fencing**.
+**Slice 9.3b принят:** EventSub получил singleton child grant `eventsub_ingress`; grant identity/fence и неизменяемый receive timestamp проходят через Redis Stream, а PostgreSQL проверяет их при durable handoff. Graceful drain допускает только callbacks, полученные до cutoffs; chat replay после handoff проверяется по grant history, metadata callbacks после drain отклоняются и восстанавливаются Helix poller. [Stage 9.3b implementation/acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
+
+**Slice 9.3c принят:** Media Worker получил отдельный `media_capture` child grant. Каждая операция передаёт grant identity/fence; Worker сверяет authority через внутренний Runtime validator, который проверяет PostgreSQL; `stop` привязан к точной identity и разрешён для cleanup после drain. Runtime renews/drains/releases child grant, media failure закрывается отдельно от healthy EventSub/chat. [Stage 9.3c implementation/acceptance record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
+
+Финальная проверка Stage 9.3c выполнена выборочными CI runs на code HEAD `22986eb94e379a73f1a92b42924c6f3fdff9a745`: [CI #229](https://github.com/vladkom2-design/MADchatter/actions/runs/46407692614) подтвердил PostgreSQL/Redis/Compose и **31/31 Media Worker tests**; [CI #231](https://github.com/vladkom2-design/MADchatter/actions/runs/46408546934) подтвердил **260/260 Server unit tests**, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency и API/Runtime readiness. Aggregate `Validate server Foundation` — success. Следующий slice — **9.3d Application worker claims**.
 
 ## Проверенный baseline
 

@@ -156,6 +156,8 @@ TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
 AI_VISION_ENABLED=false
 MEDIA_WORKER_URL=http://media-worker:8090
 MEDIA_WORKER_CONTROL_TOKEN=replace-with-at-least-32-random-characters
+RUNTIME_LEASE_VALIDATOR_URL=http://runtime:8081/internal/v1/media-workload/validate
+MEDIA_RUNTIME_VALIDATION_TIMEOUT_SECONDS=3
 MEDIA_WHISPER_MODEL=small
 MEDIA_WHISPER_LANGUAGE=ru
 MEDIA_WHISPER_DEVICE=cpu
@@ -174,15 +176,16 @@ MEDIA_WORKER_CPUS=2.0
 ~~~
 
 The operator leaves these values unchanged until the separate Twitch extraction-method gate is confirmed. After confirmation, activation is an explicit manual deployment change:
-1. Set MEDIA_WORKER_CONTROL_TOKEN to an independent random value (for example openssl rand -hex 32).
-2. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record operator confirmation of the exact extraction method.
-3. Set TWITCH_MEDIA_ENABLED=true.
-4. Keep AI_VISION_ENABLED=false until the configured provider/model has been verified as vision-capable; enable it separately when appropriate.
-5. Deploy and verify the worker's safe rendition/throughput counters on the configured owner channel, within the approved usage scope.
+1. Set MEDIA_WORKER_CONTROL_TOKEN to an independent random value (for example openssl rand -hex 32). This private service credential authenticates Runtime↔Worker calls; do not reuse RUNTIME_CONTROL_TOKEN.
+2. Keep RUNTIME_LEASE_VALIDATOR_URL pointed at the private Runtime endpoint and the validation timeout within its 1–10 second bound. The Worker has no PostgreSQL credentials; it asks Runtime to validate every grant operation.
+3. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record operator confirmation of the exact extraction method.
+4. Set TWITCH_MEDIA_ENABLED=true.
+5. Keep AI_VISION_ENABLED=false until the configured provider/model has been verified as vision-capable; enable it separately when appropriate.
+6. Deploy and verify the worker's safe rendition/throughput counters on the configured owner channel, within the approved usage scope.
 
 Do not bypass subscriber/access restrictions, scrape browser cookies or tokens, or route around Twitch client-integrity/access controls. If the agreed method is not available, leave media disabled.
 
-These flags are not Twitch legal authorization by themselves. They are an operator-controlled fail-closed deployment gate.
+These flags are not Twitch legal authorization by themselves. They are an operator-controlled fail-closed deployment gate. Stage 9.3c additionally requires a current PostgreSQL `media_capture` grant; a valid service token alone never authorizes capture.
 
 ## 8. CI and acceptance
 
@@ -226,7 +229,7 @@ Verified results from that run:
 - API and Runtime readiness passed; media-worker readiness correctly reported disabled; all thirteen Foundation tables were present.
 - The temporary integration environment was stopped and removed successfully.
 
-CI intentionally does not perform real Twitch extraction, download/load a Whisper model, run inference against a live stream, call a paid AI provider, or send Twitch chat messages. These are not claimed as tested or performed by this acceptance.
+CI intentionally does not perform real Twitch extraction, download/load a Whisper model, run inference against a live stream, call a paid AI provider, or send Twitch chat messages. Stage 9.3c's Worker grant validator is tested against mocked Runtime authority and PostgreSQL lease repository integration; this does not represent live platform extraction. These are not claimed as tested or performed by this acceptance.
 
 ### Separate Twitch production extraction gate
 
