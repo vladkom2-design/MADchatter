@@ -30,7 +30,7 @@ function safeErrorCode(error: unknown): string {
  * Twitch does not expose a caller-provided idempotency key.
  */
 export class PostgresResponseIntentDispatcher {
-  private inFlight = false;
+  private inFlight: Promise<void> | null = null;
   private sent = 0;
   private dropped = 0;
   private unknown = 0;
@@ -50,77 +50,123 @@ export class PostgresResponseIntentDispatcher {
 
   getSnapshot(): ResponseIntentDispatcherSnapshot {
     return {
-      inFlight: this.inFlight, sent: this.sent, dropped: this.dropped,
+      inFlight: this.inFlight !== null, sent: this.sent, dropped: this.dropped,
       unknown: this.unknown, lastErrorCode: this.lastErrorCode,
     };
   }
 
-  async dispatchOne(
+  dispatchOne(
     session: RuntimeSessionIdentity,
     queue: TwitchChatSendQueue,
+    signal?: AbortSignal,
   ): Promise<void> {
-    if (this.inFlight) return;
-    this.inFlight = true;
+    if (this.inFlight) return this.inFlight;
+    const task = this.dispatch(session, queue, signal).finally(() => {
+      if (this.inFlight === task) this.inFlight = null;
+    });
+    this.inFlight = task;
+    return task;
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.inFlight?.catch(() => undefined);
+  }
+
+  private async dispatch(
+    session: RuntimeSessionIdentity,
+    queue: TwitchChatSendQueue,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted) return;
+    const claim = await this.claim(session);
+    if (!claim) return;
+
+    // A shutdown may race with the database claim. Nothing has reached the
+    // transport yet, so release the durable intent for the next eligible owner.
+    if (signal?.aborted) {
+      await this.returnToPending(claim, 'runtime_stopping');
+      return;
+    }
+
+    let dispatchStarted = false;
     try {
-      const claim = await this.claim(session);
-      if (!claim) return;
-
-      try {
-        const result = await queue.enqueue({ message: claim.message });
-        if (result.status === 'sent') {
-          const updated = await this.pool.query(
-            `UPDATE response_send_intents
-                SET status = 'sent', twitch_message_id = $4, sent_at = NOW(),
-                    last_error_code = NULL,
-                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
-              WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
-                AND lease_until > NOW() AND outbox_event_id = $3`,
-            [claim.id, this.workerId, claim.outbox_event_id, result.messageId],
-          );
-          if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
-          else { this.sent += 1; this.lastErrorCode = null; }
-        } else {
-          const code = result.dropReason.code.slice(0, 80);
-          const updated = await this.pool.query(
-            `UPDATE response_send_intents
-                SET status = 'dropped', last_error_code = $4,
-                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
-              WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
-                AND lease_until > NOW() AND outbox_event_id = $3`,
-            [claim.id, this.workerId, claim.outbox_event_id, code],
-          );
-          if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
-          else { this.dropped += 1; this.lastErrorCode = code; }
-        }
-      } catch (error) {
-        if (error instanceof TwitchChatSendQueueError && error.code === 'rate_limit_unavailable') {
-          // Reservation failed before Twitch HTTP began; this outcome is safe to retry.
-          const updated = await this.pool.query(
-            "UPDATE response_send_intents SET status = 'pending', attempt_count = 0, " +
-            "last_error_code = $4, lease_owner = NULL, lease_until = NULL, " +
-            "dispatch_started_at = NULL, updated_at = NOW() " +
-            "WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2 AND outbox_event_id = $3",
-            [claim.id, this.workerId, claim.outbox_event_id, error.code],
-          );
-          this.lastErrorCode = updated.rowCount === 1 ? error.code : 'dispatch_lease_lost';
-          return;
-        }
-
-        const code = safeErrorCode(error);
+      const result = await queue.enqueue({ message: claim.message }, {
+        ...(signal ? { signal } : {}),
+        onDispatchStart: () => { dispatchStarted = true; },
+      });
+      if (result.status === 'sent') {
         const updated = await this.pool.query(
           `UPDATE response_send_intents
-              SET status = 'unknown', last_error_code = $4,
+              SET status = 'sent', twitch_message_id = $4, sent_at = NOW(),
+                  last_error_code = NULL,
                   lease_owner = NULL, lease_until = NULL, updated_at = NOW()
             WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
-              AND outbox_event_id = $3`,
+              AND lease_until > NOW() AND outbox_event_id = $3`,
+          [claim.id, this.workerId, claim.outbox_event_id, result.messageId],
+        );
+        if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
+        else { this.sent += 1; this.lastErrorCode = null; }
+      } else {
+        const code = result.dropReason.code.slice(0, 80);
+        const updated = await this.pool.query(
+          `UPDATE response_send_intents
+              SET status = 'dropped', last_error_code = $4,
+                  lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+            WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+              AND lease_until > NOW() AND outbox_event_id = $3`,
           [claim.id, this.workerId, claim.outbox_event_id, code],
         );
-        if (updated.rowCount === 1) this.unknown += 1;
-        this.lastErrorCode = code;
+        if (updated.rowCount !== 1) this.lastErrorCode = 'dispatch_lease_lost';
+        else { this.dropped += 1; this.lastErrorCode = code; }
       }
-    } finally {
-      this.inFlight = false;
+    } catch (error) {
+      const queueError = error instanceof TwitchChatSendQueueError ? error.code : null;
+      const definitelyBeforeTransport =
+        queueError === 'rate_limit_unavailable' ||
+        (!dispatchStarted && (
+          queueError === 'closed' ||
+          queueError === 'cancelled' ||
+          queueError === 'queue_full'
+        ));
+
+      if (definitelyBeforeTransport) {
+        const code = queueError === 'rate_limit_unavailable'
+          ? 'rate_limit_unavailable'
+          : queueError === 'queue_full' ? 'send_queue_full' : 'runtime_stopping';
+        await this.returnToPending(claim, code);
+        return;
+      }
+
+      // Once the transport handoff callback ran, an abort/error is ambiguous:
+      // Twitch may have accepted the message. Never automatically retry it.
+      const code = safeErrorCode(error);
+      const updated = await this.pool.query(
+        `UPDATE response_send_intents
+            SET status = 'unknown', last_error_code = $4,
+                lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+          WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+            AND outbox_event_id = $3`,
+        [claim.id, this.workerId, claim.outbox_event_id, code],
+      );
+      if (updated.rowCount === 1) this.unknown += 1;
+      this.lastErrorCode = code;
     }
+  }
+
+  private async returnToPending(
+    claim: ClaimedIntent,
+    errorCode: string,
+  ): Promise<void> {
+    const updated = await this.pool.query(
+      `UPDATE response_send_intents
+          SET status = 'pending', attempt_count = 0,
+              last_error_code = $4, lease_owner = NULL, lease_until = NULL,
+              dispatch_started_at = NULL, updated_at = NOW()
+        WHERE id = $1 AND status = 'dispatching' AND lease_owner = $2
+          AND outbox_event_id = $3`,
+      [claim.id, this.workerId, claim.outbox_event_id, errorCode],
+    );
+    this.lastErrorCode = updated.rowCount === 1 ? errorCode : 'dispatch_lease_lost';
   }
 
   private async claim(session: RuntimeSessionIdentity): Promise<ClaimedIntent | null> {

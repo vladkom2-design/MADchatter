@@ -95,3 +95,83 @@ test('returns a claimed response intent to pending when Redis rate reservation f
     lastErrorCode: 'rate_limit_unavailable',
   });
 });
+
+
+const claimedIntentFixture = {
+  id: '00000000-0000-4000-8000-000000000020',
+  message: 'A response that is being claimed',
+  outbox_event_id: '00000000-0000-4000-8000-000000000021',
+};
+
+function createClaimedIntentPool(afterCommit?: () => void): {
+  pool: Pool;
+  updates: string[];
+} {
+  const updates: string[] = [];
+  const client = {
+    async query(sql: string) {
+      if (sql.includes('SELECT intent.id')) {
+        return { rows: [claimedIntentFixture], rowCount: 1 };
+      }
+      if (sql.includes("SET status = 'dispatching'")) {
+        return { rows: [{ id: claimedIntentFixture.id }], rowCount: 1 };
+      }
+      if (sql === 'COMMIT') afterCommit?.();
+      return { rows: [], rowCount: 1 };
+    },
+    release() {},
+  };
+  const pool = {
+    connect: async () => client,
+    async query(sql: string) {
+      updates.push(sql);
+      return { rows: [], rowCount: 1 };
+    },
+  } as unknown as Pool;
+  return { pool, updates };
+}
+
+test('releases a claimed intent when shutdown wins the race before transport handoff', async () => {
+  const controller = new AbortController();
+  const fixture = createClaimedIntentPool(() => controller.abort());
+  const queue = {
+    enqueue: async () => { throw new Error('transport must not be called'); },
+  } as unknown as TwitchChatSendQueue;
+  const dispatcher = new PostgresResponseIntentDispatcher(fixture.pool, 'runtime-worker');
+
+  await dispatcher.dispatchOne(identity, queue, controller.signal);
+
+  assert.equal(fixture.updates.length, 1);
+  assert.match(fixture.updates[0] ?? '', /SET status = 'pending', attempt_count = 0/);
+  assert.match(fixture.updates[0] ?? '', /dispatch_started_at = NULL/);
+  assert.deepEqual(dispatcher.getSnapshot(), {
+    inFlight: false, sent: 0, dropped: 0, unknown: 0, lastErrorCode: 'runtime_stopping',
+  });
+});
+
+test('requeues known pre-transport cancellation but keeps post-handoff cancellation unknown', async () => {
+  const before = createClaimedIntentPool();
+  const beforeQueue = {
+    enqueue: async () => { throw new TwitchChatSendQueueError('closed'); },
+  } as unknown as TwitchChatSendQueue;
+  const beforeDispatcher = new PostgresResponseIntentDispatcher(before.pool, 'runtime-worker');
+  await beforeDispatcher.dispatchOne(identity, beforeQueue);
+  assert.match(before.updates[0] ?? '', /SET status = 'pending', attempt_count = 0/);
+
+  const after = createClaimedIntentPool();
+  const afterQueue = {
+    enqueue: async (
+      _input: unknown,
+      options?: { onDispatchStart?: () => void },
+    ) => {
+      options?.onDispatchStart?.();
+      throw new TwitchChatSendQueueError('cancelled');
+    },
+  } as unknown as TwitchChatSendQueue;
+  const afterDispatcher = new PostgresResponseIntentDispatcher(after.pool, 'runtime-worker');
+  await afterDispatcher.dispatchOne(identity, afterQueue);
+  assert.match(after.updates[0] ?? '', /SET status = 'unknown'/);
+  assert.deepEqual(afterDispatcher.getSnapshot(), {
+    inFlight: false, sent: 0, dropped: 0, unknown: 1, lastErrorCode: 'cancelled',
+  });
+});

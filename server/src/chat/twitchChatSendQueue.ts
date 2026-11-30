@@ -57,6 +57,7 @@ interface QueueItem {
   abortListener?: () => void;
   active: boolean;
   settled: boolean;
+  onDispatchStart?: () => void;
 }
 
 const defaultRuntime: TwitchChatSendQueueRuntime = {
@@ -137,7 +138,7 @@ export class TwitchChatSendQueue {
 
   enqueue(
     input: TwitchChatSendInput,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; onDispatchStart?: () => void } = {},
   ): Promise<TwitchChatSendResult> {
     if (this.closed) return Promise.reject(new TwitchChatSendQueueError('closed'));
     if (!input || typeof input.message !== 'string' || input.message.trim().length === 0 ||
@@ -161,6 +162,7 @@ export class TwitchChatSendQueue {
         reject,
         active: false,
         settled: false,
+        ...(options.onDispatchStart ? { onDispatchStart: options.onDispatchStart } : {}),
       };
 
       if (options.signal) {
@@ -228,6 +230,9 @@ export class TwitchChatSendQueue {
 
         // A shared limiter records its reservation atomically before dispatch.
         if (!this.rateLimiter) this.dispatchedAt.push(this.now());
+        // This synchronous marker lets durable callers distinguish cancellation
+        // before transport handoff from an ambiguous abort after handoff.
+        try { item.onDispatchStart?.(); } catch { /* telemetry must not block sending */ }
         const result = await this.sendOperation(item.input, item.controller.signal);
         this.settleResolve(item, result);
       } catch (error) {

@@ -275,3 +275,56 @@ test('fails closed without calling Twitch when the shared rate limiter is unavai
   assert.equal(sends, 0);
   await queue.close();
 });
+
+
+test('marks the exact transport handoff after the shared rate slot is reserved', async () => {
+  const order: string[] = [];
+  const limiter = {
+    async waitForSlot() { order.push('slot_reserved'); },
+  };
+  const queue = new TwitchChatSendQueue(async (input) => {
+    order.push('transport');
+    return sent(input.message);
+  }, { minIntervalMs: 0 }, fakeClock().runtime, limiter);
+
+  const result = await queue.enqueue({ message: 'handoff' }, {
+    onDispatchStart: () => order.push('handoff'),
+  });
+
+  assert.equal(result.status, 'sent');
+  assert.deepEqual(order, ['slot_reserved', 'handoff', 'transport']);
+  await queue.close();
+});
+
+test('does not report transport handoff when cancellation occurs during shared rate wait', async () => {
+  const entered = deferred<void>();
+  let handoffReported = false;
+  const limiter = {
+    async waitForSlot(signal: AbortSignal) {
+      entered.resolve(undefined);
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = () => {
+          signal.removeEventListener('abort', onAbort);
+          reject(new Error('reservation wait aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+    },
+  };
+  const queue = new TwitchChatSendQueue(async () => sent('unexpected'), {
+    minIntervalMs: 0,
+  }, fakeClock().runtime, limiter);
+  const controller = new AbortController();
+  const result = queue.enqueue({ message: 'cancel during reservation' }, {
+    signal: controller.signal,
+    onDispatchStart: () => { handoffReported = true; },
+  });
+
+  await entered.promise;
+  controller.abort();
+  await assert.rejects(result,
+    (error: unknown) => error instanceof TwitchChatSendQueueError && error.code === 'cancelled');
+  assert.equal(handoffReported, false);
+  await queue.close();
+});

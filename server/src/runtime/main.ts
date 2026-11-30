@@ -54,6 +54,7 @@ interface ActiveRuntimeSession {
   consumer: TwitchChatStreamConsumer;
   sendQueue: TwitchChatSendQueue;
   responseIntentDispatcher: PostgresResponseIntentDispatcher;
+  responseIntentAbortController: AbortController;
   responseIntentTimer: NodeJS.Timeout;
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
@@ -259,13 +260,21 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     );
     clearInterval(session.responseIntentTimer);
     clearInterval(session.applicationTimer);
-    await session.streamMetadataPoller.stop().catch(() => undefined);
     session.applicationAbortController.abort();
+    session.responseIntentAbortController.abort();
+
+    // Stop outbound work first. This prevents a stale Runtime owner from
+    // continuing to send while slower media/EventSub/application shutdown runs.
+    await session.sendQueue.close().catch(() => undefined);
+    await session.responseIntentDispatcher.waitForIdle();
+
+    await Promise.all([
+      session.eventSub.stop().catch(() => undefined),
+      session.consumer.stop().catch(() => undefined),
+      session.streamMetadataPoller.stop().catch(() => undefined),
+    ]);
     await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
     await session.applicationOutboxConsumer.waitForIdle();
-    await session.sendQueue.close().catch(() => undefined);
-    await session.eventSub.stop().catch(() => undefined);
-    await session.consumer.stop().catch(() => undefined);
     clearInterval(session.heartbeatTimer);
     if (releaseLease) {
       await session.repository.release(session.identity, reason).catch((error: unknown) => {
@@ -342,6 +351,7 @@ async function startRuntimeSession(): Promise<void> {
         env.AI_APPLICATION_ENABLED && env.AI_APPLICATION_MODE === 'active',
       );
       const applicationAbortController = new AbortController();
+      const responseIntentAbortController = new AbortController();
       const streamMetadataRepository = new PostgresChannelStreamMetadataRepository(pool);
       const streamMetadataClient = new TwitchHelixStreamMetadataClient({
         clientId: env.TWITCH_CLIENT_ID,
@@ -614,7 +624,9 @@ async function startRuntimeSession(): Promise<void> {
       const responseIntentTimer = setInterval(() => {
         const current = activeSession;
         if (!current || current.identity.id !== identity.id) return;
-        void current.responseIntentDispatcher.dispatchOne(identity, sendQueue).catch((error: unknown) => {
+        void current.responseIntentDispatcher.dispatchOne(
+          identity, sendQueue, responseIntentAbortController.signal,
+        ).catch((error: unknown) => {
           logger.warn(
             { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'response_dispatch_failed' },
             'Не удалось обработать durable response intent; запись останется доступной для безопасного восстановления',
@@ -630,6 +642,7 @@ async function startRuntimeSession(): Promise<void> {
         consumer,
         sendQueue,
         responseIntentDispatcher,
+        responseIntentAbortController,
         responseIntentTimer,
         applicationOutboxConsumer,
         applicationAbortController,
