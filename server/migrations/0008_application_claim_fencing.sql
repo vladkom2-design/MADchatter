@@ -1,0 +1,28 @@
+-- Stage 9.3d: fence every outbox consumer delivery attempt independently
+-- of process-level worker_id. Legacy in-flight rows cannot prove which attempt
+-- owns them, so they are returned to pending for safe redelivery.
+ALTER TABLE outbox_consumer_deliveries
+  ADD COLUMN claim_token UUID,
+  ADD COLUMN lease_epoch BIGINT NOT NULL DEFAULT 0;
+
+UPDATE outbox_consumer_deliveries
+   SET status = 'pending',
+       available_at = clock_timestamp(),
+       lease_owner = NULL,
+       lease_until = NULL,
+       claim_token = NULL,
+       updated_at = clock_timestamp()
+ WHERE status = 'processing';
+
+ALTER TABLE outbox_consumer_deliveries
+  ADD CONSTRAINT outbox_consumer_deliveries_claim_fence_check
+  CHECK (
+    (status = 'processing' AND lease_owner IS NOT NULL AND lease_until IS NOT NULL
+      AND claim_token IS NOT NULL AND lease_epoch >= 1)
+    OR
+    (status <> 'processing' AND lease_owner IS NULL AND lease_until IS NULL AND claim_token IS NULL)
+  );
+
+ALTER TABLE outbox_consumer_deliveries
+  ADD CONSTRAINT outbox_consumer_deliveries_lease_epoch_check
+  CHECK (lease_epoch >= 0);

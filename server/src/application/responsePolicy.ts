@@ -680,13 +680,14 @@ export class ResponsePolicyApplicationService {
     safeWorkerId(workerId);
   }
 
-  async process(context: ChannelContext, signal?: AbortSignal): Promise<ResponseApplicationResult> {
+  async process(context: ChannelContext, signal?: AbortSignal, attemptWorkerId = this.workerId): Promise<ResponseApplicationResult> {
+    const workerId = safeWorkerId(attemptWorkerId);
     const claim = await this.decisions.beginEvaluation({
       eventId: context.event.id,
       sessionId: context.session.id,
       generation: context.session.generation,
       broadcasterUserId: context.channel.broadcasterId,
-      workerId: this.workerId,
+      workerId,
     });
     if (claim.status === 'in_progress') throw new ResponseEvaluationInProgressError();
     if (claim.status !== 'claimed') return { status: 'not_claimed', claim };
@@ -694,11 +695,11 @@ export class ResponsePolicyApplicationService {
     try {
       const pipeline = await this.pipeline.process(context, signal);
       const persistence = await this.decisions.completeEvaluation({
-        context, result: pipeline, workerId: this.workerId,
+        context, result: pipeline, workerId,
       });
       return { status: 'evaluated', pipeline, persistence };
     } catch (error) {
-      await this.decisions.markIndeterminate(context.event.id, this.workerId);
+      await this.decisions.markIndeterminate(context.event.id, workerId);
       throw error;
     }
   }

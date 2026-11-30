@@ -9,7 +9,7 @@ import {
   DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
 } from './channelDecisionPipeline.js';
 import { ChannelContextAssembler } from './channelContextAssembler.js';
-import { PostgresOutboxDispatcher, type OutboxDispatchBatchResult, type OutboxDispatchEvent } from './outboxDispatcher.js';
+import { PostgresOutboxDispatcher, type OutboxDispatchBatchResult, type OutboxDispatchContext, type OutboxDispatchEvent } from './outboxDispatcher.js';
 import { ResponseDecisionRepository, ResponsePolicyApplicationService } from './responsePolicy.js';
 
 const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
@@ -130,7 +130,7 @@ export class ChannelDecisionOutboxConsumer {
   dispatchOnce(signal: AbortSignal): Promise<OutboxDispatchBatchResult> {
     if (this.inFlight) return this.inFlight;
     const task = this.dispatcher.dispatchBatch(
-      (event, context) => this.handleEvent(event, context.signal),
+      (event, context) => this.handleEvent(event, context),
       signal,
     ).then((result) => {
       this.lastBatch = result;
@@ -171,7 +171,8 @@ export class ChannelDecisionOutboxConsumer {
     };
   }
 
-  private async handleEvent(event: OutboxDispatchEvent, signal: AbortSignal): Promise<void> {
+  private async handleEvent(event: OutboxDispatchEvent, dispatchContext: OutboxDispatchContext): Promise<void> {
+    const signal = dispatchContext.signal;
     // Events outside this Runtime generation are acknowledged without a model
     // call; the aggregate filter already excludes other channels/sessions.
     if (!generationMatches(event, this.options.session)) return;
@@ -206,6 +207,10 @@ export class ChannelDecisionOutboxConsumer {
         context.streamMedia = { transcript: [] };
       }
     }
-    await this.application.process(context, signal);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dispatchContext.claimToken) || !/^[1-9][0-9]*$/.test(dispatchContext.leaseEpoch)) {
+      throw new Error('Invalid application delivery claim identity');
+    }
+    const attemptOwnerId = 'application-attempt:' + dispatchContext.claimToken + ':' + dispatchContext.leaseEpoch;
+    await this.application.process(context, signal, attemptOwnerId);
   }
 }

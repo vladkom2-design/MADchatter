@@ -12,6 +12,7 @@ const outboxDeliveryMigrationPath = join(currentDirectory, '../../migrations/000
 const responsePolicyMigrationPath = join(currentDirectory, '../../migrations/0005_response_policy_delivery.sql');
 const streamMetadataMigrationPath = join(currentDirectory, '../../migrations/0006_channel_stream_metadata.sql');
 const workloadLeaseMigrationPath = join(currentDirectory, '../../migrations/0007_runtime_workload_leases.sql');
+const applicationClaimFencingMigrationPath = join(currentDirectory, '../../migrations/0008_application_claim_fencing.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -154,4 +155,18 @@ test('Runtime workload lease migration and Drizzle schema persist monotonic, fen
   assert.ok(drizzleSchema.includes("primaryKey({ name: 'runtime_workload_lease_counters_pkey'"));
   assert.ok(drizzleSchema.includes("uniqueIndex('runtime_workload_lease_one_owner_uq')"));
   assert.ok(drizzleSchema.includes("check('runtime_workload_lease_fence_check'"));
+});
+
+
+test('Application outbox claims use per-attempt tokens and monotonic lease epochs', async () => {
+  const sql = await readFile(applicationClaimFencingMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  assert.ok(sql.includes('ADD COLUMN claim_token UUID'));
+  assert.ok(sql.includes('ADD COLUMN lease_epoch BIGINT NOT NULL DEFAULT 0'));
+  assert.ok(sql.includes("WHERE status = 'processing'"), 'legacy in-flight deliveries are reset before the stronger lease constraint is installed');
+  assert.ok(sql.includes('outbox_consumer_deliveries_claim_fence_check'));
+  assert.ok(sql.includes('claim_token IS NOT NULL AND lease_epoch >= 1'));
+  assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
+  assert.ok(drizzleSchema.includes("leaseEpoch: bigint('lease_epoch', { mode: 'bigint' })"));
+  assert.ok(drizzleSchema.includes('outbox_consumer_deliveries_lease_epoch_check'));
 });

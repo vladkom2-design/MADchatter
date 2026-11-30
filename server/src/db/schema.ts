@@ -148,6 +148,8 @@ export const outboxConsumerDeliveries = pgTable('outbox_consumer_deliveries', {
   availableAt: timestamp('available_at', { withTimezone: true }).notNull().defaultNow(),
   leaseOwner: text('lease_owner'),
   leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  claimToken: uuid('claim_token'),
+  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default(sql`0`),
   deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   deadLetteredAt: timestamp('dead_lettered_at', { withTimezone: true }),
   lastErrorCode: text('last_error_code'),
@@ -161,7 +163,8 @@ export const outboxConsumerDeliveries = pgTable('outbox_consumer_deliveries', {
     .where(sql`\${table.status} = 'processing'`),
   check('outbox_consumer_deliveries_status_check', sql`\${table.status} IN ('pending', 'processing', 'delivered', 'dead_letter')`),
   check('outbox_consumer_deliveries_attempt_count_check', sql`\${table.attemptCount} >= 0`),
-  check('outbox_consumer_deliveries_lease_check', sql`(\${table.status} = 'processing' AND \${table.leaseOwner} IS NOT NULL AND \${table.leaseUntil} IS NOT NULL) OR (\${table.status} <> 'processing' AND \${table.leaseOwner} IS NULL AND \${table.leaseUntil} IS NULL)`),
+  check('outbox_consumer_deliveries_lease_check', sql`(\${table.status} = 'processing' AND \${table.leaseOwner} IS NOT NULL AND \${table.leaseUntil} IS NOT NULL AND \${table.claimToken} IS NOT NULL AND \${table.leaseEpoch} >= 1) OR (\${table.status} <> 'processing' AND \${table.leaseOwner} IS NULL AND \${table.leaseUntil} IS NULL AND \${table.claimToken} IS NULL)`),
+  check('outbox_consumer_deliveries_lease_epoch_check', sql`\${table.leaseEpoch} >= 0`),
   check('outbox_consumer_deliveries_delivered_check', sql`(\${table.status} = 'delivered' AND \${table.deliveredAt} IS NOT NULL) OR (\${table.status} <> 'delivered' AND \${table.deliveredAt} IS NULL)`),
   check('outbox_consumer_deliveries_dead_letter_check', sql`(\${table.status} = 'dead_letter' AND \${table.deadLetteredAt} IS NOT NULL) OR (\${table.status} <> 'dead_letter' AND \${table.deadLetteredAt} IS NULL)`),
 ]);
