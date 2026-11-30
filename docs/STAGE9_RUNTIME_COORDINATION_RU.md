@@ -102,7 +102,7 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 4. **9.3e — Sender architecture. Следующий.** Durable ordered queue для manual и AI send intents per bot ID до допуска нескольких send owners.
 5. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
 
-До завершения 9.3/9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
+До завершения 9.3e и 9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
 
 
 ## Реализация Stage 9.3a — PostgreSQL Workload Lease Primitive
@@ -127,3 +127,18 @@ Redis Stream envelope теперь содержит parent session identity, chi
 Первичная acceptance реализации: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694) на code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b`. Финальная полная регрессионная проверка branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e`: [GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473), 254/254 Server unit tests и 16/16 PostgreSQL/Redis integration tests, typecheck/build, Docker integration images, семь миграций с идемпотентным rerun, 15 Foundation tables и API/Runtime readiness. Подробные контракты и regression cases перечислены в [Stage 9.3b implementation/acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 
 Stage 9.3b не включает Media Worker, application worker или sender ownership и не разрешает active-active. Media Worker принят отдельно в 9.3c, application worker claims — в 9.3d; sender ownership остаётся следующим slice 9.3e. Active-active остаётся выключенным до 9.4.
+
+
+## Реализация Stage 9.3d — Application Worker Claims
+
+Stage 9.3d принят. Migration 0008 добавляет per-delivery UUID claim token и монотонный BIGINT lease epoch, backfill-ит epoch из attempt_count и переводит legacy processing rows в pending. Предыдущие незавершённые Response Policy evaluations переводятся в indeterminate, чтобы старый Runtime не мог завершить их после upgrade и не вызвал повтор provider request.
+
+Dispatcher повторно проверяет claim перед handler и автоматически продлевает live lease во время длительной обработки. Ack, retry, release и renew сверяют consumer/event/worker/token/epoch и DB-time expiry; stale same-worker handler не может затронуть следующую попытку. При потере authority или ошибке renewal handler получает AbortSignal. Response Policy evaluation owner включает token и epoch конкретной delivery attempt; per-channel budget lock сохраняется, global application lock не вводится. Evaluation lease 10 минут покрывает два последовательных provider calls, каждый с максимальным AI_TIMEOUT_MS 180 секунд.
+
+Подробные контракты, upgrade semantics и failure guarantees: [Stage 9.3d Application Worker Claims acceptance record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
+
+Acceptance:
+- [CI #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039): Server 261/261 unit tests; PostgreSQL/Redis integration 19/19; typecheck/build; migration 0008 apply/idempotency; API/Runtime readiness.
+- [CI #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050): те же Server и PostgreSQL/Redis/Compose checks на final code HEAD e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6 после увеличения Response Policy evaluation lease; aggregate Validate server Foundation — success.
+
+Stage 9.3d не реализует durable sender ordering. Следующий slice — 9.3e; Stage 9.4 multi-worker failure/chaos acceptance остаётся обязательным.
