@@ -72,6 +72,34 @@ test('PostgreSQL workload leases serialize owners, fence stale grants and remain
   channelId = firstSession.channelId;
   assert.equal(firstSession.generation, 1);
 
+  // The media worker uses the same durable child-grant primitive as EventSub,
+  // but owns a separate singleton workload lane for this channel.
+  const mediaLease = await workloads.claim({
+    session: firstSession,
+    workloadType: 'media_capture',
+    ownerId: 'media-worker-a-' + suffix,
+    leaseTtlMs: 30_000,
+  });
+  assert.ok(mediaLease);
+  assert.equal(mediaLease.workloadType, 'media_capture');
+  assert.equal(mediaLease.fencingToken, '1');
+  assert.equal(await workloads.isCurrent(mediaLease), true);
+
+  const renewedMediaLease = await workloads.renew(mediaLease, 30_000);
+  assert.ok(renewedMediaLease);
+  assert.equal(renewedMediaLease.status, 'active');
+  assert.equal(await workloads.isCurrent(renewedMediaLease), true);
+
+  assert.equal(await workloads.beginDrain(renewedMediaLease), true);
+  assert.equal(await workloads.isCurrent(renewedMediaLease), false, 'draining blocks new media operations');
+  assert.equal(await workloads.claim({
+    session: firstSession,
+    workloadType: 'media_capture',
+    ownerId: 'media-worker-b-' + suffix,
+  }), null, 'draining media owner still excludes a replacement');
+  assert.equal(await workloads.release(renewedMediaLease), true);
+  assert.equal(await workloads.release(renewedMediaLease), false, 'media grant release is terminal');
+
   const ownerA = 'eventsub-worker-a-' + suffix;
   const ownerB = 'eventsub-worker-b-' + suffix;
   const simultaneous = await Promise.all([
@@ -260,4 +288,14 @@ test('PostgreSQL workload leases serialize owners, fence stale grants and remain
     [channelId, 'eventsub_ingress'],
   );
   assert.equal(counter.rows[0]?.last_fencing_token, '4');
+
+  const mediaHistory = await pool.query<{ status: string; fencing_token: string }>(
+    'SELECT status, fencing_token FROM runtime_workload_lease_grants ' +
+      'WHERE channel_id = $1 AND workload_type = $2 ORDER BY fencing_token',
+    [channelId, 'media_capture'],
+  );
+  assert.deepEqual(
+    mediaHistory.rows.map((row) => [row.fencing_token, row.status]),
+    [['1', 'released']],
+  );
 });
