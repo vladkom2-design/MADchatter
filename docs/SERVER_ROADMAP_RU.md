@@ -17,7 +17,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1 и 9.2 приняты; Stage 9.3a реализован, CI-приёмка ожидается** — PostgreSQL child workload lease primitive; workers ещё не переключены, active-active не включён |
+| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2 и 9.3a приняты** — PostgreSQL child workload lease primitive; worker-ы пока не переключены, active-active не включён; [CI #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226) |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 

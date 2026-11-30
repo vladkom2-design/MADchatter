@@ -1,8 +1,10 @@
 # Stage 9.3a — PostgreSQL Workload Lease Primitive
 
-Статус: **реализация добавлена; обязательная CI-приёмка ожидается**.  
+Статус: **принят; code + CI acceptance подтверждены**.  
 Дата: 2026-11-30  
-Базовый HEAD: ea283b8b2691621348bfcb9dba133a32b0e96ea8
+Code checkpoint: `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`  
+CI: [GitHub Actions #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226)  
+Design baseline: `ea283b8b2691621348bfcb9dba133a32b0e96ea8`
 
 ## 1. Цель и границы
 
@@ -107,6 +109,19 @@ PostgreSQL integration test использует два параллельных
 - сохранение полной grant history и counter value.
 
 Workflow включает миграцию в idempotency check, integration test в список PostgreSQL/Redis tests и проверяет **7 migrations / 15 Foundation tables**.
+
+### Подтверждённая CI-приёмка
+
+На checkpoint `7af75c7ddf738f65de91b1e91f45402e6a7c1b85` CI #209 завершился `success`:
+- Server typecheck и production build — success;
+- Server unit tests — **253 passed / 0 failed**;
+- PostgreSQL/Redis integration — **16 passed / 0 failed**, включая workload lease concurrency/fencing и parent heartbeat lock-wait regression;
+- Compose image build, PostgreSQL/Redis startup, migration apply и idempotent rerun — success;
+- API/Runtime containers и readiness — success;
+- PostgreSQL подтвердил 7 migration records и 15 Foundation tables;
+- aggregate `Validate server Foundation` — success.
+
+Dashboard и Media Worker jobs были skipped в финальном run #209, поскольку после исправления менялся только Server. Предыдущий run #208 первоначально выбрал полный набор областей: Media Worker прошёл, но Server typecheck и Docker image build integration остановились на той же неподдерживаемой Drizzle BIGINT mode, а Dashboard был отменён после push исправления. Приёмка Stage 9.3a опирается на завершённые выбранные checks run #209: Server и реальную PostgreSQL/Redis/Compose integration.
 
 ## 6. Явно не входит в Stage 9.3a
 

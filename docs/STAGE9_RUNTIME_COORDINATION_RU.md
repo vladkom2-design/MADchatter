@@ -1,9 +1,11 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1 и 9.2 приняты; 9.3a реализован, CI-приёмка ожидается**.
+Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a приняты**.
 
-Code checkpoint: `3e125ff52a400ded3a6da9b75524b4d4ecad6d94`  
-CI: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
+Последний code checkpoint: `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`  
+CI: [GitHub Actions #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226)
+
+Историческая проверка Stage 9.1: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
 Дата: 2026-11-30
 
 ## Цель Stage 9
@@ -91,10 +93,11 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 
 ## Следующие срезы Stage 9
 
-1. **9.3a — PostgreSQL workload lease primitive:** migration, repository, parent-session validation, monotonic fence, drain/release и history; пока без включения worker consumers.
-2. **9.3b–9.3c — EventSub/Redis envelope и Media Worker fencing:** передача grant identity, проверка старых callback, identity-scoped stop и restart validation.
-3. **9.3d–9.3e — Application claims и send lane:** per-attempt claim token для outbox delivery; durable ordered sender queue per bot ID только перед несколькими send owners.
-4. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
+1. **9.3b — EventSub + Redis envelope:** child grant для ingress, передача fence через publisher/stream consumer/PostgreSQL pipeline, graceful handoff и late callback validation.
+2. **9.3c — Media Worker fencing:** identity-scoped stop, grant identity на каждом endpoint, проверка PostgreSQL authority после process restart, stale start/heartbeat/transcript/frame/stop regression tests.
+3. **9.3d — Application worker claims:** per-attempt claim token/lease epoch и lease-safe ack/retry/release без global application lock.
+4. **9.3e — Sender architecture:** durable ordered queue для manual и AI send intents per bot ID до допуска нескольких send owners.
+5. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
 
 До завершения 9.3/9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
 
@@ -107,4 +110,6 @@ Repository проверяет точную parent session identity, running stat
 
 В этой реализации разрешены singleton workload types eventsub_ingress, stream_metadata и media_capture. Примитив пока не подключён к worker-ам: EventSub/Redis envelope, Media Worker API fencing и application/sender integration остаются следующими отдельными slices.
 
-Текущая проверка Stage 9.3a включает unit tests и PostgreSQL integration test с конкурентным claim, expiry, drain, stale owner, parent loss и fence continuity между session generations. CI acceptance и точный run ID будут добавлены после завершения обязательного workflow. См. [подробную спецификацию Stage 9.3a](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
+Stage 9.3a принят по [CI #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226) на checkpoint `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`. Подтверждены 253/253 Server unit tests, 16/16 PostgreSQL/Redis integration tests, typecheck, production build, Docker image build, применение и идемпотентный rerun семи миграций, запуск API/Runtime readiness и 15 Foundation tables. Отдельный workload lease integration test завершился `ok`; тест также подтвердил, что parent heartbeat не продлевает session lease после ожидания row lock дольше её срока.
+
+Примитив остаётся не подключён к worker-ам. См. [подробную спецификацию и acceptance record Stage 9.3a](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
