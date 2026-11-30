@@ -286,3 +286,12 @@ Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [G
 Runtime теперь резервирует исходящий send slot через Redis Lua script с Redis server time и общим key по Twitch bot user ID. Лимиты остались 1 message / 1 second и 20 / 30 seconds; три независимых Redis clients проверяются интеграционным тестом. Если Redis не отвечает, Runtime возвращает безопасный 503 и не обращается к Twitch sender. Durable AI intent можно вернуть в pending только при таком известном pre-network отказе; результаты уже начатых send requests остаются one-shot/unknown при неопределённости.
 
 Это не включает active-active Runtime: PostgreSQL session lease по-прежнему ограничивает одну активную Runtime session на канал. Redis хранит rate reservations, а не содержимое чата; state сохраняется при Runtime restart, пока сохраняется общий Redis dataset. См. docs/STAGE8_DISTRIBUTED_SEND_RATE_RU.md.
+
+
+## PostgreSQL child workload leases — Stage 9.3a
+
+Migration 0007_runtime_workload_leases.sql добавляет persistent fencing counters и grant history для singleton child workloads. Repository: src/chat/runtime/workloadLeaseRepository.ts.
+
+The primitive supports eventsub_ingress, stream_metadata and media_capture, and exposes claim, renew, beginDrain, release and isCurrent. Every child grant is bound to the exact active channel_sessions parent generation and Twitch account state. Child TTL is capped by the parent expiry; stale grants cannot be renewed or release a later owner. Fencing tokens are PostgreSQL BIGINT decimal strings and remain monotonic across parent session generations.
+
+This primitive is intentionally **not wired into production workers yet**. EventSub propagation, Media Worker endpoint validation and other workload integrations belong to the following Stage 9.3 slices. See [Stage 9.3a implementation and acceptance record](../docs/STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).

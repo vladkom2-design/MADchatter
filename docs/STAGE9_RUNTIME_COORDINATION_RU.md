@@ -1,6 +1,6 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1 и 9.2 приняты (9.1 — код/CI, 9.2 — workload ownership design)**.
+Статус: **Stage 9 в работе; Slices 9.1 и 9.2 приняты; 9.3a реализован, CI-приёмка ожидается**.
 
 Code checkpoint: `3e125ff52a400ded3a6da9b75524b4d4ecad6d94`  
 CI: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
@@ -97,3 +97,14 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 4. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
 
 До завершения 9.3/9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
+
+
+## Реализация Stage 9.3a — PostgreSQL Workload Lease Primitive
+
+Stage 9.3a добавляет migration 0007_runtime_workload_leases.sql, Drizzle schema и RuntimeWorkloadLeaseRepository. Новая модель хранит monotonic BIGINT fence на (channel_id, workload_type) и отдельную history запись на каждую выдачу. Partial unique index допускает только одну active/draining child lease.
+
+Repository проверяет точную parent session identity, running state, DB lease expiry и активность Twitch account. Child expiry ограничен parent expiry. Истёкшая выдача не продлевается; потеря parent authority отзывает child grant. Drain блокирует новые операции, но позволяет продлевать текущую lease до завершения in-flight работы. Старые grants и fences сохраняются.
+
+В этой реализации разрешены singleton workload types eventsub_ingress, stream_metadata и media_capture. Примитив пока не подключён к worker-ам: EventSub/Redis envelope, Media Worker API fencing и application/sender integration остаются следующими отдельными slices.
+
+Текущая проверка Stage 9.3a включает unit tests и PostgreSQL integration test с конкурентным claim, expiry, drain, stale owner, parent loss и fence continuity между session generations. CI acceptance и точный run ID будут добавлены после завершения обязательного workflow. См. [подробную спецификацию Stage 9.3a](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).

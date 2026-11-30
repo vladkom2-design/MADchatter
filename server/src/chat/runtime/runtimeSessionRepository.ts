@@ -91,7 +91,7 @@ export class RuntimeSessionRepository {
          DO UPDATE SET
            login = EXCLUDED.login,
            display_name = EXCLUDED.display_name,
-           updated_at = NOW()
+           updated_at = CLOCK_TIMESTAMP()
          RETURNING id`,
         [input.broadcasterUserId, input.channelLogin, input.channelDisplayName],
       );
@@ -108,7 +108,7 @@ export class RuntimeSessionRepository {
            FROM channel_sessions
           WHERE twitch_account_id = $1
             AND desired_state = 'running'
-            AND lease_until > NOW()
+            AND lease_until > CLOCK_TIMESTAMP()
           FOR UPDATE`,
         [input.twitchAccountId],
       );
@@ -124,7 +124,7 @@ export class RuntimeSessionRepository {
       const existing = await client.query<SessionRow>(
         `SELECT id, channel_id, twitch_account_id, generation,
                 lease_owner, lease_until, desired_state,
-                (lease_until > NOW()) AS lease_active
+                (lease_until > CLOCK_TIMESTAMP()) AS lease_active
            FROM channel_sessions
           WHERE channel_id = $1
           ORDER BY generation DESC, created_at DESC
@@ -165,10 +165,10 @@ export class RuntimeSessionRepository {
               SET desired_state = 'stopped',
                   runtime_status = 'stopped',
                   chat_status = 'disconnected',
-                  stopped_at = COALESCE(lease_until, NOW()),
-                  updated_at = NOW(),
+                  stopped_at = COALESCE(lease_until, CLOCK_TIMESTAMP()),
+                  updated_at = CLOCK_TIMESTAMP(),
                   last_error_code = 'lease_expired',
-                  last_error_at = NOW()
+                  last_error_at = CLOCK_TIMESTAMP()
             WHERE id = $1 AND generation = $2`,
           [current.id, Number(current.generation)],
         );
@@ -187,7 +187,7 @@ export class RuntimeSessionRepository {
          )
          VALUES (
            $1, $2, 'running', 'starting', 'connecting', $3, $4,
-           NOW() + ($5::bigint * INTERVAL '1 millisecond'), NOW(), NOW()
+           CLOCK_TIMESTAMP() + ($5::bigint * INTERVAL '1 millisecond'), CLOCK_TIMESTAMP(), CLOCK_TIMESTAMP()
          )
          RETURNING id, channel_id, twitch_account_id, generation,
                    lease_owner, lease_until, desired_state`,
@@ -232,15 +232,15 @@ export class RuntimeSessionRepository {
     try {
       const result = await this.pool.query(
         `UPDATE channel_sessions AS session
-            SET lease_until = NOW() + ($4::bigint * INTERVAL '1 millisecond'),
-                last_heartbeat_at = NOW(),
-                updated_at = NOW()
+            SET lease_until = CLOCK_TIMESTAMP() + ($4::bigint * INTERVAL '1 millisecond'),
+                last_heartbeat_at = CLOCK_TIMESTAMP(),
+                updated_at = CLOCK_TIMESTAMP()
            FROM twitch_accounts AS account
           WHERE session.id = $1
             AND session.generation = $2
             AND session.lease_owner = $3
             AND session.desired_state = 'running'
-            AND session.lease_until > NOW()
+            AND session.lease_until > CLOCK_TIMESTAMP()
             AND account.id = session.twitch_account_id
             AND account.revoked_at IS NULL
             AND account.auth_status = 'active'`,
@@ -264,13 +264,13 @@ export class RuntimeSessionRepository {
             SET runtime_status = $4,
                 chat_status = $5,
                 last_error_code = $6,
-                last_error_at = CASE WHEN $6::text IS NULL THEN last_error_at ELSE NOW() END,
-                updated_at = NOW()
+                last_error_at = CASE WHEN $6::text IS NULL THEN last_error_at ELSE CLOCK_TIMESTAMP() END,
+                updated_at = CLOCK_TIMESTAMP()
           WHERE id = $1
             AND generation = $2
             AND lease_owner = $3
             AND desired_state = 'running'
-            AND lease_until > NOW()`,
+            AND lease_until > CLOCK_TIMESTAMP()`,
         [session.id, session.generation, session.leaseOwner, runtimeStatus, chatStatus, errorCode ?? null],
       );
       return result.rowCount === 1;
@@ -288,8 +288,8 @@ export class RuntimeSessionRepository {
             SET desired_state = 'stopped',
                 runtime_status = 'stopped',
                 chat_status = 'disconnected',
-                stopped_at = LEAST(NOW(), lease_until),
-                updated_at = NOW()
+                stopped_at = LEAST(CLOCK_TIMESTAMP(), lease_until),
+                updated_at = CLOCK_TIMESTAMP()
           WHERE id = $1
             AND generation = $2
             AND lease_owner = $3

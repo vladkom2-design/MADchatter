@@ -263,4 +263,56 @@ export const channelStreamSnapshots = pgTable('channel_stream_snapshots', {
   check('channel_stream_snapshots_stream_shape_check', sql`(${table.streamStatus} = 'live' AND ${table.streamId} IS NOT NULL AND ${table.streamType} = 'live') OR (${table.streamStatus} = 'offline' AND ${table.streamId} IS NULL AND ${table.streamType} IS NULL AND ${table.streamTitle} IS NULL AND ${table.streamCategoryId} IS NULL AND ${table.streamCategoryName} IS NULL AND ${table.streamLanguage} IS NULL AND ${table.streamStartedAt} IS NULL AND ${table.viewerCount} IS NULL AND cardinality(${table.streamTags}) = 0)`),
 ]);
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };
+
+export const runtimeWorkloadLeaseCounters = pgTable('runtime_workload_lease_counters', {
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  workloadType: text('workload_type').notNull(),
+  lastFencingToken: bigint('last_fencing_token', { mode: 'string' }).notNull().default('0'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: 'runtime_workload_lease_counters_pkey', columns: [table.channelId, table.workloadType] }),
+  check('runtime_workload_lease_counters_workload_type_check', sql.raw("workload_type ~ '^[a-z][a-z0-9_]{0,63}$'")),
+  check('runtime_workload_lease_counters_fence_check', sql.raw('last_fencing_token >= 0')),
+]);
+
+export const runtimeWorkloadLeaseGrants = pgTable('runtime_workload_lease_grants', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  sessionId: uuid('session_id').notNull().references(() => channelSessions.id, { onDelete: 'restrict' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  workloadType: text('workload_type').notNull(),
+  ownerId: text('owner_id').notNull(),
+  parentLeaseOwner: text('parent_lease_owner').notNull(),
+  fencingToken: bigint('fencing_token', { mode: 'string' }).notNull(),
+  status: text('status').$type<'active' | 'draining' | 'released' | 'expired' | 'revoked'>().notNull().default('active'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }).notNull(),
+  acquiredAt: timestamp('acquired_at', { withTimezone: true }).notNull().defaultNow(),
+  drainStartedAt: timestamp('drain_started_at', { withTimezone: true }),
+  releasedAt: timestamp('released_at', { withTimezone: true }),
+  expiredAt: timestamp('expired_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('runtime_workload_lease_token_uq').on(table.channelId, table.workloadType, table.fencingToken),
+  uniqueIndex('runtime_workload_lease_one_owner_uq')
+    .on(table.channelId, table.workloadType)
+    .where(sql.raw("status IN ('active', 'draining')")),
+  index('runtime_workload_lease_session_fence_idx')
+    .on(table.sessionId, table.workloadType, table.fencingToken.desc()),
+  index('runtime_workload_lease_expiry_idx')
+    .on(table.leaseUntil)
+    .where(sql.raw("status IN ('active', 'draining')")),
+  check('runtime_workload_lease_generation_check', sql.raw('session_generation >= 1')),
+  check('runtime_workload_lease_workload_type_check', sql.raw("workload_type ~ '^[a-z][a-z0-9_]{0,63}$'")),
+  check('runtime_workload_lease_owner_check', sql.raw('length(btrim(owner_id)) BETWEEN 1 AND 200')),
+  check('runtime_workload_lease_parent_owner_check', sql.raw('length(btrim(parent_lease_owner)) BETWEEN 1 AND 200')),
+  check('runtime_workload_lease_fence_check', sql.raw('fencing_token > 0')),
+  check('runtime_workload_lease_status_check', sql.raw("status IN ('active', 'draining', 'released', 'expired', 'revoked')")),
+  check('runtime_workload_lease_active_drain_check', sql.raw("(status <> 'active' OR drain_started_at IS NULL) AND (status <> 'draining' OR drain_started_at IS NOT NULL)")),
+  check('runtime_workload_lease_released_check', sql.raw("(status = 'released' AND released_at IS NOT NULL) OR (status <> 'released' AND released_at IS NULL)")),
+  check('runtime_workload_lease_expired_check', sql.raw("(status = 'expired' AND expired_at IS NOT NULL) OR (status <> 'expired' AND expired_at IS NULL)")),
+  check('runtime_workload_lease_revoked_check', sql.raw("(status = 'revoked' AND revoked_at IS NOT NULL) OR (status <> 'revoked' AND revoked_at IS NULL)")),
+]);
+
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };

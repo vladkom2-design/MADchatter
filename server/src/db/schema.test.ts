@@ -11,6 +11,7 @@ const dashboardCursorMigrationPath = join(currentDirectory, '../../migrations/00
 const outboxDeliveryMigrationPath = join(currentDirectory, '../../migrations/0004_outbox_consumer_deliveries.sql');
 const responsePolicyMigrationPath = join(currentDirectory, '../../migrations/0005_response_policy_delivery.sql');
 const streamMetadataMigrationPath = join(currentDirectory, '../../migrations/0006_channel_stream_metadata.sql');
+const workloadLeaseMigrationPath = join(currentDirectory, '../../migrations/0007_runtime_workload_leases.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -131,4 +132,26 @@ test('Response policy migration persists unique decisions and one-shot send inte
   assert.ok(drizzleSchema.includes("pgTable('channel_decisions'"));
   assert.ok(drizzleSchema.includes("pgTable('response_send_intents'"));
   assert.ok(drizzleSchema.includes("check('response_send_intents_attempt_count_check'"));
+});
+
+
+test('Runtime workload lease migration and Drizzle schema persist monotonic, fenced child ownership history', async () => {
+  const sql = await readFile(workloadLeaseMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('CREATE TABLE runtime_workload_lease_counters'));
+  assert.ok(sql.includes('PRIMARY KEY (channel_id, workload_type)'));
+  assert.ok(sql.includes('last_fencing_token BIGINT NOT NULL DEFAULT 0'));
+  assert.ok(sql.includes('CREATE TABLE runtime_workload_lease_grants'));
+  assert.ok(sql.includes('CREATE UNIQUE INDEX runtime_workload_lease_token_uq'));
+  assert.ok(sql.includes('runtime_workload_lease_one_owner_uq'));
+  assert.ok(sql.includes("status IN ('active', 'draining')"));
+  assert.ok(sql.includes("status IN ('active', 'draining', 'released', 'expired', 'revoked')"));
+  assert.ok(sql.includes('session_id UUID NOT NULL REFERENCES channel_sessions(id) ON DELETE RESTRICT'));
+
+  assert.ok(drizzleSchema.includes("pgTable('runtime_workload_lease_counters'"));
+  assert.ok(drizzleSchema.includes("pgTable('runtime_workload_lease_grants'"));
+  assert.ok(drizzleSchema.includes("primaryKey({ name: 'runtime_workload_lease_counters_pkey'"));
+  assert.ok(drizzleSchema.includes("uniqueIndex('runtime_workload_lease_one_owner_uq')"));
+  assert.ok(drizzleSchema.includes("check('runtime_workload_lease_fence_check'"));
 });
