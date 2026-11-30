@@ -13,7 +13,8 @@ Slice 9.3b подключает PostgreSQL child workload lease `eventsub_ingres
 1. Runtime сначала claim-ит parent session, затем получает `eventsub_ingress` grant для точной пары channel/session/generation и owner ID `eventsub-<workerId>`. При конфликте child lease WebSocket не запускается.
 2. Один grant используется всем экземпляром `TwitchEventSubClient`, включая внутренний WebSocket reconnect/handoff. Смена транспортного соединения сама по себе не создаёт нового owner и не сбрасывает fence.
 3. Runtime heartbeat продлевает child lease только после успешного heartbeat parent session. Потеря child lease инициирует остановку локального EventSub owner.
-4. При shutdown Runtime синхронно прекращает приём новых WebSocket frames, затем фиксирует `beginDrain`. Очереди уже принятых chat/metadata callbacks завершаются с исходным временем получения; после этого consumer/poller останавливаются и child grant освобождается. Если drain не удалось подтвердить, PostgreSQL parent/child cutoffs всё равно остаются обязательной проверкой.
+4. При shutdown Runtime синхронно прекращает приём новых WebSocket frames, затем фиксирует `beginDrain`. Очереди уже принятых callbacks дренируются в пределах `processingDrainTimeoutMs` (по умолчанию 15 секунд; допустимая конфигурация — 100 мс–60 секунд), после чего consumer/poller останавливаются и child grant освобождается. Если drain не удалось подтвердить, PostgreSQL parent/child cutoffs всё равно остаются обязательной проверкой.
+5. Если callback не смог сохраниться ни в PostgreSQL, ни в Redis до drain deadline, EventSub abort-ит оставшуюся очередь. Chat callback пишет безопасную ошибку о недоступности обоих durable stores и завершается с `AbortError`; такой event нельзя считать сохранённым, а его последующий replay не гарантируется. Это ограниченная failure boundary для завершения shutdown, а не подтверждение доставки.
 
 ## Redis Stream envelope
 
@@ -60,3 +61,8 @@ CI использует синтетические EventSub/Redis events и те
 ## Следующий шаг
 
 **Stage 9.3c — Media Worker fencing.** Следующий срез должен сделать Media Worker stop identity-scoped, перенести grant identity через start/heartbeat/transcript/frame/stop API и подтвердить PostgreSQL authority после перезапуска процесса. До завершения 9.3c/9.3d/9.3e и Stage 9.4 active-active остаётся выключенным.
+
+
+### Ограничение при одновременной недоступности PostgreSQL и Redis
+
+Chat callback сначала пытается выполнить durable PostgreSQL handoff, затем использует Redis Stream как fallback. Повторы продолжаются, пока хотя бы одно хранилище не примет событие или пока EventSub не начнёт завершение. При остановке `TwitchEventSubClient.stop()` ждёт очереди в течение настроенного `processingDrainTimeoutMs` (default 15s, range 100ms–60s); после истечения срока оставшиеся callback queues отменяются. Если оба durable stores были недоступны на протяжении всего окна, событие остаётся неподтверждённым и может быть потеряно. Runtime логирует безопасный error code, но не делает вид, что callback был persisted. Это сознательный bounded-shutdown trade-off; отдельные outage/partition cases остаются предметом Stage 9.4.
