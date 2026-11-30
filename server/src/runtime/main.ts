@@ -54,11 +54,17 @@ interface EventSubWorkloadLeaseState {
   draining: boolean;
 }
 
+interface MediaCaptureWorkloadLeaseState {
+  lease: RuntimeWorkloadLease;
+  draining: boolean;
+}
+
 interface ActiveRuntimeSession {
   identity: RuntimeSessionIdentity;
   repository: RuntimeSessionRepository;
   workloadLeaseRepository: RuntimeWorkloadLeaseRepository;
   eventSubWorkload: EventSubWorkloadLeaseState;
+  mediaCaptureWorkload: MediaCaptureWorkloadLeaseState | null;
   eventSub: TwitchEventSubClient;
   consumer: TwitchChatStreamConsumer;
   sendQueue: TwitchChatSendQueue;
@@ -309,7 +315,28 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
         'Не удалось освободить EventSub workload lease после drain',
       );
     });
-    await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
+    if (session.mediaCaptureWorkload) {
+      const mediaWorkload = session.mediaCaptureWorkload;
+      mediaWorkload.draining = true;
+      const mediaDrainStarted = await session.workloadLeaseRepository
+        .beginDrain(mediaWorkload.lease)
+        .catch(() => false);
+      if (!mediaDrainStarted) {
+        logger.warn(
+          { sessionId: session.identity.id, fencingToken: mediaWorkload.lease.fencingToken },
+          'Media capture workload drain could not be confirmed; exact grant identity still scopes Worker stop',
+        );
+      }
+      await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
+      await session.workloadLeaseRepository.release(mediaWorkload.lease).catch((error: unknown) => {
+        logger.warn(
+          { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'media_workload_release_failed' },
+          'Не удалось освободить Media capture workload lease после drain',
+        );
+      });
+    } else {
+      await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
+    }
     await session.applicationOutboxConsumer.waitForIdle();
     clearInterval(session.heartbeatTimer);
     if (releaseLease) {
@@ -341,6 +368,7 @@ async function startRuntimeSession(): Promise<void> {
     let claimedIdentity: RuntimeSessionIdentity | null = null;
     let claimedRepository: RuntimeSessionRepository | null = null;
     let claimedWorkloadLease: RuntimeWorkloadLease | null = null;
+    let claimedMediaWorkloadLease: RuntimeWorkloadLease | null = null;
     let claimedWorkloadLeaseRepository: RuntimeWorkloadLeaseRepository | null = null;
     try {
       const accessToken = await tokenServices!.lifecycle.getAccessToken(env.TWITCH_BOT_USER_ID);
@@ -404,6 +432,31 @@ async function startRuntimeSession(): Promise<void> {
         lease: eventSubWorkloadLease,
         draining: false,
       };
+      let mediaCaptureWorkload: MediaCaptureWorkloadLeaseState | null = null;
+      if (env.TWITCH_MEDIA_ENABLED) {
+        try {
+          const mediaLease = await workloadLeaseRepository.claim({
+            session: identity,
+            workloadType: 'media_capture',
+            ownerId: 'media-' + workerId,
+            leaseTtlMs: SESSION_LEASE_TTL_MS,
+          });
+          if (mediaLease) {
+            claimedMediaWorkloadLease = mediaLease;
+            mediaCaptureWorkload = { lease: mediaLease, draining: false };
+          } else {
+            logger.warn(
+              { sessionId: identity.id, generation: identity.generation },
+              'Media capture не запущен: PostgreSQL child workload lease недоступен; EventSub и чат продолжат работу',
+            );
+          }
+        } catch (error) {
+          logger.warn(
+            { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'media_workload_claim_failed' },
+            'Media capture workload lease не получен; EventSub и чат продолжат работу без media context',
+          );
+        }
+      }
 
       const pipeline = new PostgresTwitchChatEventPipeline(pool);
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
@@ -418,10 +471,12 @@ async function startRuntimeSession(): Promise<void> {
       const streamMetadataClient = new TwitchHelixStreamMetadataClient({
         clientId: env.TWITCH_CLIENT_ID,
       }, tokenServices!.lifecycle);
-      const streamMediaCoordinator = env.TWITCH_MEDIA_ENABLED
+      const streamMediaCoordinator = mediaCaptureWorkload
         ? new ChannelStreamMediaCoordinator({
             enabled: true,
             session: identity,
+            workloadLease: mediaCaptureWorkload.lease,
+            workloadLeaseRepository,
             broadcasterLogin: broadcaster.login,
             worker: new MediaWorkerClient({
               baseUrl: env.MEDIA_WORKER_URL,
@@ -666,6 +721,28 @@ async function startRuntimeSession(): Promise<void> {
             }
             const current = activeSession;
             if (current?.identity.id === identity.id) {
+              const mediaWorkload = current.mediaCaptureWorkload;
+              if (mediaWorkload && !mediaWorkload.draining) {
+                try {
+                  const mediaRenewed = await workloadLeaseRepository.renew(
+                    mediaWorkload.lease,
+                    SESSION_LEASE_TTL_MS,
+                  );
+                  if (!mediaRenewed) {
+                    mediaWorkload.draining = true;
+                    current.streamMediaCoordinator?.invalidate('media_workload_lease_lost');
+                  } else {
+                    mediaWorkload.lease = mediaRenewed;
+                  }
+                } catch (error) {
+                  // Media authority loss is isolated from a healthy chat Runtime.
+                  current.streamMediaCoordinator?.invalidate('media_workload_lease_unavailable');
+                  logger.warn(
+                    { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'media_workload_renew_failed' },
+                    'Не удалось продлить media_capture lease; media ingress будет остановлен до восстановления authority',
+                  );
+                }
+              }
               void current.streamMediaCoordinator?.heartbeat().catch(() => undefined);
             }
           }
@@ -731,6 +808,7 @@ async function startRuntimeSession(): Promise<void> {
         repository,
         workloadLeaseRepository,
         eventSubWorkload,
+        mediaCaptureWorkload,
         eventSub,
         consumer,
         sendQueue,
@@ -783,6 +861,11 @@ async function startRuntimeSession(): Promise<void> {
       if (claimedIdentity && activeSession?.identity.id === claimedIdentity.id) {
         await stopActiveSession('runtime_session_start_failed', true);
       } else {
+        if (claimedMediaWorkloadLease && claimedWorkloadLeaseRepository) {
+          await claimedWorkloadLeaseRepository.beginDrain(claimedMediaWorkloadLease).catch(() => false);
+          await claimedWorkloadLeaseRepository.release(claimedMediaWorkloadLease).catch(() => undefined);
+          claimedMediaWorkloadLease = null;
+        }
         if (claimedWorkloadLease && claimedWorkloadLeaseRepository) {
           await claimedWorkloadLeaseRepository.beginDrain(claimedWorkloadLease).catch(() => false);
           await claimedWorkloadLeaseRepository.release(claimedWorkloadLease).catch(() => undefined);
