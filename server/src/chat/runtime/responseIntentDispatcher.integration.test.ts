@@ -34,7 +34,7 @@ function senderWorkerSource(): string {
     const queue = {
       enqueue: async (_message, options) => {
         options?.onDispatchStart?.();
-        process.stdout.write('transport-handoff\\n');
+        process.stdout.write('transport-handoff');
         setInterval(() => {}, 1000);
         await new Promise(() => {});
       }
@@ -69,7 +69,7 @@ function waitForHandoff(child: ChildProcess): Promise<void> {
     }, 15_000);
     const onData = (chunk: Buffer | string) => {
       output += String(chunk);
-      if (!output.includes('transport-handoff\\n')) return;
+      if (!output.includes('transport-handoff')) return;
       cleanup();
       resolve();
     };
