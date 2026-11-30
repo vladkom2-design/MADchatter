@@ -267,7 +267,7 @@ export const channelStreamSnapshots = pgTable('channel_stream_snapshots', {
 export const runtimeWorkloadLeaseCounters = pgTable('runtime_workload_lease_counters', {
   channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
   workloadType: text('workload_type').notNull(),
-  lastFencingToken: bigint('last_fencing_token', { mode: 'string' }).notNull().default('0'),
+  lastFencingToken: bigint('last_fencing_token', { mode: 'bigint' }).notNull().default(0n),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -284,7 +284,7 @@ export const runtimeWorkloadLeaseGrants = pgTable('runtime_workload_lease_grants
   workloadType: text('workload_type').notNull(),
   ownerId: text('owner_id').notNull(),
   parentLeaseOwner: text('parent_lease_owner').notNull(),
-  fencingToken: bigint('fencing_token', { mode: 'string' }).notNull(),
+  fencingToken: bigint('fencing_token', { mode: 'bigint' }).notNull(),
   status: text('status').$type<'active' | 'draining' | 'released' | 'expired' | 'revoked'>().notNull().default('active'),
   leaseUntil: timestamp('lease_until', { withTimezone: true }).notNull(),
   acquiredAt: timestamp('acquired_at', { withTimezone: true }).notNull().defaultNow(),
