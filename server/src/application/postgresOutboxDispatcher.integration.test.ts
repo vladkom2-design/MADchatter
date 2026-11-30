@@ -38,6 +38,23 @@ async function wait(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function supersedeClaim(eventId: string, workerId: string): Promise<{ claimToken: string; leaseEpoch: string }> {
+  const result = await pool.query<{ claim_token: string; lease_epoch: string }>(
+    `UPDATE outbox_consumer_deliveries
+        SET attempt_count = attempt_count + 1,
+            lease_owner = $3,
+            lease_until = clock_timestamp() + INTERVAL '5 seconds',
+            claim_token = gen_random_uuid(),
+            lease_epoch = lease_epoch + 1,
+            updated_at = clock_timestamp()
+      WHERE consumer_name = $1 AND outbox_event_id = $2 AND status = 'processing'
+      RETURNING claim_token, lease_epoch::text AS lease_epoch`,
+    [consumerName, eventId, workerId],
+  );
+  assert.equal(result.rowCount, 1, 'a newer attempt must supersede the active delivery');
+  return { claimToken: result.rows[0]!.claim_token, leaseEpoch: result.rows[0]!.lease_epoch };
+}
+
 after(async () => {
   await pool.query(
     'DELETE FROM outbox_consumer_deliveries WHERE consumer_name = $1 OR consumer_name = $2',
@@ -174,54 +191,121 @@ test('a stale attempt with the same worker ID cannot acknowledge a newer claim',
   const oldGate = new Promise<void>((resolve) => { resolveOld = resolve; });
   let oldToken = '';
   let oldEpoch = '';
-  const oldRun = makeDispatcher('same-worker', 3, 100).dispatchBatch(async (event, context) => {
+  const workerId = 'same-worker';
+  const oldRun = makeDispatcher(workerId, 3, 5_000).dispatchBatch(async (event, context) => {
     assert.equal(event.id, eventId);
-    oldToken = context.claimToken; oldEpoch = context.leaseEpoch; markStarted(); await oldGate;
+    oldToken = context.claimToken;
+    oldEpoch = context.leaseEpoch;
+    markStarted();
+    await oldGate;
   });
   await oldStarted;
-  await wait(150);
-  let newToken = '';
-  let newEpoch = '';
-  const newRun = await makeDispatcher('same-worker', 3, 500).dispatchBatch(async (event, context) => {
-    assert.equal(event.id, eventId); newToken = context.claimToken; newEpoch = context.leaseEpoch;
-  });
-  assert.equal(newRun.delivered, 1);
-  assert.notEqual(newToken, oldToken);
-  assert.equal(oldEpoch, '1'); assert.equal(newEpoch, '2');
+  const newer = await supersedeClaim(eventId, workerId);
+  assert.notEqual(newer.claimToken, oldToken);
+  assert.equal(oldEpoch, '1');
+  assert.equal(newer.leaseEpoch, '2');
+
   resolveOld();
   const oldResult = await oldRun;
   assert.equal(oldResult.delivered, 0);
   assert.equal(oldResult.leaseLost, 1, 'old acknowledge must be fenced after a new attempt commits');
+
+  const current = await pool.query<{ status: string; lease_owner: string; claim_token: string; lease_epoch: string }>(
+    `SELECT status, lease_owner, claim_token, lease_epoch::text AS lease_epoch
+       FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [consumerName, eventId],
+  );
+  assert.equal(current.rows[0]?.status, 'processing');
+  assert.equal(current.rows[0]?.lease_owner, workerId);
+  assert.equal(current.rows[0]?.claim_token, newer.claimToken);
+  assert.equal(current.rows[0]?.lease_epoch, '2');
 });
 
 test('a stale attempt cannot retry or release a newer claim', async () => {
   const retryEventId = await insertEvent();
-  let resolveRetry!: () => void; let markRetryStarted!: () => void;
+  let resolveRetry!: () => void;
+  let markRetryStarted!: () => void;
   const retryStarted = new Promise<void>((resolve) => { markRetryStarted = resolve; });
   const retryGate = new Promise<void>((resolve) => { resolveRetry = resolve; });
-  const staleRetryRun = makeDispatcher('same-worker-retry', 3, 100).dispatchBatch(async (event) => {
-    assert.equal(event.id, retryEventId); markRetryStarted(); await retryGate;
+  const retryWorkerId = 'same-worker-retry';
+  const staleRetryRun = makeDispatcher(retryWorkerId, 3, 5_000).dispatchBatch(async (event) => {
+    assert.equal(event.id, retryEventId);
+    markRetryStarted();
+    await retryGate;
     throw Object.assign(new Error('stale retry'), { code: 'stale_retry' });
   });
-  await retryStarted; await wait(150);
-  const retryOwner = await makeDispatcher('same-worker-retry', 3, 500).dispatchBatch(async () => undefined);
-  assert.equal(retryOwner.delivered, 1);
+  await retryStarted;
+  const retryNewer = await supersedeClaim(retryEventId, retryWorkerId);
   resolveRetry();
   const staleRetry = await staleRetryRun;
-  assert.equal(staleRetry.retried, 0); assert.equal(staleRetry.leaseLost, 1);
+  assert.equal(staleRetry.retried, 0);
+  assert.equal(staleRetry.leaseLost, 1, 'stale retry cannot move a newer processing attempt');
+
+  const retryRow = await pool.query<{ status: string; claim_token: string; lease_epoch: string; last_error_code: string | null }>(
+    `SELECT status, claim_token, lease_epoch::text AS lease_epoch, last_error_code
+       FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [consumerName, retryEventId],
+  );
+  assert.equal(retryRow.rows[0]?.status, 'processing');
+  assert.equal(retryRow.rows[0]?.claim_token, retryNewer.claimToken);
+  assert.equal(retryRow.rows[0]?.lease_epoch, '2');
+  assert.equal(retryRow.rows[0]?.last_error_code, null);
 
   const releaseEventId = await insertEvent();
   const controller = new AbortController();
-  let resolveRelease!: () => void; let markReleaseStarted!: () => void;
+  let resolveRelease!: () => void;
+  let markReleaseStarted!: () => void;
   const releaseStarted = new Promise<void>((resolve) => { markReleaseStarted = resolve; });
   const releaseGate = new Promise<void>((resolve) => { resolveRelease = resolve; });
-  const staleReleaseRun = makeDispatcher('same-worker-release', 3, 100).dispatchBatch(async (event) => {
-    assert.equal(event.id, releaseEventId); markReleaseStarted(); await releaseGate;
+  const releaseWorkerId = 'same-worker-release';
+  const staleReleaseRun = makeDispatcher(releaseWorkerId, 3, 5_000).dispatchBatch(async (event) => {
+    assert.equal(event.id, releaseEventId);
+    markReleaseStarted();
+    await releaseGate;
   }, controller.signal);
-  await releaseStarted; await wait(150);
-  const releaseOwner = await makeDispatcher('same-worker-release', 3, 500).dispatchBatch(async () => undefined);
-  assert.equal(releaseOwner.delivered, 1);
-  controller.abort(); resolveRelease();
+  await releaseStarted;
+  const releaseNewer = await supersedeClaim(releaseEventId, releaseWorkerId);
+  controller.abort();
+  resolveRelease();
   const staleRelease = await staleReleaseRun;
-  assert.equal(staleRelease.released, 0); assert.equal(staleRelease.leaseLost, 1);
+  assert.equal(staleRelease.released, 0);
+  assert.equal(staleRelease.leaseLost, 1, 'stale release cannot reset a newer processing attempt');
+
+  const releaseRow = await pool.query<{ status: string; claim_token: string; lease_epoch: string }>(
+    `SELECT status, claim_token, lease_epoch::text AS lease_epoch
+       FROM outbox_consumer_deliveries WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [consumerName, releaseEventId],
+  );
+  assert.equal(releaseRow.rows[0]?.status, 'processing');
+  assert.equal(releaseRow.rows[0]?.claim_token, releaseNewer.claimToken);
+  assert.equal(releaseRow.rows[0]?.lease_epoch, '2');
+});
+
+test('an active handler renews its claim so another worker cannot steal a long-running event', async () => {
+  const eventId = await insertEvent();
+  let resolveHandler!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { resolveHandler = resolve; });
+  const ownerRun = makeDispatcher('renewing-worker', 3, 300).dispatchBatch(async (event) => {
+    assert.equal(event.id, eventId);
+    markStarted();
+    await gate;
+  });
+  await started;
+  await wait(750);
+  const contender = await makeDispatcher('contending-worker', 3, 300).dispatchBatch(async () => {
+    assert.fail('a live renewed lease must not be claimable by another worker');
+  });
+  assert.equal(contender.claimed, 0);
+  resolveHandler();
+  const completed = await ownerRun;
+  assert.equal(completed.delivered, 1);
+  const row = await pool.query<{ lease_epoch: string; status: string }>(
+    `SELECT lease_epoch::text AS lease_epoch, status FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [consumerName, eventId],
+  );
+  assert.equal(row.rows[0]?.lease_epoch, '1', 'renewal extends the same attempt without changing its epoch');
+  assert.equal(row.rows[0]?.status, 'delivered');
 });
