@@ -69,6 +69,8 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
   if (session === null) throw new Error('Failed to claim Runtime session for response intent test');
   sessionId = session.id;
   channelId = session.channelId;
+  const responseSessionId = session.id;
+  const responseSessionGeneration = session.generation;
 
   await pool.query(
     "UPDATE channel_sessions SET runtime_status = 'running', chat_status = 'connected' WHERE id = $1",
@@ -86,7 +88,7 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
     const event = await pool.query<{ id: string }>(
       "INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload) " +
         "VALUES ('channel_session', $1, 'integration.chat.message', $2::jsonb) RETURNING id",
-      [session.id, JSON.stringify({ message: 'source event for ' + message })],
+      [responseSessionId, JSON.stringify({ message: 'source event for ' + message })],
     );
     const eventId = event.rows[0]!.id;
     outboxEventIds.push(eventId);
@@ -94,7 +96,7 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
     const decision = await pool.query<{ id: string }>(
       "INSERT INTO channel_decisions (outbox_event_id, channel_session_id, session_generation, status, reason_code) " +
         "VALUES ($1, $2, $3, 'intent_created', 'integration_fixture') RETURNING id",
-      [eventId, session.id, session.generation],
+      [eventId, responseSessionId, responseSessionGeneration],
     );
     const intent = await pool.query<{ id: string }>(
       "INSERT INTO response_send_intents (" +
@@ -104,8 +106,8 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
       [
         decision.rows[0]!.id,
         eventId,
-        session.id,
-        session.generation,
+        responseSessionId,
+        responseSessionGeneration,
         message,
         createHash('sha256').update(message).digest('hex'),
       ],
