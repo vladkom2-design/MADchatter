@@ -1,6 +1,6 @@
 # MADchatter Server — актуальный roadmap
 
-Дата сверки: 2026-11-29  
+Дата сверки: 2026-11-30  
 Репозиторий: `vladkom2-design/MADchatter`  
 Рабочая ветка: `feature/server-foundation`
 
@@ -17,6 +17,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
+| 9 | Runtime workload coordination and failover safety | **В работе; Slice 9.1 принят** — outbound dispatch fencing и безопасная остановка при потере lease; active-active не включён |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -30,6 +31,7 @@ CI теперь выборочный по изменённым областям:
 - [Server package README](../server/README.md)
 - [CI Policy — selective validation](CI_POLICY_RU.md)
 - [Stage 8 — Distributed send-rate coordination](STAGE8_DISTRIBUTED_SEND_RATE_RU.md)
+- [Stage 9 — Runtime workload coordination and failover safety](STAGE9_RUNTIME_COORDINATION_RU.md)
 
 ## Принятая часть — Stage 7.1
 
@@ -55,7 +57,7 @@ Stage 7.2 использует три EventSub WebSocket subscriptions без н
 
 Audio design использует максимум 10 секунд PCM в RAM и bounded recent transcript context до 5 минут / 8 000 символов на текущую Runtime generation. Frame capture ограничен 1280x720, 1 MiB и 5 секундами. Media worker должен быть изолирован от EventSub/chat callbacks.
 
-Оператор подтвердил, что для обработки используется только его собственный канал/контент и он контролирует права на этот контент. Это не подменяет отдельную проверку Twitch Terms: Sections 7(d)–(e) ограничивают некоторые способы извлечения/скачивания материалов платформы, тогда как Section 8 описывает User Content. До production-enabled Streamlink должен быть отдельно зафиксирован допустимый способ Twitch media extraction или соответствующее письменное разрешение/юридическая проверка. Streamlink docs описывают технический механизм, но не дают Twitch authorization.
+Оператор подтвердил, что для обработки используется только его собственный канал/контент и он контролирует права на этот контент. Twitch Support отдельно подтвердил, что использование Streamlink исключительно для собственной активной трансляции, без перехода к каналам других авторов, не является нарушением Community Guidelines. Это подтверждение не закрывает отдельный вопрос Terms of Service: оператор направил Twitch Support дополнительный запрос о применимости ограничений automated extraction (в частности Sections 7(d), 7(e) и 10(xi)); ответ ожидается. До получения и оценки этого уточнения production Streamlink остаётся default-off. Streamlink docs описывают технический механизм, но не дают Twitch authorization.
 
 Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до закрытия отдельного Twitch platform-terms gate и ручного подтверждения оператора.
 
@@ -115,6 +117,20 @@ Stage 8 не добавляет migration, не меняет Twitch scopes и н
 - реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
 
 После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Stage 7.1/7.2 с публичными Twitch metadata и EventSub refresh приняты. Stage 7.3 утвердил серверный захват аудио для локального Whisper без сохранения raw audio и on-demand извлечение одного кадра только перед фактическим vision-capable AI request. Браузерный/OBS capture и постоянная видеозапись не входят в целевую архитектуру. Twitch media extraction имеет отдельный platform-terms compliance gate перед включением Streamlink в production.
+
+## Stage 9 — Runtime workload coordination and failover safety
+
+Stage 9 начинается с безопасного fencing исходящих действий при остановке Runtime, потере session lease или невозможности подтвердить heartbeat. **Slice 9.1 принят**, но сам Stage 9 остаётся в работе: он не вводит active-active и не снимает PostgreSQL RuntimeSession lease.
+
+Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub Actions #205](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146):
+- Server unit tests: 248/248;
+- TypeScript typecheck и production build: success;
+- PostgreSQL/Redis/Compose integration: success — временные сервисы подняты, Redis state store проверен, миграции применены и повторно выполнены идемпотентно, OAuth/token lifecycle integration пройдена;
+- API и Runtime containers успешно стартовали и прошли readiness;
+- итоговый `Validate server Foundation`: success;
+- Dashboard и Media Worker jobs корректно пропущены как незатронутые изменениями области.
+
+Подробные границы и acceptance — [Stage 9](STAGE9_RUNTIME_COORDINATION_RU.md).
 
 ## Проверенный baseline
 
