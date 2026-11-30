@@ -47,6 +47,9 @@ def test_media_activation_requires_separate_explicit_confirmation_and_token(monk
     assert config.extraction_confirmed is True
     assert config.runtime_lease_seconds == 45
     assert config.runtime_lease_validator_url.endswith("/internal/v1/media-workload/validate")
+    monkeypatch.setenv("RUNTIME_LEASE_VALIDATOR_URL", "http://example.invalid/internal/v1/media-workload/validate")
+    with pytest.raises(ValueError, match="internal Runtime validation URL"):
+        WorkerConfig.from_env()
 
 
 def test_media_limits_and_compute_configuration_are_validated(monkeypatch):

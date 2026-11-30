@@ -74,8 +74,7 @@ class WorkerConfig:
         if (parsed_validator.scheme not in ("http", "https") or not parsed_validator.hostname or
                 parsed_validator.username or parsed_validator.password or parsed_validator.query or
                 parsed_validator.fragment or parsed_validator.path != "/internal/v1/media-workload/validate" or
-                (parsed_validator.scheme == "http" and parsed_validator.hostname.lower() not in
-                 ("runtime", "localhost", "127.0.0.1", "::1"))):
+                parsed_validator.hostname.lower() not in ("runtime", "localhost", "127.0.0.1", "::1")):
             raise ValueError("RUNTIME_LEASE_VALIDATOR_URL must be an internal Runtime validation URL")
         model = os.getenv("MEDIA_WHISPER_MODEL", "small").strip()
         language = os.getenv("MEDIA_WHISPER_LANGUAGE", "ru").strip()
