@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
 import pg from 'pg';
@@ -28,7 +28,7 @@ let ownerId: string | null = null;
 let twitchAccountId: string | null = null;
 let channelId: string | null = null;
 const sessionIds: string[] = [];
-const children: ChildProcessWithoutNullStreams[] = [];
+const children: ChildProcess[] = [];
 
 interface ChildRuntimeSession extends Omit<RuntimeSessionIdentity, 'leaseUntil'> {
   leaseUntil: string;
@@ -38,7 +38,7 @@ interface ChildWorkloadLease extends Omit<RuntimeWorkloadLease, 'leaseUntil'> {
   leaseUntil: string;
 }
 
-function startChild(source: string, variables: Record<string, string>): ChildProcessWithoutNullStreams {
+function startChild(source: string, variables: Record<string, string>): ChildProcess {
   const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
     env: { ...process.env, ...variables },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -47,7 +47,10 @@ function startChild(source: string, variables: Record<string, string>): ChildPro
   return child;
 }
 
-function readJsonLine<T>(child: ChildProcessWithoutNullStreams): Promise<T> {
+function readJsonLine<T>(child: ChildProcess): Promise<T> {
+  const stdout = child.stdout;
+  const stderr = child.stderr;
+  if (!stdout || !stderr) throw new Error('Worker process stdio pipes were not created');
   return new Promise<T>((resolve, reject) => {
     let output = '';
     let errorOutput = '';
@@ -77,19 +80,19 @@ function readJsonLine<T>(child: ChildProcessWithoutNullStreams): Promise<T> {
     };
     const cleanup = () => {
       clearTimeout(timeout);
-      child.stdout.removeListener('data', onData);
-      child.stderr.removeListener('data', onErrorData);
+      stdout.removeListener('data', onData);
+      stderr.removeListener('data', onErrorData);
       child.removeListener('error', onError);
       child.removeListener('exit', onExit);
     };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onErrorData);
+    stdout.on('data', onData);
+    stderr.on('data', onErrorData);
     child.once('error', onError);
     child.once('exit', onExit);
   });
 }
 
-function waitForExit(child: ChildProcessWithoutNullStreams): Promise<void> {
+function waitForExit(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once('exit', () => resolve()));
 }
