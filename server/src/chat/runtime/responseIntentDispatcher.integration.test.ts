@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { after, test } from 'node:test';
 
 import { closeDatabase, pool } from '../../db/client.js';
@@ -18,8 +19,87 @@ let twitchAccountId: string | null = null;
 let channelId: string | null = null;
 let sessionId: string | null = null;
 const outboxEventIds: string[] = [];
+const senderChildren: ChildProcess[] = [];
+
+function senderWorkerSource(): string {
+  const dbUrl = new URL('../../db/client.js', import.meta.url).href;
+  const dispatcherUrl = new URL('./responseIntentDispatcher.js', import.meta.url).href;
+  return `
+    const [{ pool, closeDatabase }, { PostgresResponseIntentDispatcher }] = await Promise.all([
+      import(${JSON.stringify(dbUrl)}),
+      import(${JSON.stringify(dispatcherUrl)})
+    ]);
+    const input = JSON.parse(process.env.MC_INTERRUPTED_SENDER_INPUT);
+    input.identity.leaseUntil = new Date(input.identity.leaseUntil);
+    const queue = {
+      enqueue: async (_message, options) => {
+        options?.onDispatchStart?.();
+        process.stdout.write('transport-handoff\\n');
+        setInterval(() => {}, 1000);
+        await new Promise(() => {});
+      }
+    };
+    await new PostgresResponseIntentDispatcher(pool, input.workerId).dispatchOne(input.identity, queue);
+    await closeDatabase();
+  `;
+}
+
+function startSenderChild(identity: unknown, workerId: string): ChildProcess {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', senderWorkerSource()], {
+    env: {
+      ...process.env,
+      MC_INTERRUPTED_SENDER_INPUT: JSON.stringify({ identity, workerId }),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  senderChildren.push(child);
+  return child;
+}
+
+function waitForHandoff(child: ChildProcess): Promise<void> {
+  const stdout = child.stdout;
+  const stderr = child.stderr;
+  if (!stdout || !stderr) throw new Error('Sender process stdio pipes were not created');
+  return new Promise<void>((resolve, reject) => {
+    let output = '';
+    let errorOutput = '';
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error('Sender did not reach transport handoff: ' + errorOutput));
+    }, 15_000);
+    const onData = (chunk: Buffer | string) => {
+      output += String(chunk);
+      if (!output.includes('transport-handoff\\n')) return;
+      cleanup();
+      resolve();
+    };
+    const onErrorData = (chunk: Buffer | string) => { errorOutput += String(chunk); };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(new Error('Sender exited before transport handoff (' + code + '/' + signal + '): ' + errorOutput));
+    };
+    const cleanup = () => {
+      clearTimeout(timeout);
+      stdout.removeListener('data', onData);
+      stderr.removeListener('data', onErrorData);
+      child.removeListener('exit', onExit);
+    };
+    stdout.on('data', onData);
+    stderr.on('data', onErrorData);
+    child.once('exit', onExit);
+  });
+}
+
+function waitForSenderExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => child.once('exit', () => resolve()));
+}
 
 after(async () => {
+  for (const child of senderChildren) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
+  await Promise.all(senderChildren.map(waitForSenderExit));
   if (outboxEventIds.length) {
     await pool.query('DELETE FROM outbox_events WHERE id = ANY($1::uuid[])', [outboxEventIds]).catch(() => undefined);
   }
@@ -153,12 +233,15 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
   assert.equal(networkHandoffs, 1, 'a replacement Runtime must not retry an ambiguous post-handoff send');
 
   const interruptedIntentId = await insertIntent('A message interrupted after the durable dispatch claim');
+  const killedSender = startSenderChild(session, 'killed-sender-process');
+  await waitForHandoff(killedSender);
+  killedSender.kill('SIGKILL');
+  await waitForSenderExit(killedSender);
+
   await pool.query(
     "UPDATE response_send_intents " +
-      "SET status = 'dispatching', attempt_count = 1, lease_owner = 'killed-sender-process', " +
-      "lease_until = CLOCK_TIMESTAMP() - INTERVAL '1 second', " +
-      "dispatch_started_at = CLOCK_TIMESTAMP(), updated_at = CLOCK_TIMESTAMP() " +
-      "WHERE id = $1 AND status = 'pending'",
+      "SET lease_until = CLOCK_TIMESTAMP() - INTERVAL '1 second', updated_at = CLOCK_TIMESTAMP() " +
+      "WHERE id = $1 AND status = 'dispatching' AND lease_owner = 'killed-sender-process'",
     [interruptedIntentId],
   );
 
