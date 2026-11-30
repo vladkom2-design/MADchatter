@@ -1,9 +1,11 @@
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
+import type { RuntimeWorkloadLease, RuntimeWorkloadLeaseRepository } from '../chat/runtime/workloadLeaseRepository.js';
 import type { TwitchChannelStreamMetadataSnapshot } from '../chat/streamMetadata.js';
 import type { AIProviderImage } from '../application/providerGateway.js';
 import {
   MediaWorkerClient,
   MediaWorkerClientError,
+  type MediaSessionIdentity,
   type MediaTranscriptSegment,
 } from './mediaWorkerClient.js';
 
@@ -23,6 +25,8 @@ export interface ChannelStreamMediaCoordinatorSnapshot {
 export interface ChannelStreamMediaCoordinatorOptions {
   enabled: boolean;
   session: RuntimeSessionIdentity;
+  workloadLease: RuntimeWorkloadLease;
+  workloadLeaseRepository: Pick<RuntimeWorkloadLeaseRepository, 'isCurrent'>;
   broadcasterLogin: string;
   worker: MediaWorkerClient;
   maximumSnapshotAgeMs?: number;
@@ -53,21 +57,51 @@ export class ChannelStreamMediaCoordinator {
 
   constructor(private readonly options: ChannelStreamMediaCoordinatorOptions) {
     this.maximumSnapshotAgeMs = options.maximumSnapshotAgeMs ?? 180_000;
+    const lease = options.workloadLease;
     if (!options.session?.id || !options.session.broadcasterUserId ||
         !Number.isSafeInteger(options.session.generation) || options.session.generation < 1 ||
         !options.broadcasterLogin.trim() || !Number.isSafeInteger(this.maximumSnapshotAgeMs) ||
-        this.maximumSnapshotAgeMs < 30_000 || this.maximumSnapshotAgeMs > 900_000) {
+        this.maximumSnapshotAgeMs < 30_000 || this.maximumSnapshotAgeMs > 900_000 ||
+        lease.workloadType !== 'media_capture' || lease.sessionId !== options.session.id ||
+        lease.channelId !== options.session.channelId || lease.sessionGeneration !== options.session.generation ||
+        lease.parentLeaseOwner !== options.session.leaseOwner || !lease.id || !lease.fencingToken) {
       throw new Error('Invalid channel stream media coordinator configuration');
     }
     this.state = options.enabled ? 'offline' : 'disabled';
   }
 
+  private identity(streamId: string): MediaSessionIdentity {
+    const lease = this.options.workloadLease;
+    return {
+      sessionId: this.options.session.id,
+      generation: this.options.session.generation,
+      streamId,
+      broadcasterLogin: this.options.broadcasterLogin,
+      workload: {
+        grantId: lease.id,
+        channelId: lease.channelId,
+        workloadType: 'media_capture',
+        ownerId: lease.ownerId,
+        parentLeaseOwner: lease.parentLeaseOwner,
+        fencingToken: lease.fencingToken,
+      },
+    };
+  }
+
+  private async hasCurrentAuthority(): Promise<boolean> {
+    return this.options.workloadLeaseRepository.isCurrent(this.options.workloadLease);
+  }
+
+  private report(errorCode: string): void {
+    this.lastErrorCode = /^[a-z0-9_]{1,80}$/i.test(errorCode) ? errorCode : 'media_worker_failed';
+    try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
+  }
+
   applySnapshot(snapshot: TwitchChannelStreamMetadataSnapshot): void {
     if (this.stopped || !this.options.enabled) return;
     this.transition = this.transition.then(() => this.reconcile(snapshot)).catch((error: unknown) => {
-      this.lastErrorCode = safeErrorCode(error);
+      this.report(safeErrorCode(error));
       this.state = 'degraded';
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
     });
   }
 
@@ -89,15 +123,16 @@ export class ChannelStreamMediaCoordinator {
 
     await this.stopWorker(desiredStreamId === this.activeStreamId ? 'worker_recovery' : 'stream_changed');
     this.state = 'starting';
+    const identity = this.identity(desiredStreamId);
     try {
-      await this.options.worker.startSession({
-        sessionId: this.options.session.id,
-        generation: this.options.session.generation,
-        streamId: desiredStreamId,
-        broadcasterLogin: this.options.broadcasterLogin,
-      });
-      if (this.stopped) {
-        await this.options.worker.stopSession('coordinator_stopped').catch(() => undefined);
+      if (!(await this.hasCurrentAuthority())) {
+        throw new MediaWorkerClientError('worker_rejected', 409);
+      }
+      await this.options.worker.startSession(identity);
+      if (this.stopped || !(await this.hasCurrentAuthority())) {
+        await this.options.worker.stopSession(identity, this.stopped ? 'coordinator_stopped' : 'media_workload_lease_lost')
+          .catch(() => undefined);
+        if (!this.stopped) throw new MediaWorkerClientError('worker_rejected', 409);
         return;
       }
       this.activeStreamId = desiredStreamId;
@@ -106,25 +141,28 @@ export class ChannelStreamMediaCoordinator {
       this.lastErrorCode = null;
       this.lastTransitionAt = new Date().toISOString();
     } catch (error) {
+      // start may have succeeded remotely even when the response or the
+      // post-start authority check failed. The exact grant/stream identity
+      // makes this cleanup harmless to a newer owner.
+      await this.options.worker.stopSession(identity, 'start_aborted').catch(() => undefined);
       this.activeStreamId = null;
-      this.lastErrorCode = safeErrorCode(error);
+      this.report(safeErrorCode(error));
       this.state = 'degraded';
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
     }
   }
 
   private async stopWorker(reason: string): Promise<void> {
-    if (!this.activeStreamId) return;
+    const streamId = this.activeStreamId;
+    if (!streamId) return;
     this.state = 'stopping';
     try {
-      await this.options.worker.stopSession(reason);
+      await this.options.worker.stopSession(this.identity(streamId), reason);
       this.activeStreamId = null;
       this.stops += 1;
       this.lastTransitionAt = new Date().toISOString();
     } catch (error) {
-      this.lastErrorCode = safeErrorCode(error);
+      this.report(safeErrorCode(error));
       this.state = 'degraded';
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
       throw error;
     }
   }
@@ -133,16 +171,20 @@ export class ChannelStreamMediaCoordinator {
     const streamId = this.activeStreamId;
     if (!this.options.enabled || this.stopped || !streamId) return;
     try {
-      await this.options.worker.heartbeat({
-        sessionId: this.options.session.id,
-        generation: this.options.session.generation,
-        streamId,
-        broadcasterLogin: this.options.broadcasterLogin,
-      }, signal);
+      if (!(await this.hasCurrentAuthority())) {
+        this.report('media_workload_lease_lost');
+        this.invalidate('media_workload_lease_lost');
+        return;
+      }
+      const identity = this.identity(streamId);
+      await this.options.worker.heartbeat(identity, signal);
+      if (!(await this.hasCurrentAuthority())) {
+        this.report('media_workload_lease_lost');
+        this.invalidate('media_workload_lease_lost');
+      }
     } catch (error) {
-      this.lastErrorCode = safeErrorCode(error);
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
-      this.invalidate('worker_lease_unavailable');
+      this.report(safeErrorCode(error));
+      this.invalidate('media_workload_lease_unavailable');
     }
   }
 
@@ -152,11 +194,10 @@ export class ChannelStreamMediaCoordinator {
       if (this.stopped) return;
       await this.stopWorker(errorCode);
       this.state = 'degraded';
-      this.lastErrorCode = /^[a-z0-9_]{1,80}$/i.test(errorCode) ? errorCode : 'metadata_unavailable';
+      this.report(errorCode);
       this.lastTransitionAt = new Date().toISOString();
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
     }).catch((error: unknown) => {
-      this.lastErrorCode = safeErrorCode(error);
+      this.report(safeErrorCode(error));
       this.state = 'degraded';
     });
   }
@@ -165,16 +206,20 @@ export class ChannelStreamMediaCoordinator {
     if (!this.options.enabled || this.stopped || this.state !== 'active' ||
         !streamId || this.activeStreamId !== streamId) return [];
     try {
+      if (!(await this.hasCurrentAuthority())) {
+        this.invalidate('media_workload_lease_lost');
+        return [];
+      }
       this.transcriptReads += 1;
-      return await this.options.worker.getTranscript({
-        sessionId: this.options.session.id,
-        generation: this.options.session.generation,
-        streamId,
-        broadcasterLogin: this.options.broadcasterLogin,
-      }, signal);
+      const transcript = await this.options.worker.getTranscript(this.identity(streamId), signal);
+      if (!(await this.hasCurrentAuthority())) {
+        this.invalidate('media_workload_lease_lost');
+        return [];
+      }
+      return transcript;
     } catch (error) {
-      this.lastErrorCode = safeErrorCode(error);
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
+      this.report(safeErrorCode(error));
+      this.invalidate('media_workload_lease_unavailable');
       return [];
     }
   }
@@ -183,17 +228,21 @@ export class ChannelStreamMediaCoordinator {
     if (!this.options.enabled || this.stopped || this.state !== 'active' ||
         !streamId || this.activeStreamId !== streamId) return null;
     try {
+      if (!(await this.hasCurrentAuthority())) {
+        this.invalidate('media_workload_lease_lost');
+        return null;
+      }
       this.frameRequests += 1;
-      return await this.options.worker.captureFrame({
-        sessionId: this.options.session.id,
-        generation: this.options.session.generation,
-        streamId,
-        broadcasterLogin: this.options.broadcasterLogin,
-      }, signal);
+      const frame = await this.options.worker.captureFrame(this.identity(streamId), signal);
+      if (!(await this.hasCurrentAuthority())) {
+        this.invalidate('media_workload_lease_lost');
+        return null;
+      }
+      return frame;
     } catch (error) {
       this.frameFailures += 1;
-      this.lastErrorCode = safeErrorCode(error);
-      try { this.options.onError?.(this.lastErrorCode); } catch { /* telemetry only */ }
+      this.report(safeErrorCode(error));
+      this.invalidate('media_workload_lease_unavailable');
       return null;
     }
   }

@@ -8,11 +8,21 @@ export interface MediaTranscriptSegment {
   latencyMs: number;
 }
 
+export interface MediaWorkloadLeaseIdentity {
+  grantId: string;
+  channelId: string;
+  workloadType: 'media_capture';
+  ownerId: string;
+  parentLeaseOwner: string;
+  fencingToken: string;
+}
+
 export interface MediaSessionIdentity {
   sessionId: string;
   generation: number;
   streamId: string;
   broadcasterLogin: string;
+  workload: MediaWorkloadLeaseIdentity;
 }
 
 export type MediaWorkerErrorCode =
@@ -54,6 +64,14 @@ function identityBody(identity: MediaSessionIdentity): Record<string, unknown> {
     sessionId: identity.sessionId,
     generation: identity.generation,
     streamId: identity.streamId,
+    workload: {
+      grantId: identity.workload.grantId,
+      channelId: identity.workload.channelId,
+      workloadType: identity.workload.workloadType,
+      ownerId: identity.workload.ownerId,
+      parentLeaseOwner: identity.workload.parentLeaseOwner,
+      fencingToken: identity.workload.fencingToken,
+    },
   };
 }
 
@@ -103,10 +121,10 @@ export class MediaWorkerClient {
     }
   }
 
-  async stopSession(reason: string, signal?: AbortSignal): Promise<void> {
+  async stopSession(identity: MediaSessionIdentity, reason: string, signal?: AbortSignal): Promise<void> {
     const response = await this.request('/internal/v1/session/stop', {
       method: 'POST',
-      body: JSON.stringify({ reason: reason.slice(0, 80) }),
+      body: JSON.stringify({ ...identityBody(identity), reason: reason.slice(0, 80) }),
     }, signal, 35_000);
     const payload: unknown = await this.readJson(response);
     if (!isRecord(payload) || payload.stopped !== true) {

@@ -8,6 +8,14 @@ const identity = {
   generation: 2,
   streamId: 'stream-1',
   broadcasterLogin: 'mychannel',
+  workload: {
+    grantId: '11111111-1111-4111-8111-111111111111',
+    channelId: '22222222-2222-4222-8222-222222222222',
+    workloadType: 'media_capture' as const,
+    ownerId: 'media-worker-1',
+    parentLeaseOwner: 'runtime-worker-1',
+    fencingToken: '7',
+  },
 };
 
 function client(fetchImpl: typeof fetch): MediaWorkerClient {
@@ -34,6 +42,12 @@ test('start and transcript requests are session scoped and use private bearer au
   assert.equal(new Headers(calls[0]?.init?.headers).get('authorization'), 'Bearer ' + 'x'.repeat(40));
   assert.deepEqual(JSON.parse(String(calls[1]?.init?.body)), {
     sessionId: 'session-1', generation: 2, streamId: 'stream-1',
+    workload: {
+      grantId: '11111111-1111-4111-8111-111111111111',
+      channelId: '22222222-2222-4222-8222-222222222222',
+      workloadType: 'media_capture', ownerId: 'media-worker-1',
+      parentLeaseOwner: 'runtime-worker-1', fencingToken: '7',
+    },
   });
   assert.equal(segments[0]?.text, 'Привет');
 });
@@ -104,4 +118,21 @@ test('transcript client enforces the same maximum character budget as the media 
   })) as typeof fetch);
   await assert.rejects(worker.getTranscript(identity),
     (error: unknown) => error instanceof MediaWorkerClientError && error.code === 'invalid_worker_response');
+});
+
+
+test('stop is scoped to the exact child lease and stream identity', async () => {
+  let captured: { url?: string; body?: unknown } = {};
+  const worker = client((async (input, init) => {
+    captured = { url: String(input), body: JSON.parse(String(init?.body)) };
+    return new Response(JSON.stringify({ stopped: true }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch);
+  await worker.stopSession(identity, 'runtime_stop');
+  assert.equal(captured.url, 'http://media-worker:8090/internal/v1/session/stop');
+  assert.deepEqual(captured.body, {
+    sessionId: 'session-1', generation: 2, streamId: 'stream-1',
+    workload: identity.workload, reason: 'runtime_stop',
+  });
 });

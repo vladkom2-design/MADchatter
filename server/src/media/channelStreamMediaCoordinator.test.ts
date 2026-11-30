@@ -6,6 +6,13 @@ import type { MediaWorkerClient, MediaSessionIdentity } from './mediaWorkerClien
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import type { TwitchChannelStreamMetadataSnapshot } from '../chat/streamMetadata.js';
 
+const workloadLease = {
+  id: '11111111-1111-4111-8111-111111111111', channelId: '22222222-2222-4222-8222-222222222222',
+  sessionId: 'session-1', sessionGeneration: 2, workloadType: 'media_capture' as const,
+  ownerId: 'media-worker-1', parentLeaseOwner: 'worker-1', fencingToken: '7',
+  status: 'active' as const, leaseUntil: new Date(Date.now() + 30_000),
+};
+
 const session = {
   id: 'session-1', channelId: 'channel-1', broadcasterUserId: 'broadcaster-1',
   twitchAccountId: 'account-1', generation: 2, leaseOwner: 'worker-1',
@@ -23,11 +30,18 @@ function live(streamId = 'stream-1'): TwitchChannelStreamMetadataSnapshot {
   };
 }
 
+function options(worker: MediaWorkerClient, isCurrent: () => Promise<boolean> = async () => true) {
+  return {
+    enabled: true, session, workloadLease, workloadLeaseRepository: { isCurrent },
+    broadcasterLogin: 'mychannel', worker,
+  };
+}
+
 function fakeWorker() {
   const calls: string[] = [];
   const worker = {
     async startSession(identity: MediaSessionIdentity) { calls.push('start:' + identity.streamId); },
-    async stopSession(reason: string) { calls.push('stop:' + reason); },
+    async stopSession(_identity: MediaSessionIdentity, reason: string) { calls.push('stop:' + reason); },
     async heartbeat(identity: MediaSessionIdentity) { calls.push('heartbeat:' + identity.streamId); },
     async getTranscript() {
       return [{ id: 'tr_1', text: 'Hello', startedAt: new Date().toISOString(),
@@ -41,7 +55,7 @@ function fakeWorker() {
 test('media is not started when disabled or metadata is offline/stale', async () => {
   const disabled = fakeWorker();
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: false, session, broadcasterLogin: 'mychannel', worker: disabled.worker,
+    ...options(disabled.worker), enabled: false,
   });
   coordinator.applySnapshot(live());
   await coordinator.stop('test');
@@ -49,7 +63,7 @@ test('media is not started when disabled or metadata is offline/stale', async ()
 
   const stale = fakeWorker();
   const active = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker: stale.worker,
+    ...options(stale.worker),
   });
   const snapshot = live();
   snapshot.observedAt = new Date(Date.now() - 600_000).toISOString();
@@ -62,7 +76,7 @@ test('media is not started when disabled or metadata is offline/stale', async ()
 test('fresh live snapshot starts once, stream change stops old and starts new, offline stops', async () => {
   const fake = fakeWorker();
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+    ...options(fake.worker),
   });
   coordinator.applySnapshot(live('stream-1'));
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -83,7 +97,7 @@ test('fresh live snapshot starts once, stream change stops old and starts new, o
 test('transcript and frame provider are bound to the exact active stream', async () => {
   const fake = fakeWorker();
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+    ...options(fake.worker),
   });
   assert.deepEqual(await coordinator.getTranscript('stream-1'), []);
   assert.equal(await coordinator.captureFrame('stream-1'), null);
@@ -98,7 +112,7 @@ test('transcript and frame provider are bound to the exact active stream', async
 test('Runtime heartbeat renews the worker lease for the exact active generation', async () => {
   const fake = fakeWorker();
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+    ...options(fake.worker),
   });
   await coordinator.heartbeat();
   assert.deepEqual(fake.calls, []);
@@ -112,7 +126,7 @@ test('Runtime heartbeat renews the worker lease for the exact active generation'
 test('same live stream can recover after a worker lease/session failure', async () => {
   const fake = fakeWorker();
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker: fake.worker,
+    ...options(fake.worker),
   });
   coordinator.applySnapshot(live('stream-1'));
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -133,13 +147,13 @@ test('degraded coordinator never exposes transcript or frame while worker stop i
   const calls: string[] = [];
   const worker = {
     async startSession(identity: MediaSessionIdentity) { calls.push('start:' + identity.streamId); },
-    async stopSession() { calls.push('stop'); throw new Error('worker unavailable'); },
+    async stopSession(_identity: MediaSessionIdentity) { calls.push('stop'); throw new Error('worker unavailable'); },
     async heartbeat() {},
     async getTranscript() { calls.push('transcript'); return []; },
     async captureFrame() { calls.push('frame'); return null; },
   } as unknown as MediaWorkerClient;
   const coordinator = new ChannelStreamMediaCoordinator({
-    enabled: true, session, broadcasterLogin: 'mychannel', worker,
+    ...options(worker),
   });
   coordinator.applySnapshot(live());
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -150,4 +164,27 @@ test('degraded coordinator never exposes transcript or frame while worker stop i
   assert.equal(calls.includes('transcript'), false);
   assert.equal(calls.includes('frame'), false);
   await coordinator.stop('test').catch(() => undefined);
+});
+
+
+test('stale PostgreSQL grant prevents media start and a late stop carries the exact grant', async () => {
+  const fake = fakeWorker();
+  const coordinator = new ChannelStreamMediaCoordinator(options(fake.worker, async () => false));
+  coordinator.applySnapshot(live());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(fake.calls, []);
+  assert.equal(coordinator.getSnapshot().state, 'degraded');
+  await coordinator.stop('shutdown');
+});
+
+test('lease loss after worker start triggers exact identity cleanup and never marks media active', async () => {
+  const fake = fakeWorker();
+  let checks = 0;
+  const coordinator = new ChannelStreamMediaCoordinator(options(fake.worker, async () => ++checks === 1));
+  coordinator.applySnapshot(live());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(fake.calls, ['start:stream-1', 'stop:media_workload_lease_lost']);
+  assert.equal(coordinator.getSnapshot().state, 'degraded');
+  assert.equal(coordinator.getSnapshot().streamId, null);
+  await coordinator.stop('shutdown');
 });
