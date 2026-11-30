@@ -719,30 +719,30 @@ async function startRuntimeSession(): Promise<void> {
               const current = activeSession;
               if (current?.identity.id === identity.id) current.eventSubWorkload.lease = renewed;
             }
+            if (mediaCaptureWorkload && !mediaCaptureWorkload.draining &&
+                (activeSession?.identity.id === identity.id || sessionStopTask !== null)) {
+              try {
+                const mediaRenewed = await workloadLeaseRepository.renew(
+                  mediaCaptureWorkload.lease,
+                  SESSION_LEASE_TTL_MS,
+                );
+                if (!mediaRenewed) {
+                  mediaCaptureWorkload.draining = true;
+                  activeSession?.streamMediaCoordinator?.invalidate('media_workload_lease_lost');
+                } else {
+                  mediaCaptureWorkload.lease = mediaRenewed;
+                }
+              } catch (error) {
+                // Media authority loss is isolated from a healthy chat Runtime.
+                activeSession?.streamMediaCoordinator?.invalidate('media_workload_lease_unavailable');
+                logger.warn(
+                  { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'media_workload_renew_failed' },
+                  'Не удалось продлить media_capture lease; media ingress будет остановлен до восстановления authority',
+                );
+              }
+            }
             const current = activeSession;
             if (current?.identity.id === identity.id) {
-              const mediaWorkload = current.mediaCaptureWorkload;
-              if (mediaWorkload && !mediaWorkload.draining) {
-                try {
-                  const mediaRenewed = await workloadLeaseRepository.renew(
-                    mediaWorkload.lease,
-                    SESSION_LEASE_TTL_MS,
-                  );
-                  if (!mediaRenewed) {
-                    mediaWorkload.draining = true;
-                    current.streamMediaCoordinator?.invalidate('media_workload_lease_lost');
-                  } else {
-                    mediaWorkload.lease = mediaRenewed;
-                  }
-                } catch (error) {
-                  // Media authority loss is isolated from a healthy chat Runtime.
-                  current.streamMediaCoordinator?.invalidate('media_workload_lease_unavailable');
-                  logger.warn(
-                    { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'media_workload_renew_failed' },
-                    'Не удалось продлить media_capture lease; media ingress будет остановлен до восстановления authority',
-                  );
-                }
-              }
               void current.streamMediaCoordinator?.heartbeat().catch(() => undefined);
             }
           }
