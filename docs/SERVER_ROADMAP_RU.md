@@ -134,6 +134,10 @@ Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub 
 
 Подробные границы и acceptance — [Stage 9](STAGE9_RUNTIME_COORDINATION_RU.md).
 
+**Slice 9.3b принят:** EventSub получил singleton child grant `eventsub_ingress`; grant identity/fence и неизменяемый receive timestamp проходят через Redis Stream, а PostgreSQL проверяет их при durable handoff. Graceful drain допускает только callbacks, полученные до cutoffs; chat replay после handoff проверяется по grant history, metadata callbacks после drain отклоняются и восстанавливаются Helix poller. [Подробный implementation/acceptance record Stage 9.3b](STAGE9_3B_EVENTSUB_FENCING_RU.md).
+
+Code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b` прошёл [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694): Server unit 254/254, PostgreSQL/Redis integration 16/16, typecheck/build, Docker images, 7 миграций с идемпотентным rerun, API/Runtime readiness и aggregate validation. Следующий slice — **9.3c Media Worker fencing**.
+
 ## Проверенный baseline
 
 Code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` passed [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): Dashboard 77/77 suites, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [CI run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) with the full workflow successful. No real AI provider calls or Twitch sends were made in CI.
