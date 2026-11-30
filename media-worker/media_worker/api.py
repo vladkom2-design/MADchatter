@@ -75,14 +75,18 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
             return manager.start_session(body.sessionId, body.generation, body.streamId, body.broadcasterLogin, dict(body.workload))
         except MediaCaptureError as exc:
             code = exc.code
-            status_code = 409 if code in (
+            status_code = 503 if code == "workload_validation_unavailable" else 409 if code in (
                 "media_disabled", "media_shutdown_in_progress", "media_session_transition_busy", "stale_workload_lease"
             ) else 400
             raise HTTPException(status_code=status_code, detail={"code": code}) from exc
 
     @app.post("/internal/v1/session/heartbeat")
     def heartbeat_session(body: MediaIdentityRequest, _: None = Depends(auth)) -> dict:
-        result = manager.heartbeat_session(body.sessionId, body.generation, body.streamId, dict(body.workload))
+        try:
+            result = manager.heartbeat_session(body.sessionId, body.generation, body.streamId, dict(body.workload))
+        except MediaCaptureError as exc:
+            status_code = 503 if exc.code == "workload_validation_unavailable" else 409
+            raise HTTPException(status_code=status_code, detail={"code": exc.code}) from exc
         if not result.get("heartbeat"):
             raise HTTPException(status_code=409, detail={"code": "media_session_unavailable"})
         return result
@@ -92,13 +96,17 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
         try:
             return manager.stop_session(body.sessionId, body.generation, body.streamId, dict(body.workload), body.reason)
         except MediaCaptureError as exc:
-            raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
+            status_code = 503 if exc.code == "workload_validation_unavailable" else 409
+            raise HTTPException(status_code=status_code, detail={"code": exc.code}) from exc
 
     @app.post("/internal/v1/transcript")
     def transcript(body: MediaIdentityRequest, _: None = Depends(auth)) -> dict:
-        return {
-            "segments": manager.get_transcript(body.sessionId, body.generation, body.streamId, dict(body.workload)),
-        }
+        try:
+            segments = manager.get_transcript(body.sessionId, body.generation, body.streamId, dict(body.workload))
+        except MediaCaptureError as exc:
+            status_code = 503 if exc.code == "workload_validation_unavailable" else 409
+            raise HTTPException(status_code=status_code, detail={"code": exc.code}) from exc
+        return {"segments": segments}
 
     @app.post("/internal/v1/frame")
     def frame(body: MediaIdentityRequest, _: None = Depends(auth)) -> Response:

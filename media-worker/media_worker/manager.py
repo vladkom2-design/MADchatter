@@ -171,7 +171,12 @@ class MediaManager:
                 self._lease_thread = threading.Thread(target=self._watch_lease, daemon=True, name="media-runtime-lease")
                 self._thread.start()
                 self._lease_thread.start()
-            if not self._has_current_workload_authority(session_id, generation, stream_id, workload, "start"):
+            try:
+                authority_current = self._has_current_workload_authority(session_id, generation, stream_id, workload, "start")
+            except Exception:
+                self._stop_session_unlocked("workload_validation_unavailable")
+                raise
+            if not authority_current:
                 self._stop_session_unlocked("stale_workload_lease")
                 raise MediaCaptureError("stale_workload_lease")
             return {"started": True, "state": "starting"}
