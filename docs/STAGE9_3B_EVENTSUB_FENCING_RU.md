@@ -1,6 +1,6 @@
 # Stage 9.3b — EventSub ingress fencing and Redis envelope
 
-**Статус: принят.** Code checkpoint: `30554d9f2d07501a40091f30b8fb1888475f186b` (предыдущий implementation commit: `d3fe2b6325d99a6f98a2c9ad3995f4d237fef3b5`). Acceptance: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694).
+**Статус: принят.** Первичный code checkpoint: `30554d9f2d07501a40091f30b8fb1888475f186b` (предыдущий implementation commit: `d3fe2b6325d99a6f98a2c9ad3995f4d237fef3b5`); первичная acceptance: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694). Финальный full-regression checkpoint: `71b2569dc574868c4fe50391967c97f12495f66e`; [GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473).
 
 ## Цель и границы
 
@@ -55,6 +55,8 @@ CI #212 на code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b` заверши
 - Docker integration images собраны; применены все **7** PostgreSQL migrations, повторный запуск migration runner идемпотентен;
 - API и Runtime containers прошли readiness; подтверждено наличие **15** Foundation tables;
 - aggregate `Validate server Foundation`: success. Dashboard и Media Worker jobs корректно пропущены, поскольку эти области не менялись.
+
+Итоговая регрессия после последующей стабилизации integration retry timing: [CI #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473) на branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e`; повторно подтверждены 254/254 Server unit tests, 16/16 PostgreSQL/Redis integration tests, typecheck/build, Docker/Compose, migrations/idempotency и API/Runtime readiness. Изменение retry timing было тестовой стабилизацией существующего outbox retry integration case, а не изменением EventSub fencing contract.
 
 CI использует синтетические EventSub/Redis events и тестовые PostgreSQL/Redis окружения; реальные Twitch chat sends и AI provider calls не выполняются.
 

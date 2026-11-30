@@ -6,6 +6,14 @@
 
 Этот документ — актуальная точка входа в серверную архитектуру. Старые разделы «Next stage» в документах Stage 3–5 являются историческими записями на дату соответствующей приёмки.
 
+## Конечная архитектурная цель MADchatter
+
+**Вся ИИ-логика MADchatter должна исполняться на сервере.** Текущая браузерная реализация — переходное состояние и источник функциональных требований, а не архитектурное ограничение. Frontend разрешено существенно, вплоть до полной переработки или замены, изменить ради корректной серверной архитектуры.
+
+В конечном состоянии сервер владеет AI provider credentials и вызовами, генерацией и принятием решений, правилами участия/подавления, памятью и обучением на обратной связи, Stream Companion, координацией ботов и серверными платформенными адаптерами. Frontend становится клиентом серверной системы: интерфейсом настроек, управления, мониторинга и просмотра результатов. В браузере не остаются provider secrets, автономный AI decision loop или источник истины для AI memory/policy.
+
+Текущий Stage 4–9 Twitch Runtime — фундамент и первый серверный контур, а не завершённый перенос всего продукта. Полный инвентарь миграции и последовательность следующих работ: [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
+
 ## Текущее состояние
 
 | Этап | Область | Статус |
@@ -17,7 +25,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2 и 9.3a приняты** — PostgreSQL child workload lease primitive; worker-ы пока не переключены, active-active не включён; [CI #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226) |
+| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2, 9.3a и 9.3b приняты** — EventSub child fencing подключён; следующий 9.3c — Media Worker fencing; active-active не включён; финальная регрессионная проверка [CI #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473) на HEAD `71b2569dc574868c4fe50391967c97f12495f66e` |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -34,6 +42,8 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9 — Runtime workload coordination and failover safety](STAGE9_RUNTIME_COORDINATION_RU.md)
 - [Stage 9.2 — Runtime workload ownership and fencing design](STAGE9_2_WORKLOAD_OWNERSHIP_DESIGN_RU.md)
 - [Stage 9.3a — PostgreSQL Workload Lease Primitive](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md)
+- [Stage 9.3b — EventSub ingress fencing](STAGE9_3B_EVENTSUB_FENCING_RU.md)
+- [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 
 ## Принятая часть — Stage 7.1
 
@@ -59,7 +69,7 @@ Stage 7.2 использует три EventSub WebSocket subscriptions без н
 
 Audio design использует максимум 10 секунд PCM в RAM и bounded recent transcript context до 5 минут / 8 000 символов на текущую Runtime generation. Frame capture ограничен 1280x720, 1 MiB и 5 секундами. Media worker должен быть изолирован от EventSub/chat callbacks.
 
-Оператор подтвердил, что для обработки используется только его собственный канал/контент и он контролирует права на этот контент. Twitch Support отдельно подтвердил, что использование Streamlink исключительно для собственной активной трансляции, без перехода к каналам других авторов, не является нарушением Community Guidelines. Это подтверждение не закрывает отдельный вопрос Terms of Service: оператор направил Twitch Support дополнительный запрос о применимости ограничений automated extraction (в частности Sections 7(d), 7(e) и 10(xi)); ответ ожидается. До получения и оценки этого уточнения production Streamlink остаётся default-off. Streamlink docs описывают технический механизм, но не дают Twitch authorization.
+Оператор подтвердил, что обработка ограничена его собственным настроенным каналом и контентом, на который он имеет необходимые права. Ранее оператор получил неформальную поддержку по узкому вопросу использования Streamlink на собственном канале, однако это нельзя трактовать как разрешение Twitch или официальное заключение о соответствии Terms of Service. В письменном ответе по обращению #10714787 Twitch Support отказался заранее определять, допустима ли описанная активность: ответ не дал ни предварительного разрешения, ни конкретного запрета и напомнил об ответственности вещателя и возможности применения мер. Поэтому применимость ограничений automated extraction (в частности Sections 7(d), 7(e) и 10(xi)) остаётся неразрешённой. До отдельного документированного подтверждения точного метода извлечения либо подходящего legal clearance production Streamlink остаётся default-off. Streamlink docs описывают только технический механизм и не являются Twitch authorization.
 
 Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до закрытия отдельного Twitch platform-terms gate и ручного подтверждения оператора.
 
@@ -136,7 +146,7 @@ Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub 
 
 **Slice 9.3b принят:** EventSub получил singleton child grant `eventsub_ingress`; grant identity/fence и неизменяемый receive timestamp проходят через Redis Stream, а PostgreSQL проверяет их при durable handoff. Graceful drain допускает только callbacks, полученные до cutoffs; chat replay после handoff проверяется по grant history, metadata callbacks после drain отклоняются и восстанавливаются Helix poller. [Подробный implementation/acceptance record Stage 9.3b](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 
-Code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b` прошёл [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694): Server unit 254/254, PostgreSQL/Redis integration 16/16, typecheck/build, Docker images, 7 миграций с идемпотентным rerun, API/Runtime readiness и aggregate validation. Следующий slice — **9.3c Media Worker fencing**.
+Первичная code acceptance `30554d9f2d07501a40091f30b8fb1888475f186b` прошла [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694): Server unit 254/254 и PostgreSQL/Redis integration 16/16. После стабилизации retry-timing regression итоговый branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e` повторно прошёл [полный GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473): те же 254/254 unit и 16/16 integration tests, typecheck/build, Docker images, 7 миграций с идемпотентным rerun, API/Runtime readiness и aggregate validation. #215 — актуальное финальное подтверждение baseline перед 9.3c. Следующий slice — **9.3c Media Worker fencing**.
 
 ## Проверенный baseline
 

@@ -15,7 +15,7 @@ npm run dev
 
 Open the exact URL Vite prints. Its normal port is **5173**, but it may choose another if that port is occupied. Changing between `localhost`, `127.0.0.1`, or ports changes the browser origin and therefore the saved settings and sessions you see.
 
-The legacy/browser generation path loads AI credentials from **Settings → API Config** and calls provider SDKs from the browser. This does not configure the separate Stage 6 server-side Twitch application pipeline: its provider is configured through `deploy/.env` and consumed only by the Runtime, behind `AI_APPLICATION_ENABLED` plus a per-channel opt-in. See [Server README](../server/README.md).
+The legacy/browser generation path still loads AI credentials from **Settings → API Config** and calls provider SDKs from the browser. This is a transitional implementation, not the target architecture. The product goal is to move all AI execution, decisions, provider credentials/calls, memory and learning to server services; the frontend may be redesigned to become a server-backed control/dashboard client. The separate Stage 6 Twitch application pipeline is already server-side: its provider is configured through `deploy/.env` and consumed only by Runtime, behind `AI_APPLICATION_ENABLED` plus a per-channel opt-in. Track the full migration in [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md); see also [Server README](../server/README.md).
 
 ### First-session checklist
 

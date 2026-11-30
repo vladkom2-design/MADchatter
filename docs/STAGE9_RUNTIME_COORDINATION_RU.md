@@ -1,9 +1,11 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a приняты**.
+Статус: **Stage 9 в работе; Slices 9.1, 9.2, 9.3a и 9.3b приняты; следующий — 9.3c**.
 
-Последний code checkpoint: `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`  
-CI: [GitHub Actions #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226)
+Последний полностью проверенный branch HEAD: `71b2569dc574868c4fe50391967c97f12495f66e`  
+Полный CI: [GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473)
+
+Историческая первичная acceptance Stage 9.3b: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694)
 
 Историческая проверка Stage 9.1: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
 Дата: 2026-11-30
@@ -112,7 +114,7 @@ Repository проверяет точную parent session identity, running stat
 
 Stage 9.3a принят по [CI #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226) на checkpoint `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`. Подтверждены 253/253 Server unit tests, 16/16 PostgreSQL/Redis integration tests, typecheck, production build, Docker image build, применение и идемпотентный rerun семи миграций, запуск API/Runtime readiness и 15 Foundation tables. Отдельный workload lease integration test завершился `ok`; тест также подтвердил, что parent heartbeat не продлевает session lease после ожидания row lock дольше её срока.
 
-Примитив остаётся не подключён к worker-ам. См. [подробную спецификацию и acceptance record Stage 9.3a](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
+Общий lease primitive подключён к EventSub ingress в Slice 9.3b. Media Worker, application worker и sender ещё не используют child grant; их интеграция остаётся отдельными Slice 9.3c–9.3e. См. [подробную спецификацию и acceptance record Stage 9.3a](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
 
 
 ## Реализация Stage 9.3b — EventSub ingress fencing
@@ -121,6 +123,6 @@ Stage 9.3b подключает `eventsub_ingress` child grant из Stage 9.3a �
 
 Redis Stream envelope теперь содержит parent session identity, child grant ID/owner/fencing token и неизменяемый `received_at`, совпадающий с timestamp внутри payload. Consumer валидирует envelope до PostgreSQL. Chat pipeline в транзакции проверяет точную child grant identity и временные cutoffs parent/child; уже полученное до drain сообщение может пройти через Redis replay после нового Runtime generation, но поздний или forged-fence callback становится stale. EventSub metadata snapshot write использует тот же child authority check; callbacks после drain отклоняются, периодический Helix poller восстанавливает snapshot.
 
-Acceptance: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694) на code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b`: 254/254 Server unit tests, 16/16 PostgreSQL/Redis integration tests, typecheck/build, Docker integration images, семь миграций с идемпотентным rerun, 15 Foundation tables и API/Runtime readiness. Подробные контракты и regression cases перечислены в [Stage 9.3b implementation/acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
+Первичная acceptance реализации: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694) на code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b`. Финальная полная регрессионная проверка branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e`: [GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473), 254/254 Server unit tests и 16/16 PostgreSQL/Redis integration tests, typecheck/build, Docker integration images, семь миграций с идемпотентным rerun, 15 Foundation tables и API/Runtime readiness. Подробные контракты и regression cases перечислены в [Stage 9.3b implementation/acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 
 Stage 9.3b не включает Media Worker, application worker или sender ownership и не разрешает active-active. Следующий slice — 9.3c.

@@ -25,6 +25,8 @@ Built for streamers and bot operators who want control over their bot's personal
 
 **Project status:** actively developed. Desktop Chrome or Edge is the intended environment. Platform integrations and advanced modes have different capabilities; see [platform support](#platform-support) and [multi-bot mode](#multi-bot-mode).
 
+**Architecture direction:** the current checkout still contains legacy browser-executed AI flows alongside the server Runtime. The product's target architecture is to move **all AI logic** to the server; the frontend will become a configurable control/dashboard client and may be substantially redesigned during that migration. The existing browser implementation is transitional, not an architectural constraint. See the [server migration roadmap](docs/SERVER_PRODUCT_MIGRATION_RU.md).
+
 ## What you can do
 
 | Capability | In practice |

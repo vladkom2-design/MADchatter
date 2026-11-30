@@ -1,6 +1,6 @@
 # MADchatter Server — server-side Twitch and Application Runtime
 
-Отдельный Node.js backend package для server-side Twitch OAuth, EventSub/chat transport и application pipeline MADchatter. Он расположен в `server/` и не заменяет legacy корневой `server.ts` или браузерный `tsconfig.json`. Текущая граница разработки и следующий slice описаны в [серверном roadmap](../docs/SERVER_ROADMAP_RU.md).
+Отдельный Node.js backend package для server-side Twitch OAuth, EventSub/chat transport и application pipeline MADchatter. Он расположен в `server/` и не заменяет legacy корневой `server.ts` или браузерный `tsconfig.json`. Это фундамент конечной архитектуры, в которой **вся ИИ-логика работает на сервере**, а frontend является клиентом управления и отображения. Текущая реализация покрывает только часть продукта; браузерные AI flows остаются переходными и могут быть полностью переработаны при миграции. См. [серверный infrastructure roadmap](../docs/SERVER_ROADMAP_RU.md) и [roadmap полной серверной миграции](../docs/SERVER_PRODUCT_MIGRATION_RU.md).
 
 ## Требования
 

@@ -27,6 +27,17 @@ Known non-fatal Vite build warnings (safe to ignore):
 
 The root React app and legacy `server.ts` are not the Stage 4–6 server Runtime. The server-side Twitch OAuth/chat and application pipeline live in `server/`; use `server/README.md` and `docs/SERVER_ROADMAP_RU.md` for their architecture and stage status. For server changes, run `cd server && npm ci && npm run typecheck && npm test && npm run build` in addition to the root checks when the changed files affect both packages. The root `npm run lint/build/test` commands do not validate the separate server package.
 
+## Target Architecture — Server Owns All AI Logic
+
+The product's end state is **all AI logic executes on the server**. The browser implementation is transitional, not a constraint or the desired final architecture. The frontend may be substantially redesigned or replaced when that is the cleanest way to complete the migration.
+
+- Server-side services own provider credentials/calls, generation, AI decisions, participation policy, rules, Smart Replies, memory and learning, Stream Companion evaluation, and bot coordination.
+- The frontend is a client for configuration, control, monitoring, and presentation. It must not be the final authority for AI policy, persistent AI memory, or autonomous execution.
+- Do not treat today's browser implementations as a requirement to preserve their internal structure. Preserve intended user-visible capabilities and improve them during migration.
+- Avoid introducing new browser-only AI behavior as a permanent feature. Transitional compatibility is acceptable only when explicitly tracked in `docs/SERVER_PRODUCT_MIGRATION_RU.md`.
+- Keep the server migration incremental: preserve current working user flows until their server replacement is implemented, tested, and cut over. Do not delete the browser path prematurely.
+- `docs/SERVER_ROADMAP_RU.md` tracks infrastructure and rollout stages; `docs/SERVER_PRODUCT_MIGRATION_RU.md` tracks full product/AI parity. Stage 9 coordination remains a prerequisite for safely expanding worker ownership, not the end of the product migration.
+
 ## Architecture Overview
 
 ### State (`src/store.ts`)
