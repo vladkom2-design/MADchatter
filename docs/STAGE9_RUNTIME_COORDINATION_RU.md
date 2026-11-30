@@ -1,8 +1,9 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1, 9.2, 9.3a, 9.3b, 9.3c и 9.3d приняты; следующий — 9.3e**.
+Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a–9.3d приняты; Stage 9.4 process-level preflight принят CI #249; следующий обязательный этап — 9.3e, после него остаётся полная chaos acceptance 9.4**.
 
-Последний code HEAD: `e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6`  
+Последний code HEAD: `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c`  
+Stage 9.4 process-level preflight: [GitHub Actions #249 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)  
 Полный Server/DB/Compose regression: [GitHub Actions #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050)  
 Stage 9.3d fencing tests: [GitHub Actions #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039)
 
@@ -142,3 +143,20 @@ Acceptance:
 - [CI #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050): те же Server и PostgreSQL/Redis/Compose checks на final code HEAD e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6 после увеличения Response Policy evaluation lease; aggregate Validate server Foundation — success.
 
 Stage 9.3d не реализует durable sender ordering. Следующий slice — 9.3e; Stage 9.4 multi-worker failure/chaos acceptance остаётся обязательным.
+
+## Stage 9.4 — process-level failover preflight
+
+**Preflight принят по [GitHub Actions #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)** на code HEAD `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c`. Подтверждены 261/261 Server unit tests и 22/22 PostgreSQL/Redis integration tests; TypeScript typecheck, production build, Docker/Compose, миграции и API/Runtime readiness завершились успешно.
+
+Добавлены process-level проверки:
+- Два независимых Node.js процесса одновременно претендуют на одну parent Runtime session; только один получает lease. После SIGKILL владельца и истечения lease новый процесс получает generation + 1, а старый не может heartbeat или публиковать Runtime status.
+- Два независимых процесса конкурируют за singleton `media_capture`; после аварийного завершения старого владельца новый получает следующий fencing token. Старый grant не продлевается, не освобождает новый grant и не проходит проверку поздней frame-операции.
+- При недоступном PostgreSQL fail-closed проверены как для новых claims, так и для heartbeat parent lease и renewal child lease.
+- Отдельный sender subprocess доводит durable intent до transport handoff и принудительно завершается SIGKILL. После истечения dispatch lease replacement Runtime переводит intent в `unknown`, а не отправляет повторно. Отдельно проверен неоднозначный результат после handoff.
+- При недоступном Redis send queue отклоняет отправку до вызова transport.
+
+Это **не полная acceptance Stage 9.4**. Тесты проверяют repository/process boundary в одном CI integration container, а не две полностью развернутые Runtime replicas. PostgreSQL/Redis outage инъецируется через недоступный localhost port, без полноценного firewall blackhole/partition или длительного packet loss. Sender transport замокан; live Twitch и AI provider calls не выполняются, поэтому результат не доказывает exactly-once доставку внешнему Twitch API. FFmpeg/Streamlink/Whisper pipeline не запускается — проверяются media lease и fencing operation validator.
+
+Обязательный следующий gate — **9.3e Sender Architecture**: общая durable ordered queue для manual и AI intent per bot ID, единый arbitration/ownership contract и Stage 8 Redis rate reservation. Пока 9.3e не принят, несколько send owners и active-active Runtime запрещены. После 9.3e остаётся финальная Stage 9.4 chaos matrix: межконтейнерные/сетевые partition, медленный или зависший worker, полный lifecycle cleanup и повторная проверка stale side effects/no automatic replay после неоднозначного send handoff.
+
+Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).

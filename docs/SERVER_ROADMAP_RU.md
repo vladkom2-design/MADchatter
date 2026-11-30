@@ -25,7 +25,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1, 9.2, 9.3a–9.3d приняты** — EventSub, Media Worker и application outbox используют fenced ownership; следующий 9.3e — durable ordered sender queue; active-active не включён; acceptance: [CI #236](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039) + [CI #237](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050), code HEAD `e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6` |
+| 9 | Runtime workload coordination and failover safety | **В работе; 9.1, 9.2, 9.3a–9.3d приняты; Stage 9.4 process-level preflight прошёл [CI #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)** — 261/261 unit и 22/22 PostgreSQL/Redis integration; обязательный следующий gate — 9.3e durable ordered sender queue; full 9.4 acceptance и active-active остаются закрыты; code HEAD `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c` |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -45,6 +45,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9.3b — EventSub ingress fencing](STAGE9_3B_EVENTSUB_FENCING_RU.md)
 - [Stage 9.3c — Media Worker fencing](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md)
 - [Stage 9.3d — Application Worker claims](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md)
+- [Stage 9.4 — Failover/chaos process-level preflight](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 
 ## Принятая часть — Stage 7.1
