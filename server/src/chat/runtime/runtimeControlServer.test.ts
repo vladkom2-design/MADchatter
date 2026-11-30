@@ -141,6 +141,7 @@ test('Runtime media lease validator checks exact grant identity and allows clean
     channelId: '22222222-2222-4222-8222-222222222222',
     sessionId: '33333333-3333-4333-8333-333333333333',
     sessionGeneration: 2,
+    streamId: 'stream-1',
     workloadType: 'media_capture',
     ownerId: 'media-worker-1',
     parentLeaseOwner: 'runtime-worker-1',
@@ -194,7 +195,7 @@ test('Runtime media lease validator fails closed when PostgreSQL authority is un
     id: '11111111-1111-4111-8111-111111111111',
     channelId: '22222222-2222-4222-8222-222222222222',
     sessionId: '33333333-3333-4333-8333-333333333333',
-    sessionGeneration: 2, workloadType: 'media_capture',
+    sessionGeneration: 2, streamId: 'stream-1', workloadType: 'media_capture',
     ownerId: 'media-worker-1', parentLeaseOwner: 'runtime-worker-1', fencingToken: '7',
   };
   await withServer(handler, async (url) => {
