@@ -5,7 +5,11 @@ import { Redis } from 'ioredis';
 
 import { pool, closeDatabase } from '../../db/client.js';
 import { env } from '../../config/env.js';
-import { RuntimeSessionRepository } from './runtimeSessionRepository.js';
+import { RuntimeSessionRepository, type RuntimeSessionIdentity } from './runtimeSessionRepository.js';
+import { PostgresChannelStreamMetadataRepository } from './channelStreamMetadataRepository.js';
+import type { TwitchChannelStreamMetadataSnapshot } from '../streamMetadata.js';
+import { RuntimeWorkloadLeaseRepository, type RuntimeWorkloadLease } from './workloadLeaseRepository.js';
+import type { TwitchChatEventContext } from './postgresTwitchChatEventPipeline.js';
 import { PostgresTwitchChatEventPipeline } from './postgresTwitchChatEventPipeline.js';
 import { TwitchChatStreamConsumer } from './twitchChatStreamConsumer.js';
 import {
@@ -23,6 +27,8 @@ const groupName = 'madchatter:test:runtime-chat:group:' + suffix;
 const consumerName = 'runtime-worker-' + suffix;
 const redis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 });
 const sessions = new RuntimeSessionRepository(pool);
+const workloads = new RuntimeWorkloadLeaseRepository(pool);
+const metadataRepository = new PostgresChannelStreamMetadataRepository(pool);
 
 let ownerId: string | null = null;
 let twitchAccountId: string | null = null;
@@ -48,6 +54,44 @@ function makeMessage(eventSubMessageId: string, receivedAt = new Date()): Normal
     receivedAt: receivedAt.toISOString(),
     reply: null,
     isMe: false,
+  };
+}
+
+function makeMetadataSnapshot(broadcasterId: string): TwitchChannelStreamMetadataSnapshot {
+  const now = new Date();
+  return {
+    broadcasterId,
+    streamStatus: 'live',
+    streamId: 'metadata-stream-' + suffix,
+    streamType: 'live',
+    streamTitle: 'EventSub fencing integration',
+    streamCategoryId: '509658',
+    streamCategoryName: 'Just Chatting',
+    streamLanguage: 'ru',
+    streamStartedAt: new Date(now.getTime() - 60_000).toISOString(),
+    viewerCount: 3,
+    streamTags: ['integration'],
+    channelTitle: 'Runtime Integration Channel',
+    channelCategoryId: '509658',
+    channelCategoryName: 'Just Chatting',
+    broadcasterLanguage: 'ru',
+    channelTags: [],
+    contentClassificationLabels: [],
+    observedAt: now.toISOString(),
+  };
+}
+
+function makeEventContext(
+  session: RuntimeSessionIdentity,
+  lease: RuntimeWorkloadLease,
+  message: NormalizedTwitchChatMessage,
+): TwitchChatEventContext {
+  return {
+    sessionId: session.id,
+    generation: session.generation,
+    leaseOwner: session.leaseOwner,
+    receivedAt: message.receivedAt,
+    workloadLease: { grantId: lease.id, ownerId: lease.ownerId, fencingToken: lease.fencingToken },
   };
 }
 
@@ -78,6 +122,10 @@ const redisPublisherClient: TwitchChatEventStreamRedisClient = {
     sessionId,
     generation,
     leaseOwner,
+    workloadGrantId,
+    workloadOwnerId,
+    fencingToken,
+    receivedAt,
     ttl,
   ) => {
     const result = await redis.eval(
@@ -91,6 +139,10 @@ const redisPublisherClient: TwitchChatEventStreamRedisClient = {
       sessionId,
       generation,
       leaseOwner,
+      workloadGrantId,
+      workloadOwnerId,
+      fencingToken,
+      receivedAt,
       ttl,
     );
     return typeof result === 'number' || typeof result === 'string' ? result : 0;
@@ -117,16 +169,23 @@ after(async () => {
       [[firstSessionId, secondSessionId].filter(Boolean)],
     ).catch(() => undefined);
     await pool.query(
+      'DELETE FROM runtime_workload_lease_grants WHERE session_id = ANY($1::uuid[])',
+      [[firstSessionId, secondSessionId].filter(Boolean)],
+    ).catch(() => undefined);
+    await pool.query(
       'DELETE FROM channel_sessions WHERE id = ANY($1::uuid[])',
       [[firstSessionId, secondSessionId].filter(Boolean)],
     ).catch(() => undefined);
   }
   await pool.query(
-    'DELETE FROM runtime_inbox WHERE event_id IN ($1, $2, $3)',
+    'DELETE FROM runtime_inbox WHERE event_id IN ($1, $2, $3, $4, $5, $6)',
     [
       'twitch:eventsub:runtime-chat-' + suffix,
       'twitch:eventsub:runtime-chat-replay-' + suffix,
       'twitch:eventsub:runtime-chat-stale-generation-' + suffix,
+      'twitch:eventsub:runtime-chat-wrong-fence-' + suffix,
+      'twitch:eventsub:stream-metadata:runtime-metadata-active-' + suffix,
+      'twitch:eventsub:stream-metadata:runtime-metadata-drained-' + suffix,
     ],
   ).catch(() => undefined);
   await pool.query('DELETE FROM channels WHERE broadcaster_id = $1', [broadcasterUserId]).catch(() => undefined);
@@ -163,11 +222,19 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     workerId: 'worker-a-' + suffix,
     channelLogin: 'runtime_streamer',
     channelDisplayName: 'Runtime Streamer',
-    leaseTtlMs: 8_000,
+    leaseTtlMs: 120_000,
   });
   assert.ok(first);
   firstSessionId = first.id;
   assert.equal(first.generation, 1);
+
+  const firstLease = await workloads.claim({
+    session: first,
+    workloadType: 'eventsub_ingress',
+    ownerId: 'eventsub-worker-a-' + suffix,
+    leaseTtlMs: 30_000,
+  });
+  assert.ok(firstLease);
 
   const conflict = await sessions.claim({
     botUserId,
@@ -176,7 +243,7 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     workerId: 'worker-b-' + suffix,
     channelLogin: 'runtime_streamer',
     channelDisplayName: 'Runtime Streamer',
-    leaseTtlMs: 8_000,
+    leaseTtlMs: 120_000,
   });
   assert.equal(conflict, null);
 
@@ -187,7 +254,7 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     workerId: 'worker-a-' + suffix,
     channelLogin: 'runtime_streamer_other',
     channelDisplayName: 'Runtime Streamer Other',
-    leaseTtlMs: 8_000,
+    leaseTtlMs: 120_000,
   });
   assert.equal(sameWorkerOtherChannel, null);
 
@@ -195,7 +262,7 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
   let dispatchAttempts = 0;
   let failAckOnce = true;
   const faultOncePipeline = {
-    async accept(message: NormalizedTwitchChatMessage, context: { sessionId: string; generation: number; leaseOwner: string }) {
+    async accept(message: NormalizedTwitchChatMessage, context: TwitchChatEventContext) {
       dispatchAttempts += 1;
       if (dispatchAttempts === 1) throw new Error('simulated PostgreSQL outage before transaction');
       return pipeline.accept(message, context);
@@ -230,7 +297,7 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     dedupeTtlSeconds: 300,
   });
   const firstMessage = makeMessage('runtime-chat-' + suffix);
-  const firstContext = { sessionId: first.id, generation: first.generation, leaseOwner: first.leaseOwner };
+  const firstContext = makeEventContext(first, firstLease, firstMessage);
   assert.deepEqual(await publisher.publish(firstMessage, firstContext), { published: true });
 
   await waitFor(() => consumer.getSnapshot().duplicates === 1);
@@ -254,12 +321,40 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
 
   // This fallback entry is intentionally published after restart but carries
   // a receive timestamp captured before the previous session was stopped.
-  const replayReceivedAt = new Date(Date.now() - 1_000);
-  const replayMessage = makeMessage('runtime-chat-replay-' + suffix, replayReceivedAt);
-  const replayContext = { sessionId: first.id, generation: first.generation, leaseOwner: first.leaseOwner };
+  const metadataSnapshot = makeMetadataSnapshot(broadcasterUserId);
+  assert.equal(
+    await metadataRepository.saveSnapshotForEvent(
+      first, metadataSnapshot, 'runtime-metadata-active-' + suffix, 'stream.online', firstLease,
+    ),
+    'accepted',
+    'EventSub metadata writes must be guarded by the current child grant',
+  );
 
-  // Graceful shutdown/restart creates a distinct session row and generation.
+  const leaseAcquired = await pool.query<{ acquired_at: Date }>(
+    'SELECT acquired_at FROM runtime_workload_lease_grants WHERE id = $1',
+    [firstLease.id],
+  );
+  assert.ok(leaseAcquired.rows[0]);
+  const replayReceivedAt = new Date(leaseAcquired.rows[0].acquired_at.getTime() + 10);
+  const replayMessage = makeMessage('runtime-chat-replay-' + suffix, replayReceivedAt);
+  const replayContext = makeEventContext(first, firstLease, replayMessage);
+
+  // Detach EventSub ingress first; only events received before this durable
+  // drain boundary can be replayed after the parent session is released.
+  assert.equal(await workloads.beginDrain(firstLease), true);
   await sessions.release(first, 'integration_restart');
+  assert.equal(await workloads.release(firstLease), true);
+  assert.equal(
+    await metadataRepository.saveSnapshotForEvent(
+      first,
+      { ...metadataSnapshot, observedAt: new Date(Date.now() + 1_000).toISOString() },
+      'runtime-metadata-drained-' + suffix,
+      'stream.online',
+      firstLease,
+    ),
+    'stale_generation',
+    'a drained EventSub owner cannot persist metadata after handoff',
+  );
   const second = await sessions.claim({
     botUserId,
     broadcasterUserId,
@@ -267,7 +362,7 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     workerId: 'worker-c-' + suffix,
     channelLogin: 'runtime_streamer',
     channelDisplayName: 'Runtime Streamer',
-    leaseTtlMs: 8_000,
+    leaseTtlMs: 120_000,
   });
   assert.ok(second);
   secondSessionId = second.id;
@@ -275,6 +370,23 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
   assert.equal(second.generation, first.generation + 1);
   assert.equal(await sessions.heartbeat(first), false);
   assert.equal(await sessions.heartbeat(second), true);
+  const secondLease = await workloads.claim({
+    session: second,
+    workloadType: 'eventsub_ingress',
+    ownerId: 'eventsub-worker-b-' + suffix,
+    leaseTtlMs: 30_000,
+  });
+  assert.ok(secondLease);
+  assert.notEqual(secondLease.fencingToken, firstLease.fencingToken);
+
+  const wrongFenceMessage = makeMessage('runtime-chat-wrong-fence-' + suffix, replayReceivedAt);
+  const wrongFenceContext = makeEventContext(first, firstLease, wrongFenceMessage);
+  wrongFenceContext.workloadLease.fencingToken = String(Number(firstLease.fencingToken) + 99);
+  assert.equal(
+    await pipeline.accept(wrongFenceMessage, wrongFenceContext),
+    'stale_generation',
+    'PostgreSQL must reject a forged fencing token even inside the old drain window',
+  );
 
   // This event was received in the first generation, but the first worker
   // stopped before its Redis fallback entry could be dispatched. Replay must
@@ -302,7 +414,8 @@ test('Runtime session lease fences duplicate workers and the Redis consumer reco
     'runtime-chat-stale-generation-' + suffix,
     new Date(Date.now() + 1_000),
   );
-  assert.deepEqual(await publisher.publish(lateMessage, replayContext), { published: true });
+  const lateContext = makeEventContext(first, firstLease, lateMessage);
+  assert.deepEqual(await publisher.publish(lateMessage, lateContext), { published: true });
   await waitFor(() => consumer.getSnapshot().staleGeneration === 1);
   const staleInbox = await pool.query<{ result_code: string }>(
     'SELECT result_code FROM runtime_inbox WHERE event_id = $1',

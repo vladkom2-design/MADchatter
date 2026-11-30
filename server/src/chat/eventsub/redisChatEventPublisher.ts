@@ -14,8 +14,12 @@ const PUBLISH_ONCE_SCRIPT = [
   "  'session_id', ARGV[4],",
   "  'generation', ARGV[5],",
   "  'lease_owner', ARGV[6],",
+  "  'workload_grant_id', ARGV[7],",
+  "  'workload_owner_id', ARGV[8],",
+  "  'fencing_token', ARGV[9],",
+  "  'received_at', ARGV[10],",
   "  'payload', ARGV[1])",
-  "redis.call('SET', KEYS[2], stream_id, 'EX', ARGV[7])",
+  "redis.call('SET', KEYS[2], stream_id, 'EX', ARGV[11])",
   "return 1",
 ].join('\n');
 
@@ -31,6 +35,10 @@ export interface TwitchChatEventStreamRedisClient {
     sessionId: string,
     generation: string,
     leaseOwner: string,
+    workloadGrantId: string,
+    workloadOwnerId: string,
+    fencingToken: string,
+    receivedAt: string,
     dedupeTtlSeconds: string,
   ): Promise<number | string>;
 }
@@ -39,6 +47,7 @@ export interface TwitchChatEventPublishContext {
   sessionId: string;
   generation: number;
   leaseOwner: string;
+  workloadLease: { grantId: string; ownerId: string; fencingToken: string };
 }
 
 export interface TwitchChatEventPublisherConfig {
@@ -48,6 +57,10 @@ export interface TwitchChatEventPublisherConfig {
 }
 
 export type TwitchChatEventPublishErrorCode = 'invalid_configuration' | 'invalid_event' | 'redis_unavailable';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FENCING_TOKEN_PATTERN = /^[1-9][0-9]{0,18}$/;
+const MAX_BIGINT = 9_223_372_036_854_775_807n;
 
 export class TwitchChatEventPublishError extends Error {
   readonly code: TwitchChatEventPublishErrorCode;
@@ -103,7 +116,18 @@ export class TwitchChatEventStreamPublisher {
       !context ||
       typeof context.sessionId !== 'string' || context.sessionId.trim().length === 0 ||
       !Number.isSafeInteger(context.generation) || context.generation < 1 ||
-      typeof context.leaseOwner !== 'string' || context.leaseOwner.trim().length === 0
+      typeof context.leaseOwner !== 'string' || context.leaseOwner.trim().length === 0 ||
+      !context.workloadLease ||
+      !UUID_PATTERN.test(context.workloadLease.grantId) ||
+      typeof context.workloadLease.ownerId !== 'string' ||
+      context.workloadLease.ownerId.trim().length === 0 ||
+      context.workloadLease.ownerId.length > 200 ||
+      typeof context.workloadLease.fencingToken !== 'string' ||
+      !FENCING_TOKEN_PATTERN.test(context.workloadLease.fencingToken) ||
+      BigInt(context.workloadLease.fencingToken) > MAX_BIGINT ||
+      typeof message.receivedAt !== 'string' ||
+      !Number.isFinite(Date.parse(message.receivedAt)) ||
+      new Date(message.receivedAt).toISOString() !== message.receivedAt
     ) {
       throw new TwitchChatEventPublishError('invalid_event');
     }
@@ -127,6 +151,10 @@ export class TwitchChatEventStreamPublisher {
         context.sessionId,
         String(context.generation),
         context.leaseOwner,
+        context.workloadLease.grantId,
+        context.workloadLease.ownerId,
+        context.workloadLease.fencingToken,
+        message.receivedAt,
         String(this.dedupeTtlSeconds),
       );
       return { published: Number(result) === 1 };

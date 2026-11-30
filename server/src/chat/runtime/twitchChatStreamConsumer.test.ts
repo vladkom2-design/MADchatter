@@ -30,6 +30,12 @@ const context: TwitchChatEventContext = {
   sessionId: 'session-1',
   generation: 3,
   leaseOwner: 'worker-1',
+  receivedAt: message.receivedAt,
+  workloadLease: {
+    grantId: '11111111-1111-4111-8111-111111111111',
+    ownerId: 'eventsub-worker-1',
+    fencingToken: '42',
+  },
 };
 
 function streamEntry(id: string, value: unknown = message): [string, string[]] {
@@ -39,6 +45,10 @@ function streamEntry(id: string, value: unknown = message): [string, string[]] {
     'session_id', context.sessionId,
     'generation', String(context.generation),
     'lease_owner', context.leaseOwner,
+    'workload_grant_id', context.workloadLease.grantId,
+    'workload_owner_id', context.workloadLease.ownerId,
+    'fencing_token', context.workloadLease.fencingToken,
+    'received_at', context.receivedAt,
     'payload', JSON.stringify(value),
   ]];
 }
@@ -146,5 +156,27 @@ test('moves a malformed stream envelope to the dead-letter stream before acknowl
   assert.equal(consumer.getSnapshot().deadLettered, 1);
   const deadLetterEval = redis.commands.find(item => item.command === 'EVAL');
   assert.ok(String(deadLetterEval?.args[0]).includes('XACK'));
+  await consumer.stop();
+});
+
+
+test('dead-letters a Redis envelope whose immutable receive timestamp differs from its payload', async () => {
+  const redis = new FakeRedis();
+  const entry = streamEntry('103-0');
+  const receivedAtIndex = entry[1].indexOf('received_at') + 1;
+  entry[1][receivedAtIndex] = '2026-11-28T01:00:02.000Z';
+  redis.entry = entry;
+  let pipelineCalled = false;
+  const pipeline: TwitchChatEventPipeline = {
+    async accept() {
+      pipelineCalled = true;
+      return 'accepted';
+    },
+  };
+  const consumer = createConsumer(redis, pipeline);
+  await consumer.start();
+  await waitFor(() => consumer.getSnapshot().deadLettered === 1);
+  assert.equal(pipelineCalled, false);
+  assert.equal(consumer.getSnapshot().processed, 0);
   await consumer.stop();
 });

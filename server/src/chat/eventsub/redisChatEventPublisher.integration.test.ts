@@ -21,11 +21,13 @@ const redis = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest
 const redisClient: TwitchChatEventStreamRedisClient = {
   eval: async (
     script, numberOfKeys, keyStream, keyDedupe, payloadJson,
-    eventId, messageId, session, generation, owner, ttl,
+    eventId, messageId, session, generation, owner,
+    workloadGrantId, workloadOwnerId, fencingToken, receivedAt, ttl,
   ) => {
     const result = await redis.eval(
       script, numberOfKeys, keyStream, keyDedupe, payloadJson,
-      eventId, messageId, session, generation, owner, ttl,
+      eventId, messageId, session, generation, owner,
+      workloadGrantId, workloadOwnerId, fencingToken, receivedAt, ttl,
     );
     return typeof result === 'number' || typeof result === 'string' ? result : 0;
   },
@@ -51,7 +53,16 @@ const message: NormalizedTwitchChatMessage = {
   isMe: false,
 };
 
-const context = { sessionId, generation: 4, leaseOwner };
+const context = {
+  sessionId,
+  generation: 4,
+  leaseOwner,
+  workloadLease: {
+    grantId: '22222222-2222-4222-8222-222222222222',
+    ownerId: 'eventsub-' + suffix,
+    fencingToken: '9',
+  },
+};
 const publisher = new TwitchChatEventStreamPublisher(redisClient, {
   streamKey,
   dedupeKeyPrefix: dedupePrefix,
@@ -80,5 +91,9 @@ test('Redis Stream publisher appends session generation metadata atomically and 
   assert.equal(fields[5], sessionId);
   assert.equal(fields[7], String(context.generation));
   assert.equal(fields[9], leaseOwner);
-  assert.deepEqual(JSON.parse(fields[11] ?? 'null'), message);
+  assert.equal(fields[11], context.workloadLease.grantId);
+  assert.equal(fields[13], context.workloadLease.ownerId);
+  assert.equal(fields[15], context.workloadLease.fencingToken);
+  assert.equal(fields[17], message.receivedAt);
+  assert.deepEqual(JSON.parse(fields[19] ?? 'null'), message);
 });

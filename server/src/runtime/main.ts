@@ -26,6 +26,8 @@ import {
   TwitchChatStreamConsumer,
   PostgresTwitchChatEventPipeline,
   RuntimeSessionRepository,
+  RuntimeWorkloadLeaseRepository,
+  type RuntimeWorkloadLease,
   type TwitchEventSubConnectionState,
   type RuntimeSessionIdentity,
   TwitchHelixStreamMetadataClient,
@@ -47,9 +49,16 @@ interface RuntimeTokenServices {
   oauth: TwitchOAuthClient;
 }
 
+interface EventSubWorkloadLeaseState {
+  lease: RuntimeWorkloadLease;
+  draining: boolean;
+}
+
 interface ActiveRuntimeSession {
   identity: RuntimeSessionIdentity;
   repository: RuntimeSessionRepository;
+  workloadLeaseRepository: RuntimeWorkloadLeaseRepository;
+  eventSubWorkload: EventSubWorkloadLeaseState;
   eventSub: TwitchEventSubClient;
   consumer: TwitchChatStreamConsumer;
   sendQueue: TwitchChatSendQueue;
@@ -188,6 +197,10 @@ function createStreamPublisher(): TwitchChatEventStreamPublisher {
       sessionId,
       generation,
       leaseOwner,
+      workloadGrantId,
+      workloadOwnerId,
+      fencingToken,
+      receivedAt,
       dedupeTtlSeconds,
     ) => {
       const result = await redis.eval(
@@ -201,6 +214,10 @@ function createStreamPublisher(): TwitchChatEventStreamPublisher {
         sessionId,
         generation,
         leaseOwner,
+        workloadGrantId,
+        workloadOwnerId,
+        fencingToken,
+        receivedAt,
         dedupeTtlSeconds,
       );
       return typeof result === 'number' || typeof result === 'string' ? result : 0;
@@ -268,11 +285,30 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     await session.sendQueue.close().catch(() => undefined);
     await session.responseIntentDispatcher.waitForIdle();
 
+    // Detach the WebSocket synchronously, then establish the PostgreSQL
+    // receive cutoff before draining callbacks already queued by EventSub.
+    const eventSubStop = session.eventSub.stop().catch(() => undefined);
+    session.eventSubWorkload.draining = true;
+    const drainStarted = await session.workloadLeaseRepository
+      .beginDrain(session.eventSubWorkload.lease)
+      .catch(() => false);
+    if (!drainStarted) {
+      logger.warn(
+        { sessionId: session.identity.id, fencingToken: session.eventSubWorkload.lease.fencingToken },
+        'EventSub workload drain could not be confirmed; PostgreSQL parent/child cutoffs remain authoritative',
+      );
+    }
     await Promise.all([
-      session.eventSub.stop().catch(() => undefined),
+      eventSubStop,
       session.consumer.stop().catch(() => undefined),
       session.streamMetadataPoller.stop().catch(() => undefined),
     ]);
+    await session.workloadLeaseRepository.release(session.eventSubWorkload.lease).catch((error: unknown) => {
+      logger.warn(
+        { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'eventsub_workload_release_failed' },
+        'Не удалось освободить EventSub workload lease после drain',
+      );
+    });
     await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
     await session.applicationOutboxConsumer.waitForIdle();
     clearInterval(session.heartbeatTimer);
@@ -304,6 +340,8 @@ async function startRuntimeSession(): Promise<void> {
     runtimeSessionStatus = 'starting';
     let claimedIdentity: RuntimeSessionIdentity | null = null;
     let claimedRepository: RuntimeSessionRepository | null = null;
+    let claimedWorkloadLease: RuntimeWorkloadLease | null = null;
+    let claimedWorkloadLeaseRepository: RuntimeWorkloadLeaseRepository | null = null;
     try {
       const accessToken = await tokenServices!.lifecycle.getAccessToken(env.TWITCH_BOT_USER_ID);
       const broadcaster = await tokenServices!.oauth.getUserById(
@@ -343,6 +381,30 @@ async function startRuntimeSession(): Promise<void> {
       }
 
       claimedIdentity = identity;
+      const workloadLeaseRepository = new RuntimeWorkloadLeaseRepository(pool);
+      const eventSubWorkloadLease = await workloadLeaseRepository.claim({
+        session: identity,
+        workloadType: 'eventsub_ingress',
+        ownerId: 'eventsub-' + workerId,
+        leaseTtlMs: SESSION_LEASE_TTL_MS,
+      });
+      if (!eventSubWorkloadLease) {
+        await repository.release(identity, 'eventsub_workload_lease_conflict').catch(() => undefined);
+        claimedIdentity = null;
+        runtimeSessionStatus = 'lease_conflict';
+        logger.warn(
+          { sessionId: identity.id, generation: identity.generation },
+          'EventSub WebSocket не запущен: child workload lease уже принадлежит другому владельцу',
+        );
+        return;
+      }
+      claimedWorkloadLease = eventSubWorkloadLease;
+      claimedWorkloadLeaseRepository = workloadLeaseRepository;
+      const eventSubWorkload: EventSubWorkloadLeaseState = {
+        lease: eventSubWorkloadLease,
+        draining: false,
+      };
+
       const pipeline = new PostgresTwitchChatEventPipeline(pool);
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
       const sendQueue = createChatSendQueue(tokenServices!);
@@ -447,13 +509,19 @@ async function startRuntimeSession(): Promise<void> {
           });
         },
         onStreamMetadataEvent: async (event, signal) => {
-          await streamMetadataEventReconciler.handle(event, signal);
+          await streamMetadataEventReconciler.handle(event, signal, eventSubWorkload.lease);
         },
         onChatMessage: async (message, signal) => {
           const context = {
             sessionId: identity.id,
             generation: identity.generation,
             leaseOwner: identity.leaseOwner,
+            receivedAt: message.receivedAt,
+            workloadLease: {
+              grantId: eventSubWorkload.lease.id,
+              ownerId: eventSubWorkload.lease.ownerId,
+              fencingToken: eventSubWorkload.lease.fencingToken,
+            },
           };
           let attempt = 0;
           let lastStorageError: unknown = null;
@@ -573,10 +641,33 @@ async function startRuntimeSession(): Promise<void> {
       });
 
       const heartbeatTimer = setInterval(() => {
-        void repository.heartbeat(identity, SESSION_LEASE_TTL_MS).then((alive) => {
+        void repository.heartbeat(identity, SESSION_LEASE_TTL_MS).then(async (alive) => {
           if (alive) {
             identity.leaseUntil = new Date(Date.now() + SESSION_LEASE_TTL_MS);
-            void activeSession?.streamMediaCoordinator?.heartbeat().catch(() => undefined);
+            // Keep the child alive while outbound shutdown drains, even though
+            // stopActiveSession has detached activeSession from readiness.
+            if (!eventSubWorkload.draining &&
+                (activeSession?.identity.id === identity.id || sessionStopTask !== null)) {
+              const renewed = await workloadLeaseRepository.renew(
+                eventSubWorkload.lease,
+                SESSION_LEASE_TTL_MS,
+              );
+              if (!renewed) {
+                logger.error(
+                  { sessionId: identity.id, fencingToken: eventSubWorkload.lease.fencingToken },
+                  'EventSub workload lease lost; stopping the local WebSocket owner',
+                );
+                void stopActiveSession('eventsub_workload_lease_lost', true);
+                return;
+              }
+              eventSubWorkload.lease = renewed;
+              const current = activeSession;
+              if (current?.identity.id === identity.id) current.eventSubWorkload.lease = renewed;
+            }
+            const current = activeSession;
+            if (current?.identity.id === identity.id) {
+              void current.streamMediaCoordinator?.heartbeat().catch(() => undefined);
+            }
           }
           if (!alive) {
             logger.error(
@@ -638,6 +729,8 @@ async function startRuntimeSession(): Promise<void> {
       activeSession = {
         identity,
         repository,
+        workloadLeaseRepository,
+        eventSubWorkload,
         eventSub,
         consumer,
         sendQueue,
@@ -689,8 +782,15 @@ async function startRuntimeSession(): Promise<void> {
     } catch (error) {
       if (claimedIdentity && activeSession?.identity.id === claimedIdentity.id) {
         await stopActiveSession('runtime_session_start_failed', true);
-      } else if (claimedIdentity && claimedRepository) {
-        await claimedRepository.release(claimedIdentity, 'runtime_session_start_failed').catch(() => undefined);
+      } else {
+        if (claimedWorkloadLease && claimedWorkloadLeaseRepository) {
+          await claimedWorkloadLeaseRepository.beginDrain(claimedWorkloadLease).catch(() => false);
+          await claimedWorkloadLeaseRepository.release(claimedWorkloadLease).catch(() => undefined);
+          claimedWorkloadLease = null;
+        }
+        if (claimedIdentity && claimedRepository) {
+          await claimedRepository.release(claimedIdentity, 'runtime_session_start_failed').catch(() => undefined);
+        }
       }
       runtimeSessionStatus =
         error instanceof TwitchTokenLifecycleError && error.code === 'reauth_required'

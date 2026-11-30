@@ -1,4 +1,5 @@
 import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
+import type { RuntimeWorkloadLease } from './workloadLeaseRepository.js';
 import type {
   TwitchChannelStreamMetadataSnapshot,
   TwitchStreamMetadataEvent,
@@ -19,6 +20,7 @@ export interface ChannelStreamMetadataEventRepository {
     snapshot: TwitchChannelStreamMetadataSnapshot,
     eventSubMessageId: string,
     eventType: TwitchStreamMetadataEvent['eventType'],
+    workloadLease: RuntimeWorkloadLease,
   ): Promise<TwitchStreamMetadataEventReconcileResult>;
 }
 
@@ -65,13 +67,21 @@ export class ChannelStreamMetadataEventReconciler {
   async handle(
     event: TwitchStreamMetadataEvent,
     signal: AbortSignal,
+    workloadLease: RuntimeWorkloadLease,
   ): Promise<TwitchStreamMetadataEventReconcileResult> {
     const eventType = event?.eventType;
     if (
       !event || typeof event.eventSubMessageId !== 'string' || !event.eventSubMessageId.trim() ||
       event.broadcasterUserId !== this.session.broadcasterUserId ||
       !['stream.online', 'stream.offline', 'channel.update'].includes(eventType) ||
-      !Number.isFinite(Date.parse(event.receivedAt))
+      !Number.isFinite(Date.parse(event.receivedAt)) ||
+      !workloadLease ||
+      workloadLease.workloadType !== 'eventsub_ingress' ||
+      workloadLease.sessionId !== this.session.id ||
+      workloadLease.channelId !== this.session.channelId ||
+      workloadLease.sessionGeneration !== this.session.generation ||
+      workloadLease.parentLeaseOwner !== this.session.leaseOwner ||
+      !workloadLease.id || !workloadLease.ownerId || !workloadLease.fencingToken
     ) {
       throw new Error('Invalid stream metadata EventSub notification');
     }
@@ -104,7 +114,7 @@ export class ChannelStreamMetadataEventReconciler {
         throw error;
       }
       const result = await this.repository.saveSnapshotForEvent(
-        this.session, snapshot, event.eventSubMessageId, eventType,
+        this.session, snapshot, event.eventSubMessageId, eventType, workloadLease,
       );
       if (result === 'accepted') {
         this.reconciled += 1;

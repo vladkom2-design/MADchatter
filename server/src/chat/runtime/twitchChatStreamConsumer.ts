@@ -39,6 +39,10 @@ export interface TwitchChatStreamConsumerSnapshot {
 
 type StreamFields = Record<string, string>;
 interface StreamEntry { id: string; fields: StreamFields; }
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FENCING_TOKEN_PATTERN = /^[1-9][0-9]{0,18}$/;
+const MAX_BIGINT = 9_223_372_036_854_775_807n;
+
 const noopLogger: TwitchChatStreamConsumerLogger = {
   info: () => undefined,
   warn: () => undefined,
@@ -108,7 +112,9 @@ function isChatMessage(value: unknown): value is NormalizedTwitchChatMessage {
     typeof message.messageId === 'string' && message.messageId.trim().length > 0 &&
     typeof message.broadcasterUserId === 'string' &&
     typeof message.chatterUserId === 'string' &&
-    typeof message.text === 'string';
+    typeof message.text === 'string' &&
+    typeof message.receivedAt === 'string' &&
+    Number.isFinite(Date.parse(message.receivedAt));
 }
 
 function safeCode(error: unknown): string {
@@ -263,6 +269,17 @@ export class TwitchChatStreamConsumer {
         !entry.fields.lease_owner ||
         !Number.isSafeInteger(generation) ||
         generation < 1 ||
+        !entry.fields.workload_grant_id ||
+        !UUID_PATTERN.test(entry.fields.workload_grant_id) ||
+        !entry.fields.workload_owner_id ||
+        entry.fields.workload_owner_id.length > 200 ||
+        !entry.fields.fencing_token ||
+        !FENCING_TOKEN_PATTERN.test(entry.fields.fencing_token) ||
+        BigInt(entry.fields.fencing_token) > MAX_BIGINT ||
+        !entry.fields.received_at ||
+        !Number.isFinite(Date.parse(entry.fields.received_at)) ||
+        new Date(entry.fields.received_at).toISOString() !== entry.fields.received_at ||
+        payload.receivedAt !== entry.fields.received_at ||
         payload.eventSubMessageId !== entry.fields.eventsub_message_id ||
         payload.messageId !== entry.fields.chat_message_id
       ) {
@@ -273,6 +290,12 @@ export class TwitchChatStreamConsumer {
         sessionId: entry.fields.session_id,
         generation,
         leaseOwner: entry.fields.lease_owner,
+        receivedAt: entry.fields.received_at,
+        workloadLease: {
+          grantId: entry.fields.workload_grant_id,
+          ownerId: entry.fields.workload_owner_id,
+          fencingToken: entry.fields.fencing_token,
+        },
       };
     } catch {
       await this.redis.call(

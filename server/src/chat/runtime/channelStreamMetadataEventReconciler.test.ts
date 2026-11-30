@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
+import type { RuntimeWorkloadLease } from './workloadLeaseRepository.js';
 import {
   ChannelStreamMetadataEventReconciler,
   type ChannelStreamMetadataEventClient,
@@ -21,6 +22,20 @@ const session: RuntimeSessionIdentity = {
   leaseOwner: 'runtime-worker-1',
   leaseUntil: new Date(Date.now() + 30_000),
   desiredState: 'running',
+};
+
+
+const workloadLease: RuntimeWorkloadLease = {
+  id: '11111111-1111-4111-8111-111111111111',
+  channelId: session.channelId,
+  sessionId: session.id,
+  sessionGeneration: session.generation,
+  workloadType: 'eventsub_ingress',
+  ownerId: 'eventsub-worker-1',
+  parentLeaseOwner: session.leaseOwner,
+  fencingToken: '42',
+  status: 'active',
+  leaseUntil: new Date(Date.now() + 30_000),
 };
 
 function makeEvent(
@@ -76,6 +91,7 @@ function createHarness(options: {
     snapshot: TwitchChannelStreamMetadataSnapshot;
     eventId: string;
     eventType: TwitchStreamMetadataEvent['eventType'];
+    workloadLease: RuntimeWorkloadLease;
   }> = [];
   const errors: Array<{ code: string; eventType: TwitchStreamMetadataEvent['eventType'] }> = [];
   const client: ChannelStreamMetadataEventClient = {
@@ -89,9 +105,9 @@ function createHarness(options: {
       calls.hasProcessed += 1;
       return receipts.has(eventId);
     },
-    async saveSnapshotForEvent(runtimeSession, snapshot, eventId, eventType) {
+    async saveSnapshotForEvent(runtimeSession, snapshot, eventId, eventType, actualLease) {
       calls.save += 1;
-      saved.push({ session: runtimeSession, snapshot, eventId, eventType });
+      saved.push({ session: runtimeSession, snapshot, eventId, eventType, workloadLease: actualLease });
       if (options.saveError) throw options.saveError;
       if (options.saveResult !== 'duplicate') receipts.add(eventId);
       return options.saveResult ?? 'accepted';
@@ -114,7 +130,7 @@ test('reconciles all supported metadata event types through an authoritative Hel
   for (const eventType of ['stream.online', 'stream.offline', 'channel.update'] as const) {
     const h = createHarness();
     const event = makeEvent({ eventSubMessageId: 'event-' + eventType, eventType });
-    const result = await h.reconciler.handle(event, new AbortController().signal);
+    const result = await h.reconciler.handle(event, new AbortController().signal, workloadLease);
     assert.equal(result, 'accepted');
     assert.equal(h.calls.hasProcessed, 1);
     assert.equal(h.calls.fetch, 1);
@@ -122,13 +138,14 @@ test('reconciles all supported metadata event types through an authoritative Hel
     assert.equal(h.saved[0]?.session.id, session.id);
     assert.equal(h.saved[0]?.eventId, event.eventSubMessageId);
     assert.equal(h.saved[0]?.eventType, eventType);
+    assert.deepEqual(h.saved[0]?.workloadLease, workloadLease);
     assert.equal(h.saved[0]?.snapshot.broadcasterId, event.broadcasterUserId);
   }
 });
 
 test('durable duplicate preflight skips Helix and persistence', async () => {
   const h = createHarness({ alreadyProcessed: true });
-  const result = await h.reconciler.handle(makeEvent(), new AbortController().signal);
+  const result = await h.reconciler.handle(makeEvent(), new AbortController().signal, workloadLease);
   assert.equal(result, 'duplicate');
   assert.deepEqual(h.calls, { hasProcessed: 1, fetch: 0, save: 0 });
   assert.equal(h.reconciler.getSnapshot().duplicates, 1);
@@ -136,14 +153,14 @@ test('durable duplicate preflight skips Helix and persistence', async () => {
 
 test('records a concurrent duplicate returned by the transactional repository', async () => {
   const h = createHarness({ saveResult: 'duplicate' });
-  assert.equal(await h.reconciler.handle(makeEvent(), new AbortController().signal), 'duplicate');
+  assert.equal(await h.reconciler.handle(makeEvent(), new AbortController().signal, workloadLease), 'duplicate');
   assert.equal(h.calls.fetch, 1);
   assert.equal(h.reconciler.getSnapshot().duplicates, 1);
 });
 
 test('records stale Runtime generation results without reporting reconciliation success', async () => {
   const h = createHarness({ saveResult: 'stale_generation' });
-  assert.equal(await h.reconciler.handle(makeEvent(), new AbortController().signal), 'stale_generation');
+  assert.equal(await h.reconciler.handle(makeEvent(), new AbortController().signal, workloadLease), 'stale_generation');
   assert.equal(h.reconciler.getSnapshot().staleGeneration, 1);
   assert.equal(h.reconciler.getSnapshot().reconciled, 0);
 });
@@ -162,10 +179,10 @@ test('failed Helix fetch is retryable and emits only a normalized error code', a
     },
   });
   const event = makeEvent();
-  await assert.rejects(h.reconciler.handle(event, new AbortController().signal));
+  await assert.rejects(h.reconciler.handle(event, new AbortController().signal, workloadLease));
   assert.deepEqual(h.errors, [{ code: 'rate_limited', eventType: 'stream.online' }]);
   assert.equal(h.receipts.has(event.eventSubMessageId), false);
-  assert.equal(await h.reconciler.handle(event, new AbortController().signal), 'accepted');
+  assert.equal(await h.reconciler.handle(event, new AbortController().signal, workloadLease), 'accepted');
   assert.equal(h.calls.save, 1);
   assert.equal(h.reconciler.getSnapshot().failures, 1);
   assert.equal(h.reconciler.getSnapshot().reconciled, 1);
@@ -180,7 +197,7 @@ test('does not let an error observer break retryable processing', async () => {
     },
     onError: () => { throw new Error('telemetry failure'); },
   });
-  await assert.rejects(h.reconciler.handle(makeEvent(), new AbortController().signal));
+  await assert.rejects(h.reconciler.handle(makeEvent(), new AbortController().signal, workloadLease));
   assert.equal(h.reconciler.getSnapshot().failures, 1);
   assert.equal(h.receipts.size, 0);
 });
@@ -190,7 +207,7 @@ test('rejects a Helix response for another broadcaster and never persists it', a
     fetchSnapshot: async () => makeSnapshot({ broadcasterId: 'wrong-broadcaster' }),
   });
   await assert.rejects(
-    h.reconciler.handle(makeEvent(), new AbortController().signal),
+    h.reconciler.handle(makeEvent(), new AbortController().signal, workloadLease),
     (error: unknown) => error instanceof Error && 'code' in error &&
       (error as { code: string }).code === 'invalid_response',
   );
@@ -203,7 +220,7 @@ test('honors Runtime abort before and after the Helix request', async () => {
   const preAborted = new AbortController();
   preAborted.abort();
   await assert.rejects(
-    before.reconciler.handle(makeEvent(), preAborted.signal),
+    before.reconciler.handle(makeEvent(), preAborted.signal, workloadLease),
     (error: unknown) => error instanceof Error && 'code' in error &&
       (error as { code: string }).code === 'request_aborted',
   );
@@ -218,7 +235,7 @@ test('honors Runtime abort before and after the Helix request', async () => {
     },
   });
   await assert.rejects(
-    during.reconciler.handle(makeEvent(), controller.signal),
+    during.reconciler.handle(makeEvent(), controller.signal, workloadLease),
     (error: unknown) => error instanceof Error && 'code' in error &&
       (error as { code: string }).code === 'request_aborted',
   );

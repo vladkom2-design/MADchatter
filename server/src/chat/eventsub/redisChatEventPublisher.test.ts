@@ -8,7 +8,16 @@ import {
 } from './redisChatEventPublisher.js';
 import type { NormalizedTwitchChatMessage } from './chatMessage.js';
 
-const context = { sessionId: 'session-1', generation: 7, leaseOwner: 'worker-1' };
+const context = {
+  sessionId: 'session-1',
+  generation: 7,
+  leaseOwner: 'worker-1',
+  workloadLease: {
+    grantId: '11111111-1111-4111-8111-111111111111',
+    ownerId: 'eventsub-worker-1',
+    fencingToken: '42',
+  },
+};
 
 const message: NormalizedTwitchChatMessage = {
   eventSubMessageId: 'eventsub-1',
@@ -50,7 +59,11 @@ test('atomically appends a normalized event and records EventSub dedupe metadata
   assert.equal(captured[7], 'session-1');
   assert.equal(captured[8], '7');
   assert.equal(captured[9], 'worker-1');
-  assert.equal(captured[10], '86400');
+  assert.equal(captured[10], context.workloadLease.grantId);
+  assert.equal(captured[11], context.workloadLease.ownerId);
+  assert.equal(captured[12], context.workloadLease.fencingToken);
+  assert.equal(captured[13], message.receivedAt);
+  assert.equal(captured[14], '86400');
   assert.ok(String(captured[0]).includes("redis.call('XADD'"));
   assert.equal(String(captured[0]).includes('MAXLEN'), false);
   assert.ok(String(captured[0]).includes("redis.call('SET'"));
@@ -60,7 +73,12 @@ test('atomically appends a normalized event and records EventSub dedupe metadata
 test('rejects events without an active Runtime generation context', async () => {
   const publisher = new TwitchChatEventStreamPublisher({ eval: async () => 1 });
   await assert.rejects(
-    publisher.publish(message, { sessionId: '', generation: 0, leaseOwner: '' }),
+    publisher.publish(message, {
+      sessionId: '',
+      generation: 0,
+      leaseOwner: '',
+      workloadLease: { grantId: 'invalid', ownerId: '', fencingToken: '0' },
+    }),
     (error: unknown) => error instanceof TwitchChatEventPublishError && error.code === 'invalid_event',
   );
 });

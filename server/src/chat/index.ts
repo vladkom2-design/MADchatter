@@ -13,3 +13,4 @@ export * from './twitchHelixStreamMetadataClient.js';
 export * from './runtime/channelStreamMetadataRepository.js';
 export * from './runtime/channelStreamMetadataPoller.js';
 export * from './runtime/channelStreamMetadataEventReconciler.js';
+export * from './runtime/workloadLeaseRepository.js';

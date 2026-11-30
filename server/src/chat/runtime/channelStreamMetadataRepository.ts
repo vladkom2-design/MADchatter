@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { RuntimeSessionIdentity } from './runtimeSessionRepository.js';
+import type { RuntimeWorkloadLease } from './workloadLeaseRepository.js';
 import type { TwitchChannelStreamMetadataSnapshot, TwitchStreamMetadataEventType } from '../streamMetadata.js';
 
 export type ChannelStreamMetadataRepositoryErrorCode = 'invalid_snapshot' | 'invalid_event' | 'database_unavailable' | 'session_lease_lost';
@@ -121,6 +122,7 @@ export class PostgresChannelStreamMetadataRepository {
     snapshot: TwitchChannelStreamMetadataSnapshot,
     eventSubMessageId: string,
     eventType: TwitchStreamMetadataEventType,
+    workloadLease: RuntimeWorkloadLease,
   ): Promise<ChannelStreamMetadataEventSaveResult> {
     if (
       !isValidSnapshot(session, snapshot) ||
@@ -146,10 +148,11 @@ export class PostgresChannelStreamMetadataRepository {
         return 'duplicate';
       }
 
-      const saved = await this.writeSnapshot(client, session, snapshot);
+      const workloadCurrent = await this.lockCurrentEventSubWorkload(client, session, workloadLease);
+      const saved = workloadCurrent && await this.writeSnapshot(client, session, snapshot);
       if (!saved) {
         await client.query(
-          `UPDATE runtime_inbox SET result_code = 'stale_generation', processed_at = NOW()
+          `UPDATE runtime_inbox SET result_code = 'stale_generation', processed_at = CLOCK_TIMESTAMP()
             WHERE event_id = $1 AND consumer = $2`,
           [METADATA_EVENT_ID_PREFIX + eventSubMessageId, METADATA_EVENT_CONSUMER],
         );
@@ -158,7 +161,7 @@ export class PostgresChannelStreamMetadataRepository {
       }
 
       await client.query(
-        `UPDATE runtime_inbox SET result_code = 'accepted', processed_at = NOW()
+        `UPDATE runtime_inbox SET result_code = 'accepted', processed_at = CLOCK_TIMESTAMP()
           WHERE event_id = $1 AND consumer = $2`,
         [METADATA_EVENT_ID_PREFIX + eventSubMessageId, METADATA_EVENT_CONSUMER],
       );
@@ -171,6 +174,57 @@ export class PostgresChannelStreamMetadataRepository {
     } finally {
       client.release();
     }
+  }
+
+  /**
+   * EventSub metadata callbacks are hints, not a replay queue. Unlike chat,
+   * stale metadata callbacks are dropped after drain; the periodic Helix
+   * poller remains the recovery path. Lock order matches workload claim/renew.
+   */
+  private async lockCurrentEventSubWorkload(
+    client: PoolClient,
+    session: RuntimeSessionIdentity,
+    lease: RuntimeWorkloadLease,
+  ): Promise<boolean> {
+    if (
+      lease.workloadType !== 'eventsub_ingress' ||
+      lease.sessionId !== session.id ||
+      lease.channelId !== session.channelId ||
+      lease.sessionGeneration !== session.generation ||
+      lease.parentLeaseOwner !== session.leaseOwner
+    ) return false;
+
+    const account = await client.query(
+      `SELECT id FROM twitch_accounts
+        WHERE id = $1 AND revoked_at IS NULL AND auth_status = 'active'
+        FOR UPDATE`,
+      [session.twitchAccountId],
+    );
+    if (account.rowCount !== 1) return false;
+
+    const parent = await client.query(
+      `SELECT id FROM channel_sessions
+        WHERE id = $1 AND channel_id = $2 AND twitch_account_id = $3
+          AND generation = $4 AND lease_owner = $5
+          AND desired_state = 'running' AND lease_until > CLOCK_TIMESTAMP()
+        FOR UPDATE`,
+      [session.id, session.channelId, session.twitchAccountId, session.generation, session.leaseOwner],
+    );
+    if (parent.rowCount !== 1) return false;
+
+    const child = await client.query(
+      `SELECT id FROM runtime_workload_lease_grants
+        WHERE id = $1 AND channel_id = $2 AND session_id = $3
+          AND session_generation = $4 AND workload_type = 'eventsub_ingress'
+          AND owner_id = $5 AND parent_lease_owner = $6 AND fencing_token = $7
+          AND status = 'active' AND lease_until > CLOCK_TIMESTAMP()
+        FOR UPDATE`,
+      [
+        lease.id, lease.channelId, lease.sessionId, lease.sessionGeneration,
+        lease.ownerId, lease.parentLeaseOwner, lease.fencingToken,
+      ],
+    );
+    return child.rowCount === 1;
   }
 
   private async connect(): Promise<PoolClient> {
