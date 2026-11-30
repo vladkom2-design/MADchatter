@@ -273,3 +273,20 @@ def test_manager_refuses_a_grant_that_is_not_current_in_runtime_authority():
     except MediaCaptureError as exc:
         assert exc.code == "stale_workload_lease"
     assert manager.snapshot()["streamId"] is None
+
+
+def test_local_runtime_watchdog_stops_capture_even_when_remote_validator_is_unavailable():
+    def validator(_session_id, _generation, _stream_id, _workload, operation):
+        if operation == "start":
+            return True
+        raise MediaCaptureError("workload_validation_unavailable")
+
+    manager = MediaManager(
+        make_config(runtime_lease_seconds=1), FakeSource, FakeEngine,
+        workload_validator=validator,
+    )
+    manager.start_session("s1", 9, "st1", "mychannel", workload())
+    assert wait_for(lambda: manager.snapshot()["streamId"] is None, timeout=4)
+    snapshot = manager.snapshot()
+    assert snapshot["state"] == "idle"
+    assert snapshot["lastErrorCode"] == "runtime_lease_expired"
