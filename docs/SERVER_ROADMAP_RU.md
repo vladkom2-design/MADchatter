@@ -17,7 +17,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; Slice 9.1 принят** — outbound dispatch fencing и безопасная остановка при потере lease; active-active не включён |
+| 9 | Runtime workload coordination and failover safety | **В работе; Slices 9.1 и 9.2 приняты** — outbound fencing и workload ownership design; реализация 9.3/9.4 впереди, active-active не включён |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -32,6 +32,7 @@ CI теперь выборочный по изменённым областям:
 - [CI Policy — selective validation](CI_POLICY_RU.md)
 - [Stage 8 — Distributed send-rate coordination](STAGE8_DISTRIBUTED_SEND_RATE_RU.md)
 - [Stage 9 — Runtime workload coordination and failover safety](STAGE9_RUNTIME_COORDINATION_RU.md)
+- [Stage 9.2 — Runtime workload ownership and fencing design](STAGE9_2_WORKLOAD_OWNERSHIP_DESIGN_RU.md)
 
 ## Принятая часть — Stage 7.1
 

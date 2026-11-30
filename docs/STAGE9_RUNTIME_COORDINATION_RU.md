@@ -1,6 +1,6 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slice 9.1 принят по коду и GitHub Actions #205**.
+Статус: **Stage 9 в работе; Slices 9.1 и 9.2 приняты (9.1 — код/CI, 9.2 — workload ownership design)**.
 
 Code checkpoint: `3e125ff52a400ded3a6da9b75524b4d4ecad6d94`  
 CI: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
@@ -83,10 +83,17 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 
 В CI нет реальных Twitch sends, реальных AI provider calls или включения production media extraction.
 
+## Принятый Slice 9.2 — workload ownership and fencing design
+
+[Stage 9.2 — Runtime workload ownership and fencing design](STAGE9_2_WORKLOAD_OWNERSHIP_DESIGN_RU.md) принят как design-only checkpoint 2026-11-30. Зафиксированы parent/child leases, PostgreSQL authority, monotonically increasing fencing tokens, grant history/cutoff, EventSub/metadata/media singleton owners, per-event application worker pool, single send owner и rollout plan 9.3/9.4.
+
+Ключевые выводы аудита: EventSub/Media требуют отдельной owner lease; application outbox уже масштабируется per-event и не должен получать global channel lock; Media Worker API должен сделать stop identity-scoped и проверять fencing authority после restart; Redis send-rate не заменяет ownership. Подробный ownership matrix, failure matrix, предлагаемая схема и критерии — в документе Stage 9.2.
+
 ## Следующие срезы Stage 9
 
-1. **9.2 — workload ownership design.** Зафиксировать ownership contract, lease scopes, fencing tokens, renewal cadence, graceful handoff и recovery semantics отдельно для EventSub, application delivery и media worker. Особое внимание — конкурентному старту и поздним callback от старой generation.
-2. **9.3 — выбранная реализация workload coordination.** Реализовывать только после того, как дизайн определит, какие workloads действительно могут выполняться несколькими процессами и какие останутся single-owner.
-3. **9.4 — failover/integration acceptance.** Проверить параллельные workers, lease expiry, database/Redis outages, crash/restart и отсутствие duplicated external side effects на настоящих PostgreSQL/Redis integration fixtures.
+1. **9.3a — PostgreSQL workload lease primitive:** migration, repository, parent-session validation, monotonic fence, drain/release и history; пока без включения worker consumers.
+2. **9.3b–9.3c — EventSub/Redis envelope и Media Worker fencing:** передача grant identity, проверка старых callback, identity-scoped stop и restart validation.
+3. **9.3d–9.3e — Application claims и send lane:** per-attempt claim token для outbox delivery; durable ordered sender queue per bot ID только перед несколькими send owners.
+4. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
 
-До завершения этих срезов не удалять session lease и не включать active-active Runtime.
+До завершения 9.3/9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
