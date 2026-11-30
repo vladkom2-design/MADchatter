@@ -87,10 +87,14 @@ class MediaManager:
         self._frame_count = 0
         self._frame_failures = 0
 
-    def start_session(self, session_id: str, generation: int, stream_id: str, broadcaster_login: str) -> dict:
+    def start_session(
+        self, session_id: str, generation: int, stream_id: str,
+        broadcaster_login: str, workload: dict,
+    ) -> dict:
         if not self.config.enabled or not self.config.extraction_confirmed:
             raise MediaCaptureError("media_disabled")
         login = validate_login(broadcaster_login)
+        workload = self._validate_workload(workload)
         if not isinstance(session_id, str) or not session_id or len(session_id) > 100:
             raise MediaCaptureError("invalid_session")
         if not isinstance(stream_id, str) or not stream_id or len(stream_id) > 100:
@@ -104,7 +108,8 @@ class MediaManager:
                 same_identity = bool(current and
                     current["sessionId"] == session_id and
                     current["generation"] == generation and
-                    current["streamId"] == stream_id)
+                    current["streamId"] == stream_id and
+                    current.get("workload") == workload)
                 running = bool(self._thread and self._thread.is_alive() and
                     not self._stop_event.is_set() and self._state not in ("error", "stopped"))
                 if same_identity and running:
@@ -112,6 +117,15 @@ class MediaManager:
                     return {"started": True, "state": self._state}
 
             if current:
+                previous_workload = current.get("workload", {})
+                if previous_workload.get("grantId") == workload["grantId"]:
+                    if previous_workload != workload:
+                        raise MediaCaptureError("stale_workload_lease")
+                elif previous_workload.get("channelId") == workload["channelId"]:
+                    previous_token = int(previous_workload.get("fencingToken", "0"))
+                    incoming_token = int(workload["fencingToken"])
+                    if incoming_token <= previous_token:
+                        raise MediaCaptureError("stale_workload_lease")
                 stopped = self._stop_session_unlocked("stream_changed")
                 if not stopped["stopped"]:
                     raise MediaCaptureError("media_shutdown_in_progress")
@@ -128,6 +142,7 @@ class MediaManager:
                     "generation": generation,
                     "streamId": stream_id,
                     "broadcasterLogin": login,
+                    "workload": workload,
                 }
                 self._lease_deadline = time.monotonic() + self.config.runtime_lease_seconds
                 self._transcript.clear()
@@ -142,18 +157,33 @@ class MediaManager:
                 self._lease_thread.start()
             return {"started": True, "state": "starting"}
 
-    def heartbeat_session(self, session_id: str, generation: int, stream_id: str) -> dict:
+    def heartbeat_session(self, session_id: str, generation: int, stream_id: str, workload: dict) -> dict:
+        workload = self._validate_workload(workload)
         with self._lock:
-            if (not self._matches(session_id, generation, stream_id) or
+            if (not self._matches(session_id, generation, stream_id, workload) or
                     self._stop_event.is_set() or self._state in ("error", "stopped", "idle", "disabled") or
                     not self._thread or not self._thread.is_alive()):
                 return {"heartbeat": False}
             self._lease_deadline = time.monotonic() + self.config.runtime_lease_seconds
             return {"heartbeat": True, "leaseSeconds": self.config.runtime_lease_seconds}
 
-    def stop_session(self, reason: str = "operator_stop") -> dict:
+    def stop_session(
+        self, session_id: str, generation: int, stream_id: str,
+        workload: dict, reason: str = "operator_stop",
+    ) -> dict:
+        workload = self._validate_workload(workload)
         with self._lifecycle_lock:
+            with self._lock:
+                if self._session is None:
+                    return {"stopped": True, "alreadyStopped": True}
+                if not self._matches(session_id, generation, stream_id, workload):
+                    raise MediaCaptureError("stale_workload_lease")
             return self._stop_session_unlocked(reason)
+
+    def shutdown(self) -> dict:
+        """Internal process shutdown; not exposed through the authenticated Runtime API."""
+        with self._lifecycle_lock:
+            return self._stop_session_unlocked("worker_shutdown")
 
     def _stop_session_unlocked(self, reason: str) -> dict:
         with self._lock:
@@ -210,9 +240,12 @@ class MediaManager:
     def _watch_lease(self) -> None:
         while not self._stop_event.wait(0.5):
             with self._lock:
-                expired = self._session is not None and time.monotonic() >= self._lease_deadline
-            if expired:
-                self.stop_session("runtime_lease_expired")
+                current = dict(self._session) if self._session is not None and time.monotonic() >= self._lease_deadline else None
+            if current:
+                self.stop_session(
+                    current["sessionId"], current["generation"], current["streamId"],
+                    current["workload"], "runtime_lease_expired",
+                )
                 return
 
     def _clear_queue(self) -> None:
@@ -457,25 +490,39 @@ class MediaManager:
             total -= len(removed["text"])
             self._segments_dropped += 1
 
-    def get_transcript(self, session_id: str, generation: int, stream_id: str) -> list[dict]:
+    def get_transcript(self, session_id: str, generation: int, stream_id: str, workload: dict) -> list[dict]:
+        workload = self._validate_workload(workload)
         with self._lock:
-            if (not self._matches(session_id, generation, stream_id) or self._stop_event.is_set() or
+            if (not self._matches(session_id, generation, stream_id, workload) or self._stop_event.is_set() or
                     self._state != "transcribing" or self._source_state != "connected"):
                 return []
             return [dict(item) for item in self._transcript]
 
-    def _matches(self, session_id: str, generation: int, stream_id: str) -> bool:
+    def _matches(self, session_id: str, generation: int, stream_id: str, workload: dict) -> bool:
         current = self._session
         return bool(current and current["sessionId"] == session_id and
-                    current["generation"] == generation and current["streamId"] == stream_id)
+                    current["generation"] == generation and current["streamId"] == stream_id and
+                    current.get("workload") == workload)
 
-    def capture_frame(self, session_id: str, generation: int, stream_id: str) -> bytes:
+    @staticmethod
+    def _validate_workload(workload: dict) -> dict:
+        required = ("grantId", "channelId", "workloadType", "ownerId", "parentLeaseOwner", "fencingToken")
+        if not isinstance(workload, dict) or any(not isinstance(workload.get(key), str) or not workload[key].strip() for key in required):
+            raise MediaCaptureError("invalid_workload_lease")
+        if workload["workloadType"] != "media_capture" or not re.fullmatch(r"[1-9][0-9]{0,18}", workload["fencingToken"]):
+            raise MediaCaptureError("invalid_workload_lease")
+        if int(workload["fencingToken"]) > 9_223_372_036_854_775_807:
+            raise MediaCaptureError("invalid_workload_lease")
+        return {key: workload[key] for key in required}
+
+    def capture_frame(self, session_id: str, generation: int, stream_id: str, workload: dict) -> bytes:
+        workload = self._validate_workload(workload)
         if not self._frame_lock.acquire(blocking=False):
             raise MediaCaptureError("frame_capture_busy")
         try:
             with self._lock:
                 current = dict(self._session or {})
-                if (not self._matches(session_id, generation, stream_id) or self._stop_event.is_set() or
+                if (not self._matches(session_id, generation, stream_id, workload) or self._stop_event.is_set() or
                         self._state in ("idle", "disabled", "stopped", "error")):
                     raise MediaCaptureError("media_session_unavailable")
             frame = TwitchStreamCapture.capture_frame(
@@ -488,7 +535,7 @@ class MediaManager:
                 self.config.frame_max_height,
             )
             with self._lock:
-                if not self._matches(session_id, generation, stream_id) or self._stop_event.is_set():
+                if not self._matches(session_id, generation, stream_id, workload) or self._stop_event.is_set():
                     raise MediaCaptureError("media_session_changed")
                 self._frame_count += 1
             return frame

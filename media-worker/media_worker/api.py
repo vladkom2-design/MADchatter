@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hmac
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import Response
@@ -13,21 +13,32 @@ from .manager import MediaManager
 from .stream_capture import MediaCaptureError
 
 
+class WorkloadGrantRequest(BaseModel):
+    grantId: str = Field(min_length=1, max_length=100)
+    channelId: str = Field(min_length=1, max_length=100)
+    workloadType: Literal["media_capture"]
+    ownerId: str = Field(min_length=1, max_length=200)
+    parentLeaseOwner: str = Field(min_length=1, max_length=200)
+    fencingToken: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+
+
 class StartSessionRequest(BaseModel):
     sessionId: str = Field(min_length=1, max_length=100)
     generation: int = Field(ge=1)
     streamId: str = Field(min_length=1, max_length=100)
     broadcasterLogin: str = Field(min_length=3, max_length=25)
-
-
-class StopSessionRequest(BaseModel):
-    reason: str = Field(default="runtime_stop", max_length=80)
+    workload: WorkloadGrantRequest
 
 
 class MediaIdentityRequest(BaseModel):
     sessionId: str = Field(min_length=1, max_length=100)
     generation: int = Field(ge=1)
     streamId: str = Field(min_length=1, max_length=100)
+    workload: WorkloadGrantRequest
+
+
+class StopSessionRequest(MediaIdentityRequest):
+    reason: str = Field(default="runtime_stop", max_length=80)
 
 
 def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaManager] = None) -> FastAPI:
@@ -61,7 +72,7 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
     @app.post("/internal/v1/session/start")
     def start_session(body: StartSessionRequest, _: None = Depends(auth)) -> dict:
         try:
-            return manager.start_session(body.sessionId, body.generation, body.streamId, body.broadcasterLogin)
+            return manager.start_session(body.sessionId, body.generation, body.streamId, body.broadcasterLogin, dict(body.workload))
         except MediaCaptureError as exc:
             code = exc.code
             status_code = 409 if code in (
@@ -71,25 +82,28 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
 
     @app.post("/internal/v1/session/heartbeat")
     def heartbeat_session(body: MediaIdentityRequest, _: None = Depends(auth)) -> dict:
-        result = manager.heartbeat_session(body.sessionId, body.generation, body.streamId)
+        result = manager.heartbeat_session(body.sessionId, body.generation, body.streamId, dict(body.workload))
         if not result.get("heartbeat"):
             raise HTTPException(status_code=409, detail={"code": "media_session_unavailable"})
         return result
 
     @app.post("/internal/v1/session/stop")
     def stop_session(body: StopSessionRequest, _: None = Depends(auth)) -> dict:
-        return manager.stop_session(body.reason)
+        try:
+            return manager.stop_session(body.sessionId, body.generation, body.streamId, dict(body.workload), body.reason)
+        except MediaCaptureError as exc:
+            raise HTTPException(status_code=409, detail={"code": exc.code}) from exc
 
     @app.post("/internal/v1/transcript")
     def transcript(body: MediaIdentityRequest, _: None = Depends(auth)) -> dict:
         return {
-            "segments": manager.get_transcript(body.sessionId, body.generation, body.streamId),
+            "segments": manager.get_transcript(body.sessionId, body.generation, body.streamId, dict(body.workload)),
         }
 
     @app.post("/internal/v1/frame")
     def frame(body: MediaIdentityRequest, _: None = Depends(auth)) -> Response:
         try:
-            payload = manager.capture_frame(body.sessionId, body.generation, body.streamId)
+            payload = manager.capture_frame(body.sessionId, body.generation, body.streamId, dict(body.workload))
         except MediaCaptureError as exc:
             status_code = 429 if exc.code == "frame_capture_busy" else 409 if exc.code in (
                 "media_session_unavailable", "media_session_changed"
@@ -107,7 +121,7 @@ def create_app(config: Optional[WorkerConfig] = None, manager: Optional[MediaMan
 
     @app.on_event("shutdown")
     def shutdown() -> None:
-        manager.stop_session("worker_shutdown")
+        manager.shutdown()
     return app
 
 
