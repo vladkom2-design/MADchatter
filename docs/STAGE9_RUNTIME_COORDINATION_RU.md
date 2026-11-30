@@ -1,10 +1,10 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1, 9.2, 9.3a, 9.3b и 9.3c приняты; следующий — 9.3d**.
+Статус: **Stage 9 в работе; Slices 9.1, 9.2, 9.3a, 9.3b, 9.3c и 9.3d приняты; следующий — 9.3e**.
 
-Последний code HEAD: `22986eb94e379a73f1a92b42924c6f3fdff9a745`  
-Server + PostgreSQL/Redis/Compose: [GitHub Actions #231 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46408546934)  
-Media Worker + PostgreSQL/Redis/Compose: [GitHub Actions #229 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46407692614)
+Последний code HEAD: `e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6`  
+Полный Server/DB/Compose regression: [GitHub Actions #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050)  
+Stage 9.3d fencing tests: [GitHub Actions #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039)
 
 Историческая первичная acceptance Stage 9.3b: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694)
 
@@ -97,9 +97,9 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 ## Следующие срезы Stage 9
 
 1. **9.3b — EventSub + Redis envelope. Принят.** Child grant подключён к Runtime-owned EventSub client; Redis envelope переносит grant/fence и исходный receive timestamp; PostgreSQL проверяет child identity и parent/child cutoffs. См. [Stage 9.3b implementation record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
-2. **9.3c — Media Worker fencing. Принят.** `media_capture` child grant, Runtime heartbeat/drain/release, identity-scoped API и stop, PostgreSQL-backed Runtime validator для всех Worker операций, fail-closed и local TTL watchdog. См. [Stage 9.3c implementation record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
-3. **9.3d — Application worker claims:** per-attempt claim token/lease epoch и lease-safe ack/retry/release без global application lock.
-4. **9.3e — Sender architecture:** durable ordered queue для manual и AI send intents per bot ID до допуска нескольких send owners.
+2. **9.3c — Media Worker fencing. Принят.** media_capture child grant, Runtime heartbeat/drain/release, identity-scoped API и stop, PostgreSQL-backed Runtime validator для всех Worker операций, fail-closed и local TTL watchdog. См. [Stage 9.3c implementation record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
+3. **9.3d — Application worker claims. Принят.** Per-attempt UUID claim token и монотонный lease epoch; lease-safe ack/retry/release/renew; AbortSignal при потере authority; evaluation owner привязан к delivery attempt, неоднозначный AI provider результат остаётся indeterminate. См. [Stage 9.3d implementation record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
+4. **9.3e — Sender architecture. Следующий.** Durable ordered queue для manual и AI send intents per bot ID до допуска нескольких send owners.
 5. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
 
 До завершения 9.3/9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
@@ -111,11 +111,11 @@ Stage 9.3a добавляет migration 0007_runtime_workload_leases.sql, Drizzl
 
 Repository проверяет точную parent session identity, running state, DB lease expiry и активность Twitch account. Child expiry ограничен parent expiry. Истёкшая выдача не продлевается; потеря parent authority отзывает child grant. Drain блокирует новые операции, но позволяет продлевать текущую lease до завершения in-flight работы. Старые grants и fences сохраняются.
 
-В этой реализации разрешены singleton workload types `eventsub_ingress`, `stream_metadata` и `media_capture`. Child grant уже подключён к EventSub ingress (9.3b) и Media Worker (9.3c). `stream_metadata` остаётся отдельным разрешённым workload type, но poller пока работает в пределах родительской Runtime session; application per-attempt claim fencing и durable sender queue остаются следующими slices.
+В этой реализации разрешены singleton workload types `eventsub_ingress`, `stream_metadata` и `media_capture`. Child grant уже подключён к EventSub ingress (9.3b) и Media Worker (9.3c). `stream_metadata` остаётся отдельным разрешённым workload type, но poller пока работает в пределах родительской Runtime session. Application per-attempt delivery fencing принято в 9.3d; durable sender queue остаётся 9.3e.
 
 Stage 9.3a принят по [CI #209 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46342813226) на checkpoint `7af75c7ddf738f65de91b1e91f45402e6a7c1b85`. Подтверждены 253/253 Server unit tests, 16/16 PostgreSQL/Redis integration tests, typecheck, production build, Docker image build, применение и идемпотентный rerun семи миграций, запуск API/Runtime readiness и 15 Foundation tables. Отдельный workload lease integration test завершился `ok`; тест также подтвердил, что parent heartbeat не продлевает session lease после ожидания row lock дольше её срока.
 
-Общий lease primitive подключён к EventSub ingress в Slice 9.3b и Media Worker в Slice 9.3c. Application processing по-прежнему использует per-event delivery/evaluation leases, но уникальный fencing/claim token каждой попытки и lease-safe ack/retry/release ещё предстоит реализовать в 9.3d. Sender ownership остаётся отдельной задачей 9.3e. См. [Stage 9.3a implementation record](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
+Общий lease primitive подключён к EventSub ingress в 9.3b и Media Worker в 9.3c. В 9.3d application outbox получил отдельные per-attempt UUID claim tokens и монотонные epochs для delivery mutations; Response Policy evaluation остаётся отдельной durable one-shot границей и получает owner конкретной delivery attempt. Sender ownership остаётся отдельной задачей 9.3e. См. [Stage 9.3a implementation record](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
 
 
 ## Реализация Stage 9.3b — EventSub ingress fencing
@@ -126,4 +126,4 @@ Redis Stream envelope теперь содержит parent session identity, chi
 
 Первичная acceptance реализации: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694) на code HEAD `30554d9f2d07501a40091f30b8fb1888475f186b`. Финальная полная регрессионная проверка branch HEAD `71b2569dc574868c4fe50391967c97f12495f66e`: [GitHub Actions #215 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46347152473), 254/254 Server unit tests и 16/16 PostgreSQL/Redis integration tests, typecheck/build, Docker integration images, семь миграций с идемпотентным rerun, 15 Foundation tables и API/Runtime readiness. Подробные контракты и regression cases перечислены в [Stage 9.3b implementation/acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 
-Stage 9.3b не включает Media Worker, application worker или sender ownership и не разрешает active-active. Следующий slice — 9.3c.
+Stage 9.3b не включает Media Worker, application worker или sender ownership и не разрешает active-active. Media Worker принят отдельно в 9.3c, application worker claims — в 9.3d; sender ownership остаётся следующим slice 9.3e. Active-active остаётся выключенным до 9.4.

@@ -1,6 +1,6 @@
 # Stage 9.2 — Runtime workload ownership and fencing design
 
-Статус: **design принят; реализация не включена**.  
+Статус: **design принят; slices 9.3a, 9.3b, 9.3c и 9.3d реализованы и приняты**.  
 Дата: 2026-11-30  
 Базовый code checkpoint: 3e125ff52a400ded3a6da9b75524b4d4ecad6d94  
 Базовая проверка: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)
@@ -40,7 +40,7 @@ PostgresOutboxDispatcher уже claim-ит отдельные (consumer_name, ou
 
 Таким образом, application workload естественно делится по событиям. Глобальный channel-wide application leader lock не требуется и только ограничил бы throughput.
 
-Оставшийся hardening для следующей реализации: delivery claim должен получать уникальный fencing/claim token на каждую попытку, а не полагаться только на worker_id; renewal/timeout должны быть согласованы с верхней границей provider request. Это не меняет принцип per-event ownership.
+Этот hardening закрыт Slice 9.3d: delivery claim теперь получает уникальный UUID fencing token и монотонный lease epoch на каждую попытку; ack/retry/release/renew проверяют exact attempt identity и живой DB lease. Dispatcher продлевает lease во время handler execution и abort-ит handler при потере authority. Response Policy evaluation получает attempt-scoped owner и сохраняет indeterminate/no-provider-replay semantics. Evaluation lease 10 минут покрывает два последовательных provider requests с максимальным timeout 180 секунд. Глобальный channel-wide application leader lock не вводился; per-channel budget lock остался прежним. См. [Stage 9.3d acceptance record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
 
 ### 2.4 Media worker — ограничения, выявленные до Slice 9.3c
 
@@ -236,9 +236,9 @@ A worker that loses connection to PostgreSQL is not allowed to continue indefini
 1. **9.3a — PostgreSQL lease primitive. Принят.** Migration 0007, Drizzle schema и RuntimeWorkloadLeaseRepository с claim/renew/drain/release/isCurrent, parent-session validation и persistent monotonic BIGINT fence реализованы. См. [Stage 9.3a implementation record](STAGE9_3A_POSTGRES_WORKLOAD_LEASE_PRIMITIVE_RU.md).
 2. **9.3b — EventSub + Redis envelope. Принят.** Child grant и fence проходят через publisher/Redis consumer/PostgreSQL pipeline; handoff, duplicate, stale и pre-cutoff pending events проверены. См. [Stage 9.3b acceptance record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 3. **9.3c — Media Worker fencing. Принят.** Identity-scoped stop, grant identity на каждом endpoint, PostgreSQL-backed Runtime validation после Worker restart, stale start/heartbeat/transcript/frame/stop tests. См. [Stage 9.3c acceptance record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
-4. **9.3d — Application worker claims. Следующий.** Per-attempt claim token/lease epoch и lease-safe ack/retry/release; preserve indeterminate decision semantics and per-channel budget locking.
-5. **9.3e — Sender architecture.** Before multiple send owners, make AI and manual send intents share one durable ordered queue per bot ID, retaining Stage 8 Redis rate reservation and Stage 9.1 pre/post-handoff semantics.
-6. **9.4 — Failure/chaos acceptance.** Run multiple worker processes against real PostgreSQL and Redis; kill/partition/slow workers; prove stale fences cannot write or invoke side effects; verify resource cleanup and no duplicate Twitch send. Keep production single-owner until the full matrix passes.
+4. **9.3d — Application worker claims. Принят.** UUID claim token + monotonic lease epoch per attempt; lease-safe ack/retry/release/renew, attempt-scoped Response Policy owner, safe indeterminate migration и bounded provider timeout alignment. См. [Stage 9.3d acceptance record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
+5. **9.3e — Sender architecture. Следующий.** До допуска нескольких send owners AI и manual intents должны использовать общую durable ordered queue per bot ID с сохранением Stage 8 Redis rate reservation и Stage 9.1 pre/post-handoff semantics.
+6. **9.4 — Failure/chaos acceptance.** Несколько worker processes на реальных PostgreSQL/Redis; kill/partition/slow workers; доказательство stale-fence защиты, cleanup и отсутствия duplicate Twitch sends. Production остаётся single-owner до завершения acceptance.
 
 ## 10. Acceptance boundary for Stage 9.2
 
@@ -252,6 +252,6 @@ A worker that loses connection to PostgreSQL is not allowed to continue indefini
 - EventSub, Redis fallback, application, media и sender failure matrix;
 - конкретные найденные media API риски;
 - миграция и rollout plan для Stage 9.3;
-- explicit rule: active-active full Runtime выключен, пока 9.3/9.4 не реализованы и не приняты.
+- explicit rule: active-active full Runtime выключен, пока 9.3e/9.4 не реализованы и не приняты.
 
 Stage 9.2 не меняет runtime code, migrations, env defaults, Twitch OAuth scopes или deployment topology. Он не включает EventSub Conduits, Streamlink, live Twitch sends или реальные AI calls.
