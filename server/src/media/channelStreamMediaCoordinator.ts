@@ -124,16 +124,21 @@ export class ChannelStreamMediaCoordinator {
     await this.stopWorker(desiredStreamId === this.activeStreamId ? 'worker_recovery' : 'stream_changed');
     this.state = 'starting';
     const identity = this.identity(desiredStreamId);
+    let startAttempted = false;
+    let cleanupReason = 'start_aborted';
     try {
       if (!(await this.hasCurrentAuthority())) {
         throw new MediaWorkerClientError('worker_rejected', 409);
       }
+      startAttempted = true;
       await this.options.worker.startSession(identity);
-      if (this.stopped || !(await this.hasCurrentAuthority())) {
-        await this.options.worker.stopSession(identity, this.stopped ? 'coordinator_stopped' : 'media_workload_lease_lost')
-          .catch(() => undefined);
-        if (!this.stopped) throw new MediaWorkerClientError('worker_rejected', 409);
-        return;
+      if (this.stopped) {
+        cleanupReason = 'coordinator_stopped';
+        throw new MediaWorkerClientError('worker_rejected', 409);
+      }
+      if (!(await this.hasCurrentAuthority())) {
+        cleanupReason = 'media_workload_lease_lost';
+        throw new MediaWorkerClientError('worker_rejected', 409);
       }
       this.activeStreamId = desiredStreamId;
       this.starts += 1;
@@ -141,10 +146,12 @@ export class ChannelStreamMediaCoordinator {
       this.lastErrorCode = null;
       this.lastTransitionAt = new Date().toISOString();
     } catch (error) {
-      // start may have succeeded remotely even when the response or the
-      // post-start authority check failed. The exact grant/stream identity
-      // makes this cleanup harmless to a newer owner.
-      await this.options.worker.stopSession(identity, 'start_aborted').catch(() => undefined);
+      // start may have succeeded remotely even when its response was lost or
+      // the post-start authority check failed. Stop is grant-scoped and safe
+      // to retry; a stale owner cannot affect a newer grant.
+      if (startAttempted) {
+        await this.options.worker.stopSession(identity, cleanupReason).catch(() => undefined);
+      }
       this.activeStreamId = null;
       this.report(safeErrorCode(error));
       this.state = 'degraded';
