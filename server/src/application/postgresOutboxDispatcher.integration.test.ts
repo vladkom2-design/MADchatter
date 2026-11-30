@@ -18,8 +18,8 @@ function makeDispatcher(workerId: string, maxAttempts = 3): PostgresOutboxDispat
     batchSize: 10,
     leaseMs: 500,
     maxAttempts,
-    retryBaseMs: 20,
-    retryMaxMs: 40,
+    retryBaseMs: 2_000,
+    retryMaxMs: 4_000,
   });
 }
 
@@ -103,7 +103,7 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
     attempts += 1;
   });
   assert.equal(tooEarly.claimed, 0, 'retry must respect available_at');
-  await wait(30);
+  await wait(2_100);
   const retrySuccess = await retryDispatcher.dispatchBatch(async (event) => {
     assert.equal(event.id, retriedEventId);
     attempts += 1;
@@ -117,7 +117,7 @@ test('PostgreSQL outbox dispatch is isolated per consumer, concurrent-safe, retr
     throw Object.assign(new Error('retry me'), { code: 'provider_unavailable' });
   });
   assert.equal(failedOnce.retried, 1);
-  await wait(30);
+  await wait(2_100);
   const failedTwice = await deadLetterDispatcher.dispatchBatch(async () => {
     throw Object.assign(new Error('still unavailable'), { code: 'provider_unavailable' });
   });
