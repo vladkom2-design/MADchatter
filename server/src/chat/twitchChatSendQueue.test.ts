@@ -144,12 +144,15 @@ test('cancels a queued message before it reaches Twitch', async () => {
 
 test('cancels an active request through its AbortSignal', async () => {
   let observedAbort = false;
+  let enteredTransport!: () => void;
+  const transportEntered = new Promise<void>((resolve) => { enteredTransport = resolve; });
   const queue = new TwitchChatSendQueue(
     async (_input, signal) => new Promise<TwitchChatSendResult>((_resolve, reject) => {
       signal.addEventListener('abort', () => {
         observedAbort = true;
         reject(new Error('aborted'));
       }, { once: true });
+      enteredTransport();
     }),
     { minIntervalMs: 0 },
     fakeClock().runtime,
@@ -157,7 +160,7 @@ test('cancels an active request through its AbortSignal', async () => {
 
   const controller = new AbortController();
   const result = queue.enqueue({ message: 'active cancellation' }, { signal: controller.signal });
-  await waitFor(() => queue.getSnapshot().active);
+  await transportEntered;
   controller.abort();
 
   await assert.rejects(result,
@@ -169,12 +172,15 @@ test('cancels an active request through its AbortSignal', async () => {
 test('stops cleanly, aborts the active send and rejects pending messages', async () => {
   const active = deferred<TwitchChatSendResult>();
   let observedAbort = false;
+  let enteredTransport!: () => void;
+  const transportEntered = new Promise<void>((resolve) => { enteredTransport = resolve; });
   const queue = new TwitchChatSendQueue(
     async (_input, signal) => {
       signal.addEventListener('abort', () => {
         observedAbort = true;
         active.reject(new Error('stopped'));
       }, { once: true });
+      enteredTransport();
       return active.promise;
     },
     { minIntervalMs: 0 },
@@ -182,7 +188,7 @@ test('stops cleanly, aborts the active send and rejects pending messages', async
   );
 
   const first = queue.enqueue({ message: 'active on shutdown' });
-  await waitFor(() => queue.getSnapshot().active);
+  await transportEntered;
   const second = queue.enqueue({ message: 'pending on shutdown' });
   const closing = queue.close();
 

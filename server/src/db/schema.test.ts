@@ -182,7 +182,7 @@ test('Durable Twitch sender migration and Drizzle schema share bot-scoped FIFO a
 
   assert.ok(sql.includes('CREATE TABLE twitch_chat_send_lanes'));
   assert.ok(sql.includes('CREATE TABLE twitch_chat_send_queue'));
-  assert.ok(sql.includes('PRIMARY KEY (bot_user_id)'));
+  assert.ok(sql.includes('bot_user_id TEXT PRIMARY KEY'));
   assert.ok(sql.includes('UNIQUE (bot_user_id, sequence_number)'));
   assert.ok(sql.includes('UNIQUE (bot_user_id, source_type, source_id)'));
   assert.ok(sql.includes('claim_token UUID'));
