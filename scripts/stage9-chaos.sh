@@ -121,7 +121,8 @@ child_b_result="$(collect_worker "$child_b")"
 child_a_status="$(jq -r '.status' <<<"$child_a_result")"
 child_b_status="$(jq -r '.status' <<<"$child_b_result")"
 if [[ "$child_a_status" == "claimed" && "$child_b_status" == "conflict" ]]; then
-  old_grant="$(jq -c '.grant' <<<"$child_a_result")"
+  echo "[chaos] Replace the expired media child lease and validate stale grant fencing."
+old_grant="$(jq -c '.grant' <<<"$child_a_result")"
 elif [[ "$child_b_status" == "claimed" && "$child_a_status" == "conflict" ]]; then
   old_grant="$(jq -c '.grant' <<<"$child_b_result")"
 else
@@ -134,12 +135,15 @@ grant_id="$(jq -r '.id' <<<"$old_grant")"
 old_fence="$(jq -r '.fencingToken' <<<"$old_grant")"
 dc exec -T postgres psql -U madchatter -d madchatter -v ON_ERROR_STOP=1 -c \
   "UPDATE runtime_workload_lease_grants SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE id = '$grant_id' AND status = 'active';" >/dev/null
+echo "[chaos] Claim replacement media grant after expiry."
 replacement_media="$(run_worker claim-media "$scenario" "$parent_owner" chaos-media-replacement)"
 new_fence="$(jq -r '.grant.fencingToken' <<<"$replacement_media")"
 test "$new_fence" -gt "$old_fence"
+echo "[chaos] Validate old media token cannot renew, release or authorize a frame."
 stale_result="$(run_worker validate-stale-media "$old_grant")"
 jq -e '.current == false and .renewed == false and .released == false and .frameAllowed == false' <<<"$stale_result" >/dev/null
 
+echo "[chaos] Media child lease fencing passed."
 echo "[chaos] Start a sender container and wait until the independent sink records its handoff."
 first_send="$(run_worker seed-send "$scenario" "$parent_owner" 'Container sender survives a lost Runtime host')"
 send_id="$(jq -r '.sendId' <<<"$first_send")"

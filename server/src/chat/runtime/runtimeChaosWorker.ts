@@ -376,7 +376,11 @@ async function main(): Promise<void> {
 
 main().catch(async (error: unknown) => {
   const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'chaos_worker_failed';
-  process.stderr.write(JSON.stringify({ errorCode: code }) + '\n');
+  process.stderr.write(JSON.stringify({
+    errorCode: code,
+    message: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+    stack: error instanceof Error ? error.stack?.split('\n').slice(0, 5).join(' | ') : undefined,
+  }) + '\n');
   await closeDatabase().catch(() => undefined);
   process.exitCode = 1;
 });
