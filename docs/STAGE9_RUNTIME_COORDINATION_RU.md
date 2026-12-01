@@ -1,17 +1,18 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a–9.3e приняты; process-level preflight 9.4 принят; остаётся полная multi-container/network chaos acceptance 9.4**.
+Статус: **Stage 9 code/test acceptance завершён: Slices 9.1, 9.2, 9.3a–9.3e и Stage 9.4 приняты. Production остаётся single-active Runtime; active-active не включён и требует отдельного rollout/design gate.**
 
-Последний code HEAD: `13015d9182353d620c133760b5214e6224db6012`  
+Последний проверенный code HEAD: `eba507beff2b26a116cfa9767d820b874bc277c2`  
+Stage 9.4 backend partition/reconnect + Server/DB/Compose: [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
+Полная Dashboard/Server/Compose chaos acceptance: [GitHub Actions #264 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46560371688)  
 Stage 9.3e Sender acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971)  
-Stage 9.4 process-level preflight: [GitHub Actions #249 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)  
-Полный Server/DB/Compose regression: [GitHub Actions #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050)  
-Stage 9.3d fencing tests: [GitHub Actions #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039)
+Исторический process-level preflight: [GitHub Actions #249 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)  
+Stage 9.3d final fencing regression: [GitHub Actions #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050)  
+Stage 9.3d initial fencing tests: [GitHub Actions #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039)
 
-Историческая первичная acceptance Stage 9.3b: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694)
-
+Историческая первичная acceptance Stage 9.3b: [GitHub Actions #212 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46346268694)  
 Историческая проверка Stage 9.1: [GitHub Actions #205 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146)  
-Дата: 2026-11-30
+Дата финальной acceptance: 2026-12-01
 
 ## Цель Stage 9
 
@@ -19,7 +20,7 @@ Stage 9.3d fencing tests: [GitHub Actions #236 — success](https://github.com/v
 
 Stage 8 распределил только Twitch send-rate reservations через общий Redis dataset. Он не передал владение EventSub, application consumer, media session или всей Runtime session. Поэтому PostgreSQL `RuntimeSessionRepository` lease и session generation остаются верхним уровнем ownership/fencing.
 
-Stage 9 будет закрывать эти границы поэтапно. Сначала — корректное поведение текущего single-owner Runtime при остановке и потере lease; только после отдельного проектирования per-workload ownership можно обсуждать active-active.
+Stage 9 закрыл эти границы поэтапно: корректное поведение single-owner Runtime, per-workload ownership/fencing, durable sender arbitration и контейнерную/network chaos acceptance. Завершение Stage 9 подтверждает safety boundaries, но не включает active-active: для него остаётся отдельный deployment/rollout gate.
 
 ## Принятый Slice 9.1 — outbound dispatch fencing и безопасный shutdown
 
@@ -102,9 +103,9 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 2. **9.3c — Media Worker fencing. Принят.** media_capture child grant, Runtime heartbeat/drain/release, identity-scoped API и stop, PostgreSQL-backed Runtime validator для всех Worker операций, fail-closed и local TTL watchdog. См. [Stage 9.3c implementation record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
 3. **9.3d — Application worker claims. Принят.** Per-attempt UUID claim token и монотонный lease epoch; lease-safe ack/retry/release/renew; AbortSignal при потере authority; evaluation owner привязан к delivery attempt, неоднозначный AI provider результат остаётся indeterminate. См. [Stage 9.3d implementation record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
 4. **9.3e — Sender architecture. Принят по CI #254.** Manual Dashboard и AI intents попадают в одну PostgreSQL durable FIFO lane на bot ID; sequence allocation транзакционно упорядочен, одновременно active claim один, UUID token + монотонный epoch fence renew/handoff/finalize. Sender lease не выходит за границы parent Runtime lease. Async handoff marker фиксируется и проверяется до transport вызова. Известные pre-network failures retryable; неоднозначный post-handoff outcome — terminal `unknown`, без replay. См. [Stage 9.3e implementation/acceptance record](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md).
-5. **9.4 — remaining failover/chaos acceptance.** Multi-container Runtime/worker deployment, database/Redis network partition и reconnect, slow/hung workers, cleanup и повторное доказательство stale-fence/no duplicate side effects. Process-level preflight уже принят [CI #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435); полная multi-container/network матрица остаётся обязательной.
+5. **9.4 — multi-container/network failover and chaos acceptance. Принят по CI #264 и #266.** Три контейнера конкурируют за parent Runtime session и media child grant; проверены SIGKILL takeover, generation/fencing advance, graceful release, медленный PostgreSQL row lock, sender network partition без replay, Redis outage до handoff с безопасным восстановлением и partition/reconnect PostgreSQL+Redis в том же процессе. См. итоговый acceptance ниже и [Stage 9.4 report](STAGE9_4_FAILOVER_CHAOS_RU.md).
 
-PostgreSQL parent session lease остаётся обязательным; multiple send owners/active-active full Runtime остаются выключенными до завершения 9.4.
+PostgreSQL parent session lease остаётся обязательным; active-active и несколько production sender owners не включаются до отдельного deployment/design review и live canary.
 
 
 ## Реализация Stage 9.3a — PostgreSQL Workload Lease Primitive
@@ -145,7 +146,7 @@ Acceptance:
 
 Stage 9.3d не реализует durable sender ordering. Следующий slice — 9.3e; Stage 9.4 multi-worker failure/chaos acceptance остаётся обязательным.
 
-## Stage 9.4 — process-level failover preflight
+## Исторический checkpoint — Stage 9.4 process-level failover preflight
 
 **Preflight принят по [GitHub Actions #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)** на code HEAD `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c`. Подтверждены 261/261 Server unit tests и 22/22 PostgreSQL/Redis integration tests; TypeScript typecheck, production build, Docker/Compose, миграции и API/Runtime readiness завершились успешно.
 
@@ -156,11 +157,9 @@ Stage 9.3d не реализует durable sender ordering. Следующий s
 - Отдельный sender subprocess доводит durable intent до transport handoff и принудительно завершается SIGKILL. После истечения dispatch lease replacement Runtime переводит intent в `unknown`, а не отправляет повторно. Отдельно проверен неоднозначный результат после handoff.
 - При недоступном Redis send queue отклоняет отправку до вызова transport.
 
-Это **не полная acceptance Stage 9.4**. Тесты проверяют repository/process boundary в одном CI integration container, а не две полностью развернутые Runtime replicas. PostgreSQL/Redis outage инъецируется через недоступный localhost port, без полноценного firewall blackhole/partition или длительного packet loss. Sender transport замокан; live Twitch и AI provider calls не выполняются, поэтому результат не доказывает exactly-once доставку внешнему Twitch API. FFmpeg/Streamlink/Whisper pipeline не запускается — проверяются media lease и fencing operation validator.
+На момент этого checkpoint тесты проверяли repository/process boundary в одном CI integration container. PostgreSQL/Redis outage моделировался недоступным localhost port, без Docker network partition; 9.3e ещё не был принят. Этот preflight был предварительным и сам по себе Stage 9.4 не закрывал. Его ограничения были дополнены полноценной multi-container/network chaos acceptance [CI #264](https://github.com/vladkom2-design/MADchatter/actions/runs/46560371688) и проверкой восстановления backend connectivity [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468), зафиксированными в итоговом разделе ниже.
 
-Обязательный следующий gate — **9.3e Sender Architecture**: общая durable ordered queue для manual и AI intent per bot ID, единый arbitration/ownership contract и Stage 8 Redis rate reservation. Пока 9.3e не принят, несколько send owners и active-active Runtime запрещены. После 9.3e остаётся финальная Stage 9.4 chaos matrix: межконтейнерные/сетевые partition, медленный или зависший worker, полный lifecycle cleanup и повторная проверка stale side effects/no automatic replay после неоднозначного send handoff.
-
-Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).
+Исторический preflight record: [Stage 9.4 acceptance report](STAGE9_4_FAILOVER_CHAOS_RU.md).
 
 ## Реализация Stage 9.3e — Durable Sender Architecture
 
@@ -172,4 +171,19 @@ Migration 0009 создаёт `twitch_chat_send_lanes` (одна строка н
 
 Acceptance: [CI #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971), code HEAD `13015d9182353d620c133760b5214e6224db6012`: 261/261 unit, 22/22 PostgreSQL/Redis integration, typecheck/build, Docker/Compose, nine migrations with idempotent rerun, seventeen Foundation tables, API/Runtime readiness and aggregate validation. FIFO regression удерживает AI send, показывает, что второй worker не обгоняет его manual enqueue, а затем проверяет порядок AI→manual; process-kill after handoff остаётся terminal unknown.
 
-Stage 9.3e не доказывает exactly-once Twitch delivery и не запускает live Twitch/API sends. Она обеспечивает durable ordering/arbitration, fencing и запрет небезопасного replay. Следующий gate — оставшаяся Stage 9.4 multi-container/network chaos matrix.
+Stage 9.3e не доказывает exactly-once Twitch delivery и не запускает live Twitch/API sends. Она обеспечивает durable ordering/arbitration, fencing и запрет небезопасного replay. Финальная Stage 9.4 multi-container/network chaos acceptance принята по CI #264 и дополнена reconnect regression в CI #266.
+
+## Финальная acceptance Stage 9.4 — multi-container / network chaos
+
+**Принята по [GitHub Actions #264 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46560371688)** и расширена проверкой [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468). Последний проверенный code HEAD: `eba507beff2b26a116cfa9767d820b874bc277c2`.
+
+Chaos profile запускает несколько независимых `chaos-worker` containers и изолированный `chaos-sink`, использует production `RuntimeSessionRepository`, `RuntimeWorkloadLeaseRepository`, `PostgresTwitchChatSendDispatcher`, `TwitchChatSendQueue` и `RedisTwitchChatSendRateLimiter`. Подтверждены: трёхсторонняя конкуренция за parent session и media child grant; SIGKILL takeover с новой parent generation и child fencing token; stale parent/media rejection; graceful parent release и немедленный generation handoff; ожидание реального PostgreSQL row lock; Docker network partition sender после того, как mock sink принял event; запрет replay для terminal `unknown`; Redis pause до handoff с сохранением queued item и успешным единичным send после восстановления Redis. Дополнительный долгоживущий worker в #266 обнаруживает потерю PostgreSQL и Redis, а после возврата в backend Docker network — восстановление обоих сервисов.
+
+Acceptance evidence:
+- CI #264: Server **261/261** unit tests, PostgreSQL/Redis **22/22**, Dashboard **77/77 suites**, Server/Dashboard typecheck и production builds, Docker/Compose, 9 migrations с idempotent rerun, 17 Foundation tables, API/Runtime readiness и Stage 9.4 chaos — success.
+- CI #266: Server **261/261** unit tests, PostgreSQL/Redis **22/22**, typecheck/build, Compose, migrations/readiness и expanded Stage 9.4 partition/reconnect chaos — success. Dashboard и Media Worker jobs skipped как незатронутые изменениями компоненты.
+- Aggregate `Validate server Foundation` — success в обоих прогонах.
+
+Границы acceptance: chaos worker использует реальные production repositories и sender components из отдельных контейнеров, но не запускает несколько полноценных экземпляров Runtime `main.ts`; EventSub WebSocket и весь AI application pipeline в multi-replica production режиме не проверяются. Lease expiry для crash takeover ускоряется явным SQL update. Backend probe создаёт новые ограниченные DB/Redis подключения для проверки connectivity и не доказывает восстановление конкретного ранее оборванного TCP connection. Mock sink не доказывает exactly-once receipt внешним Twitch API, live Twitch и AI provider calls отсутствуют. Media FFmpeg/Streamlink/Whisper pipeline не выполняется.
+
+**Production guardrail:** Stage 9 code/test acceptance завершён, но один активный Runtime owner на канал остаётся обязательным production invariant. Active-active, несколько production sender owners и multi-replica rollout не включать без отдельного deployment/design review и live canary.

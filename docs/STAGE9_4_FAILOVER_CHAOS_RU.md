@@ -5,7 +5,8 @@
 Репозиторий: `vladkom2-design/MADchatter`  
 Ветка: `feature/server-foundation`  
 Code HEAD: `eba507beff2b26a116cfa9767d820b874bc277c2`  
-CI: [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)
+CI: [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
+Полная Dashboard/Server/Compose acceptance: [GitHub Actions #264 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46560371688)
 
 ## Цель и границы проверки
 
@@ -91,7 +92,7 @@ Redis приостанавливается до transport handoff. Sender дол
 - Stage 9.4 multi-container and network chaos regression;
 - aggregate `Validate server Foundation`.
 
-Dashboard checks и Media Worker tests в этом запуске были пропущены change-area selector: данный commit менял только server chaos worker. Они не обозначаются как выполненные в CI #266.
+Dashboard checks и Media Worker tests в #266 были пропущены change-area selector: этот commit менял только server chaos worker. Dashboard regression **77/77 suites**, Dashboard typecheck/build и все server checks прошли в полном CI #264; Media Worker code не менялся, его image и readiness проверяются в Compose integration.
 
 Финальный chaos log завершился строкой:
 

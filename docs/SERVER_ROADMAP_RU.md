@@ -136,7 +136,7 @@ Stage 8 не добавляет migration, не меняет Twitch scopes и н
 
 ## Stage 9 — Runtime workload coordination and failover safety
 
-Stage 9 начинается с безопасного fencing исходящих действий при остановке Runtime, потере session lease или невозможности подтвердить heartbeat. **Slice 9.1 принят**, но сам Stage 9 остаётся в работе: он не вводит active-active и не снимает PostgreSQL RuntimeSession lease.
+Stage 9 закрывает безопасное fencing исходящих действий при остановке Runtime, потере session lease или невозможности подтвердить heartbeat. **Stage 9 code/test acceptance завершён**: Slices 9.1, 9.2, 9.3a–9.3e и 9.4 приняты. Это не включает active-active и не снимает PostgreSQL RuntimeSession lease.
 
 Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub Actions #205](https://github.com/vladkom2-design/MADchatter/actions/runs/46337297146):
 - Server unit tests: 248/248;
@@ -173,8 +173,8 @@ Stage 9.3e не включает multiple Runtime replicas и не разреш�
 
 ## Принятая часть — Stage 9.4
 
-**Stage 9.4 принят** на Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`; acceptance подтверждена [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468).
+**Stage 9.4 принят** на Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`; multi-container acceptance [GitHub Actions #264 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46560371688) и дополнительная backend partition/reconnect проверка [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468).
 
-Выполнена multi-container chaos matrix: тристоронняя конкуренция за parent Runtime session и media workload grant, SIGKILL/takeover/fencing, graceful release, реальная PostgreSQL row lock, sender network partition без replay, live backend disconnect/reconnect из того же worker process и Redis pre-handoff outage/recovery. Подробные границы и ограничения зафиксированы в [Stage 9.4 acceptance report](STAGE9_4_FAILOVER_CHAOS_RU.md).
+Выполнена multi-container chaos matrix: тристоронняя конкуренция за parent Runtime session и media workload grant, SIGKILL/takeover/fencing, graceful release, реальная PostgreSQL row lock, sender network partition без replay, live backend disconnect/reconnect из того же worker process и Redis pre-handoff outage/recovery. CI #264 дополнительно подтвердил полный Dashboard regression (77/77 suites), Dashboard typecheck/build и все server checks; в #266 Dashboard/Media Worker jobs пропущены как незатронутые server-only изменениями. Подробные границы и ограничения зафиксированы в [Stage 9.4 acceptance report](STAGE9_4_FAILOVER_CHAOS_RU.md).
 
 Эта acceptance не включает multiple production Runtime replicas и не разрешает active-active. Production остаётся single-owner; AI activation и Streamlink/media capture остаются default-off.

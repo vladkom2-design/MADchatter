@@ -135,6 +135,9 @@ jobs:
                   deploy/*|.dockerignore)
                     integration=true
                     ;;
+                  docs/*)
+                    all=true
+                    ;;
                 esac
               done <<< "$changed_files"
             fi
