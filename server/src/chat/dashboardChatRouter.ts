@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import express, { type Request, type Response as ExpressResponse } from 'express';
 import type { Pool } from 'pg';
 
@@ -267,22 +268,31 @@ async function streamChatEvents(
   if (!res.writableEnded) res.end();
 }
 
-function validSendInput(body: unknown): { message: string; replyParentMessageId?: string } | null {
+function validSendInput(body: unknown): { message: string; replyParentMessageId?: string; requestId: string } | null {
   if (!isRecord(body) || typeof body.message !== 'string' || body.message.trim().length === 0 ||
       [...body.message].length > 500) return null;
   if (body.replyParentMessageId !== undefined &&
       (typeof body.replyParentMessageId !== 'string' ||
        body.replyParentMessageId.trim().length === 0 ||
        body.replyParentMessageId.length > 256)) return null;
-  const input: { message: string; replyParentMessageId?: string } = { message: body.message };
+  if (body.requestId !== undefined &&
+      (typeof body.requestId !== 'string' ||
+       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId))) return null;
+  const input: { message: string; replyParentMessageId?: string; requestId: string } = {
+    message: body.message,
+    requestId: typeof body.requestId === 'string' ? body.requestId : randomUUID(),
+  };
   if (typeof body.replyParentMessageId === 'string') {
     input.replyParentMessageId = body.replyParentMessageId;
   }
   return input;
 }
 
-function parseRuntimeSendResult(value: unknown): Record<string, unknown> | null {
+function parseRuntimeSendResult(value: unknown): { status: 'sent' | 'dropped' | 'queued'; [key: string]: unknown } | null {
   if (!isRecord(value)) return null;
+  if (value.status === 'queued' && typeof value.sendId === 'string' && value.sendId.length > 0) {
+    return { status: 'queued', sendId: value.sendId };
+  }
   if (value.status === 'sent' && typeof value.messageId === 'string') {
     return { status: 'sent', messageId: value.messageId };
   }
@@ -437,7 +447,7 @@ export function createDashboardChatRouter(options: DashboardChatRouterOptions) {
         sendError(res, 502, 'runtime_invalid_response', 'Runtime вернул некорректный ответ.');
         return;
       }
-      res.status(200).json(safeResult);
+      res.status(safeResult.status === 'queued' ? 202 : 200).json(safeResult);
     } catch (error) {
       logger.warn({ errorCode: 'dashboard_chat_send_failed' }, 'Не удалось обработать команду отправки Dashboard');
       sendError(res, 503, 'chat_send_unavailable', 'Отправка сообщения временно недоступна.');

@@ -13,6 +13,7 @@ const responsePolicyMigrationPath = join(currentDirectory, '../../migrations/000
 const streamMetadataMigrationPath = join(currentDirectory, '../../migrations/0006_channel_stream_metadata.sql');
 const workloadLeaseMigrationPath = join(currentDirectory, '../../migrations/0007_runtime_workload_leases.sql');
 const applicationClaimFencingMigrationPath = join(currentDirectory, '../../migrations/0008_application_claim_fencing.sql');
+const durableTwitchSendQueueMigrationPath = join(currentDirectory, '../../migrations/0009_durable_twitch_send_queue.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -172,4 +173,29 @@ test('Application outbox claims use per-attempt tokens and monotonic lease epoch
   assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
   assert.ok(drizzleSchema.includes("leaseEpoch: bigint('lease_epoch', { mode: 'bigint' })"));
   assert.ok(drizzleSchema.includes('outbox_consumer_deliveries_lease_epoch_check'));
+});
+
+
+test('Durable Twitch sender migration and Drizzle schema share bot-scoped FIFO and fenced claim state', async () => {
+  const sql = await readFile(durableTwitchSendQueueMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('CREATE TABLE twitch_chat_send_lanes'));
+  assert.ok(sql.includes('CREATE TABLE twitch_chat_send_queue'));
+  assert.ok(sql.includes('PRIMARY KEY (bot_user_id)'));
+  assert.ok(sql.includes('UNIQUE (bot_user_id, sequence_number)'));
+  assert.ok(sql.includes('UNIQUE (bot_user_id, source_type, source_id)'));
+  assert.ok(sql.includes('claim_token UUID'));
+  assert.ok(sql.includes('lease_epoch BIGINT NOT NULL DEFAULT 0'));
+  assert.ok(sql.includes("status IN ('queued', 'dispatching', 'sent', 'dropped', 'unknown', 'cancelled')"));
+  assert.ok(sql.includes("dispatch_started_at IS NULL"));
+  assert.ok(sql.includes("SET status = 'unknown'"));
+  assert.ok(sql.includes("source_type = 'ai'"));
+
+  assert.ok(drizzleSchema.includes("pgTable('twitch_chat_send_lanes'"));
+  assert.ok(drizzleSchema.includes("pgTable('twitch_chat_send_queue'"));
+  assert.ok(drizzleSchema.includes("uniqueIndex('twitch_chat_send_queue_bot_sequence_uq')"));
+  assert.ok(drizzleSchema.includes("uniqueIndex('twitch_chat_send_queue_bot_source_uq')"));
+  assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
+  assert.ok(drizzleSchema.includes("leaseEpoch: bigint('lease_epoch', { mode: 'bigint' })"));
 });

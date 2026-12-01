@@ -6,7 +6,8 @@ import { after, test } from 'node:test';
 import { closeDatabase, pool } from '../../db/client.js';
 import { RuntimeSessionRepository } from './runtimeSessionRepository.js';
 import { PostgresResponseIntentDispatcher } from './responseIntentDispatcher.js';
-import type { TwitchChatSendQueue } from '../twitchChatSendQueue.js';
+import { enqueueAIChatSend } from './postgresTwitchChatSendDispatcher.js';
+import { TwitchChatSendQueueError, type TwitchChatSendQueue } from '../twitchChatSendQueue.js';
 
 const suffix = randomUUID().replaceAll('-', '');
 const botUserId = 'intent-failover-bot-' + suffix;
@@ -33,7 +34,7 @@ function senderWorkerSource(): string {
     input.identity.leaseUntil = new Date(input.identity.leaseUntil);
     const queue = {
       enqueue: async (_message, options) => {
-        options?.onDispatchStart?.();
+        await options?.onDispatchStart?.();
         process.stdout.write('transport-handoff');
         setInterval(() => {}, 1000);
         await new Promise(() => {});
@@ -108,6 +109,7 @@ after(async () => {
   }
   if (channelId) await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   if (twitchAccountId) await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [twitchAccountId]).catch(() => undefined);
+  await pool.query('DELETE FROM twitch_chat_send_lanes WHERE bot_user_id = $1', [botUserId]).catch(() => undefined);
   if (ownerId) await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
   await closeDatabase();
 });
@@ -192,7 +194,24 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
         createHash('sha256').update(message).digest('hex'),
       ],
     );
-    return intent.rows[0]!.id;
+    const intentId = intent.rows[0]!.id;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await enqueueAIChatSend(client, {
+        responseSendIntentId: intentId,
+        sessionId: responseSessionId,
+        sessionGeneration: responseSessionGeneration,
+        message,
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+    return intentId;
   }
 
   const ambiguousIntentId = await insertIntent('One message with an ambiguous network result');
@@ -200,10 +219,10 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
   const ambiguousQueue = {
     enqueue: async (
       _input: unknown,
-      options?: { onDispatchStart?: () => void },
+      options?: { onDispatchStart?: () => void | Promise<void> },
     ) => {
+      await options?.onDispatchStart?.();
       networkHandoffs += 1;
-      options?.onDispatchStart?.();
       throw Object.assign(new Error('Connection reset after Twitch request handoff'), {
         code: 'network_error',
       });
@@ -239,9 +258,15 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
   await waitForSenderExit(killedSender);
 
   await pool.query(
-    "UPDATE response_send_intents " +
+    "UPDATE twitch_chat_send_queue " +
       "SET lease_until = CLOCK_TIMESTAMP() - INTERVAL '1 second', updated_at = CLOCK_TIMESTAMP() " +
-      "WHERE id = $1 AND status = 'dispatching' AND lease_owner = 'killed-sender-process'",
+      "WHERE response_send_intent_id = $1 AND status = 'dispatching'",
+    [interruptedIntentId],
+  );
+  await pool.query(
+    "UPDATE twitch_chat_send_lanes " +
+      "SET lease_until = CLOCK_TIMESTAMP() - INTERVAL '1 second', updated_at = CLOCK_TIMESTAMP() " +
+      "WHERE active_message_id = (SELECT id FROM twitch_chat_send_queue WHERE response_send_intent_id = $1)",
     [interruptedIntentId],
   );
 
@@ -256,4 +281,75 @@ test('ambiguous Twitch handoff and a killed sender are terminal and never replay
   assert.equal(interruptedState.rows[0]?.status, 'unknown');
   assert.equal(Number(interruptedState.rows[0]?.attempt_count), 1);
   assert.equal(interruptedState.rows[0]?.last_error_code, 'dispatch_interrupted');
+
+  // Both sources reserve the same bot lane. The AI row is inserted first; the
+  // manual command must wait for it even when a second dispatcher polls.
+  const fifoAIIntentId = await insertIntent('AI message must precede manual message');
+  const manualRequestId = randomUUID();
+
+  const order: string[] = [];
+  let releaseAI!: () => void;
+  let enteredAI!: () => void;
+  const aiEntered = new Promise<void>(resolve => { enteredAI = resolve; });
+  const aiGate = new Promise<void>(resolve => { releaseAI = resolve; });
+  const aiQueue = {
+    enqueue: async (
+      input: { message: string },
+      options?: { onDispatchStart?: () => void | Promise<void> },
+    ) => {
+      await options?.onDispatchStart?.();
+      order.push(input.message);
+      enteredAI();
+      await aiGate;
+      return { status: 'sent', messageId: 'fifo-ai-sent', isSent: true, dropReason: null };
+    },
+  } as unknown as TwitchChatSendQueue;
+  const manualQueue = {
+    enqueue: async (
+      input: { message: string },
+      options?: { onDispatchStart?: () => void | Promise<void> },
+    ) => {
+      await options?.onDispatchStart?.();
+      order.push(input.message);
+      return { status: 'sent', messageId: 'fifo-manual-sent', isSent: true, dropReason: null };
+    },
+  } as unknown as TwitchChatSendQueue;
+
+  const workerA = new PostgresResponseIntentDispatcher(pool, 'fifo-runtime-a');
+  const workerB = new PostgresResponseIntentDispatcher(pool, 'fifo-runtime-b');
+  const firstSend = workerA.dispatchOne(session, aiQueue);
+  await aiEntered;
+
+  const manualAbort = new AbortController();
+  const manualSubmission = workerB.enqueueManual(
+    session,
+    { requestId: manualRequestId, message: 'Manual message must follow AI message' },
+    manualQueue,
+    manualAbort.signal,
+  );
+  const cancelManualWait = setTimeout(() => manualAbort.abort(), 150);
+  await assert.rejects(
+    manualSubmission,
+    (error: unknown) => error instanceof TwitchChatSendQueueError && error.code === 'cancelled',
+  );
+  clearTimeout(cancelManualWait);
+  assert.deepEqual(order, ['AI message must precede manual message'],
+    'a second worker cannot overtake the currently leased AI send');
+  releaseAI();
+  await firstSend;
+  await workerB.dispatchOne(session, manualQueue);
+  assert.deepEqual(order, [
+    'AI message must precede manual message',
+    'Manual message must follow AI message',
+  ]);
+
+  const fifoStates = await pool.query<{ source_type: string; sequence_number: string; status: string }>(
+    "SELECT source_type, sequence_number::text, status FROM twitch_chat_send_queue " +
+      "WHERE bot_user_id = $1 AND (source_id = $2 OR response_send_intent_id = $3) ORDER BY sequence_number",
+    [botUserId, manualRequestId, fifoAIIntentId],
+  );
+  assert.deepEqual(fifoStates.rows.map(row => [row.source_type, row.sequence_number, row.status]), [
+    ['ai', '3', 'sent'],
+    ['manual', '4', 'sent'],
+  ]);
 });

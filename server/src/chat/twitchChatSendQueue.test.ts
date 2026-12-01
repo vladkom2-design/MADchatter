@@ -296,6 +296,28 @@ test('marks the exact transport handoff after the shared rate slot is reserved',
   await queue.close();
 });
 
+test('awaits the durable handoff marker and does not call transport when fencing rejects it', async () => {
+  const order: string[] = [];
+  const queue = new TwitchChatSendQueue(async () => {
+    order.push('transport');
+    return sent('must-not-send');
+  }, { minIntervalMs: 0 }, fakeClock().runtime, {
+    async waitForSlot() { order.push('slot'); },
+  });
+  await assert.rejects(
+    queue.enqueue({ message: 'fenced' }, {
+      onDispatchStart: async () => {
+        order.push('handoff-check');
+        await Promise.resolve();
+        throw new Error('lease lost');
+      },
+    }),
+    /lease lost/,
+  );
+  assert.deepEqual(order, ['slot', 'handoff-check']);
+  await queue.close();
+});
+
 test('does not report transport handoff when cancellation occurs during shared rate wait', async () => {
   const entered = deferred<void>();
   let handoffReported = false;

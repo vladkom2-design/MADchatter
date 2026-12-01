@@ -228,6 +228,69 @@ export const responseSendIntents = pgTable('response_send_intents', {
   check('response_send_intents_sent_check', sql`(${table.status} = 'sent' AND ${table.sentAt} IS NOT NULL AND ${table.twitchMessageId} IS NOT NULL) OR (${table.status} <> 'sent' AND ${table.sentAt} IS NULL AND ${table.twitchMessageId} IS NULL)`),
 ]);
 
+
+export const twitchChatSendLanes = pgTable('twitch_chat_send_lanes', {
+  botUserId: text('bot_user_id').primaryKey(),
+  lastSequence: bigint('last_sequence', { mode: 'bigint' }).notNull().default(0n),
+  activeMessageId: uuid('active_message_id'),
+  leaseOwner: text('lease_owner'),
+  claimToken: uuid('claim_token'),
+  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default(0n),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  ...timestamps,
+}, (table) => [
+  check('twitch_chat_send_lanes_bot_user_check', sql`length(btrim(${table.botUserId})) BETWEEN 1 AND 64`),
+  check('twitch_chat_send_lanes_sequence_check', sql`${table.lastSequence} >= 0`),
+  check('twitch_chat_send_lanes_epoch_check', sql`${table.leaseEpoch} >= 0`),
+  check('twitch_chat_send_lanes_lease_check', sql`(${table.activeMessageId} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.claimToken} IS NULL AND ${table.leaseUntil} IS NULL) OR (${table.activeMessageId} IS NOT NULL AND ${table.leaseOwner} IS NOT NULL AND ${table.claimToken} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL AND ${table.leaseEpoch} >= 1)`),
+]);
+
+export const twitchChatSendQueue = pgTable('twitch_chat_send_queue', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  botUserId: text('bot_user_id').notNull(),
+  broadcasterUserId: text('broadcaster_user_id').notNull(),
+  channelSessionId: uuid('channel_session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  sequenceNumber: bigint('sequence_number', { mode: 'bigint' }).notNull(),
+  sourceType: text('source_type').$type<'manual' | 'ai'>().notNull(),
+  sourceId: uuid('source_id').notNull(),
+  responseSendIntentId: uuid('response_send_intent_id').unique().references(() => responseSendIntents.id, { onDelete: 'cascade' }),
+  message: text('message').notNull(),
+  replyParentMessageId: text('reply_parent_message_id'),
+  status: text('status').$type<'queued' | 'dispatching' | 'sent' | 'dropped' | 'unknown' | 'cancelled'>().notNull().default('queued'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  leaseOwner: text('lease_owner'),
+  claimToken: uuid('claim_token'),
+  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default(0n),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  dispatchStartedAt: timestamp('dispatch_started_at', { withTimezone: true }),
+  twitchMessageId: text('twitch_message_id'),
+  lastErrorCode: text('last_error_code'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('twitch_chat_send_queue_bot_sequence_uq').on(table.botUserId, table.sequenceNumber),
+  uniqueIndex('twitch_chat_send_queue_bot_source_uq').on(table.botUserId, table.sourceType, table.sourceId),
+  index('twitch_chat_send_queue_pending_idx').on(table.botUserId, table.sequenceNumber)
+    .where(sql`${table.status} = 'queued'`),
+  index('twitch_chat_send_queue_active_lease_idx').on(table.botUserId, table.leaseUntil)
+    .where(sql`${table.status} = 'dispatching'`),
+  index('twitch_chat_send_queue_session_idx').on(table.channelSessionId, table.sessionGeneration, table.sequenceNumber),
+  check('twitch_chat_send_queue_bot_user_check', sql`length(btrim(${table.botUserId})) BETWEEN 1 AND 64`),
+  check('twitch_chat_send_queue_broadcaster_check', sql`length(btrim(${table.broadcasterUserId})) BETWEEN 1 AND 64`),
+  check('twitch_chat_send_queue_generation_check', sql`${table.sessionGeneration} >= 1`),
+  check('twitch_chat_send_queue_sequence_check', sql`${table.sequenceNumber} >= 1`),
+  check('twitch_chat_send_queue_source_check', sql`${table.sourceType} IN ('manual', 'ai')`),
+  check('twitch_chat_send_queue_source_link_check', sql`(${table.sourceType} = 'manual' AND ${table.responseSendIntentId} IS NULL) OR (${table.sourceType} = 'ai' AND ${table.responseSendIntentId} IS NOT NULL AND ${table.sourceId} = ${table.responseSendIntentId})`),
+  check('twitch_chat_send_queue_message_check', sql`length(${table.message}) BETWEEN 1 AND 500`),
+  check('twitch_chat_send_queue_attempt_check', sql`${table.attemptCount} BETWEEN 0 AND 1`),
+  check('twitch_chat_send_queue_epoch_check', sql`${table.leaseEpoch} >= 0`),
+  check('twitch_chat_send_queue_status_check', sql`${table.status} IN ('queued', 'dispatching', 'sent', 'dropped', 'unknown', 'cancelled')`),
+  check('twitch_chat_send_queue_lease_check', sql`(${table.status} = 'dispatching' AND ${table.leaseOwner} IS NOT NULL AND ${table.claimToken} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL AND ${table.leaseEpoch} >= 1) OR (${table.status} <> 'dispatching' AND ${table.leaseOwner} IS NULL AND ${table.claimToken} IS NULL AND ${table.leaseUntil} IS NULL)`),
+  check('twitch_chat_send_queue_sent_check', sql`(${table.status} = 'sent' AND ${table.sentAt} IS NOT NULL AND ${table.twitchMessageId} IS NOT NULL) OR (${table.status} <> 'sent' AND ${table.sentAt} IS NULL AND ${table.twitchMessageId} IS NULL)`),
+  check('twitch_chat_send_queue_not_dispatched_check', sql`(${table.status} <> 'queued') OR ${table.dispatchStartedAt} IS NULL`),
+]);
+
 export const runtimeInbox = pgTable('runtime_inbox', {
   eventId: text('event_id').primaryKey(),
   consumer: text('consumer').notNull(),
@@ -318,4 +381,4 @@ export const runtimeWorkloadLeaseGrants = pgTable('runtime_workload_lease_grants
   check('runtime_workload_lease_revoked_check', sql.raw("(status = 'revoked' AND revoked_at IS NOT NULL) OR (status <> 'revoked' AND revoked_at IS NULL)")),
 ]);
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, runtimeInbox };
+export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };

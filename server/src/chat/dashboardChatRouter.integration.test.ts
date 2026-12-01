@@ -182,7 +182,17 @@ test('Dashboard SSE replays sanitized chat events and send command uses the auth
         assert.equal(String(input), 'http://runtime:8081/internal/chat/send');
         assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + controlToken);
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        assert.deepEqual(body, { message: 'A Dashboard send', replyParentMessageId: 'parent-123' });
+        assert.ok(body.message === 'A Dashboard send' || body.message === 'A queued Dashboard send');
+        if (body.message === 'A Dashboard send') {
+          assert.equal(body.replyParentMessageId, 'parent-123');
+        }
+        assert.match(String(body.requestId), /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+        if (body.message === 'A queued Dashboard send') {
+          return new Response(JSON.stringify({ status: 'queued', sendId: '11111111-1111-4111-8111-111111111111' }), {
+            status: 202,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
         return new Response(JSON.stringify({ status: 'sent', messageId: 'helix-message-123' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -280,6 +290,22 @@ test('Dashboard SSE replays sanitized chat events and send command uses the auth
     assert.deepEqual(await sendResponse.json(), { status: 'sent', messageId: 'helix-message-123' });
     assert.equal(runtimeCalls, 1);
 
+    const queuedResponse = await fetch(baseUrl + '/api/chat/messages', {
+      method: 'POST',
+      headers: {
+        Origin: dashboardOrigin,
+        Cookie: cookie,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ message: 'A queued Dashboard send' }),
+    });
+    assert.equal(queuedResponse.status, 202);
+    assert.deepEqual(await queuedResponse.json(), {
+      status: 'queued',
+      sendId: '11111111-1111-4111-8111-111111111111',
+    });
+    assert.equal(runtimeCalls, 2);
+
     const unauthenticated = await fetch(baseUrl + '/api/chat/messages', {
       method: 'POST',
       headers: { Origin: dashboardOrigin, 'Content-Type': 'application/json' },
@@ -297,7 +323,7 @@ test('Dashboard SSE replays sanitized chat events and send command uses the auth
       body: JSON.stringify({ message: 'must not send' }),
     });
     assert.equal(csrfBlocked.status, 403);
-    assert.equal(runtimeCalls, 1);
+    assert.equal(runtimeCalls, 2);
   } finally {
     if (server) {
       await new Promise<void>((resolve, reject) =>

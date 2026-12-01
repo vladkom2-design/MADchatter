@@ -9,7 +9,9 @@ export type TwitchChatSendQueueErrorCode =
   | 'queue_full'
   | 'closed'
   | 'cancelled'
-  | 'rate_limit_unavailable';
+  | 'rate_limit_unavailable'
+  | 'send_claim_lost'
+  | 'send_result_unknown';
 
 export class TwitchChatSendQueueError extends Error {
   readonly code: TwitchChatSendQueueErrorCode;
@@ -57,7 +59,7 @@ interface QueueItem {
   abortListener?: () => void;
   active: boolean;
   settled: boolean;
-  onDispatchStart?: () => void;
+  onDispatchStart?: () => void | Promise<void>;
 }
 
 const defaultRuntime: TwitchChatSendQueueRuntime = {
@@ -138,7 +140,7 @@ export class TwitchChatSendQueue {
 
   enqueue(
     input: TwitchChatSendInput,
-    options: { signal?: AbortSignal; onDispatchStart?: () => void } = {},
+    options: { signal?: AbortSignal; onDispatchStart?: () => void | Promise<void> } = {},
   ): Promise<TwitchChatSendResult> {
     if (this.closed) return Promise.reject(new TwitchChatSendQueueError('closed'));
     if (!input || typeof input.message !== 'string' || input.message.trim().length === 0 ||
@@ -230,9 +232,10 @@ export class TwitchChatSendQueue {
 
         // A shared limiter records its reservation atomically before dispatch.
         if (!this.rateLimiter) this.dispatchedAt.push(this.now());
-        // This synchronous marker lets durable callers distinguish cancellation
-        // before transport handoff from an ambiguous abort after handoff.
-        try { item.onDispatchStart?.(); } catch { /* telemetry must not block sending */ }
+        // Durable sender ownership must be persisted before the HTTP request is
+        // allowed to begin. A rejected callback blocks the network side effect.
+        await item.onDispatchStart?.();
+        item.controller.signal.throwIfAborted();
         const result = await this.sendOperation(item.input, item.controller.signal);
         this.settleResolve(item, result);
       } catch (error) {

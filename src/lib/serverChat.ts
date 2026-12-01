@@ -76,7 +76,8 @@ export interface ServerChatSendInput {
 
 export type ServerChatSendResult =
   | { status: 'sent'; messageId: string }
-  | { status: 'dropped'; dropReason: { code: string; message: string | null } };
+  | { status: 'dropped'; dropReason: { code: string; message: string | null } }
+  | { status: 'queued'; sendId: string };
 
 export class ServerChatRequestError extends Error {
   readonly code: string;
@@ -232,6 +233,9 @@ export function connectServerChat(
 
 function parseSendResult(value: unknown): ServerChatSendResult | null {
   if (!isRecord(value)) return null;
+  if (value.status === 'queued' && isNonEmptyString(value.sendId)) {
+    return { status: 'queued', sendId: value.sendId };
+  }
   if (value.status === 'sent' && isNonEmptyString(value.messageId)) {
     return { status: 'sent', messageId: value.messageId };
   }
@@ -277,7 +281,10 @@ export async function sendServerChatMessage(
   }
 
   const fetchImplementation = options.fetchImplementation ?? fetch;
-  const body: ServerChatSendInput = { message: input.message };
+  const body: ServerChatSendInput & { requestId: string } = {
+    message: input.message,
+    requestId: globalThis.crypto.randomUUID(),
+  };
   if (input.replyParentMessageId !== undefined) body.replyParentMessageId = input.replyParentMessageId;
 
   let response: Response;

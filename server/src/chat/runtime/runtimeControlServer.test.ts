@@ -104,6 +104,42 @@ test('Runtime internal send endpoint fails closed when shared rate coordination 
 });
 
 
+test('Runtime internal send endpoint returns 202 when the durable send is accepted but not yet dispatched', async () => {
+  const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  let persistedRequestId = '';
+  let persistedMessage = '';
+  const handler = async (
+    req: Parameters<typeof handleRuntimeControlRequest>[0],
+    res: Parameters<typeof handleRuntimeControlRequest>[1],
+  ) => {
+    const handled = await handleRuntimeControlRequest(req, res, {
+      controlToken: token,
+      mediaWorkerControlToken: token + '-media',
+      enqueueManualSend: async (input, id) => {
+        persistedRequestId = id;
+        persistedMessage = input.message;
+        return { status: 'queued', sendId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
+      },
+      validateMediaWorkloadLease: async () => true,
+    });
+    if (!handled) { res.writeHead(404); res.end(); }
+  };
+  await withServer(handler, async (url) => {
+    const response = await fetch(url + '/internal/chat/send', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'durable but waiting', requestId }),
+    });
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), {
+      status: 'queued',
+      sendId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+  });
+  assert.equal(persistedRequestId, requestId);
+  assert.equal(persistedMessage, 'durable but waiting');
+});
+
 test('Runtime media lease validator rejects missing service credentials', async () => {
   const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
     const handled = await handleRuntimeControlRequest(req, res, {

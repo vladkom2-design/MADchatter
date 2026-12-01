@@ -171,10 +171,12 @@ test('sendServerChatMessage sends only message data with cookie credentials and 
   assert.equal(requestInit?.method, 'POST');
   assert.equal(requestInit?.credentials, 'include');
   assert.equal(new Headers(requestInit?.headers).get('authorization'), null);
-  assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+  const sentBody = JSON.parse(String(requestInit?.body)) as Record<string, unknown>;
+  assert.deepEqual({ message: sentBody.message, replyParentMessageId: sentBody.replyParentMessageId }, {
     message: 'Hello Twitch',
     replyParentMessageId: 'parent-123',
   });
+  assert.match(String(sentBody.requestId), /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   assert.deepEqual(result, { status: 'sent', messageId: 'helix-123' });
 });
 
@@ -238,3 +240,18 @@ test("aborted send requests remain cancellation and are not rewritten as API out
     SendCancelledError,
   );
 });
+
+
+test('sendServerChatMessage returns accepted durable queue state from HTTP 202', async () => {
+  const result = await sendServerChatMessage({ message: 'Accepted into the durable lane' }, {
+    fetchImplementation: async () => new Response(JSON.stringify({
+      status: 'queued',
+      sendId: '11111111-1111-4111-8111-111111111111',
+    }), { status: 202 }),
+  });
+  assert.deepEqual(result, {
+    status: 'queued',
+    sendId: '11111111-1111-4111-8111-111111111111',
+  });
+});
+

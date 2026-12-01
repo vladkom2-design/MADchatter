@@ -15,7 +15,7 @@ import {
   type TwitchTokenLockRedisClient,
 } from '../auth/tokenLifecycleService.js';
 import { TwitchHelixChatSender } from '../chat/helixChatSender.js';
-import { TwitchChatSendQueue } from '../chat/twitchChatSendQueue.js';
+import { TwitchChatSendQueue, TwitchChatSendQueueError } from '../chat/twitchChatSendQueue.js';
 import { RedisTwitchChatSendRateLimiter } from '../chat/redisTwitchChatSendRateLimiter.js';
 import {
   TWITCH_CHAT_EVENT_STREAM_KEY,
@@ -37,7 +37,8 @@ import {
 } from '../chat/index.js';
 import type { TwitchChatEventStreamRedisClient } from '../chat/eventsub/index.js';
 import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServer.js';
-import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
+import { PostgresTwitchChatSendDispatcher } from '../chat/runtime/postgresTwitchChatSendDispatcher.js';
+import type { TwitchChatSendInput } from '../chat/helixChatSender.js';
 import { AIProviderGateway } from '../application/providerGateway.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
@@ -68,9 +69,9 @@ interface ActiveRuntimeSession {
   eventSub: TwitchEventSubClient;
   consumer: TwitchChatStreamConsumer;
   sendQueue: TwitchChatSendQueue;
-  responseIntentDispatcher: PostgresResponseIntentDispatcher;
-  responseIntentAbortController: AbortController;
-  responseIntentTimer: NodeJS.Timeout;
+  sendDispatcher: PostgresTwitchChatSendDispatcher;
+  sendDispatcherAbortController: AbortController;
+  sendDispatcherTimer: NodeJS.Timeout;
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
@@ -281,15 +282,15 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
       { sessionId: session.identity.id, generation: session.identity.generation, reason },
       'Остановка Twitch Runtime Chat Session',
     );
-    clearInterval(session.responseIntentTimer);
+    clearInterval(session.sendDispatcherTimer);
     clearInterval(session.applicationTimer);
     session.applicationAbortController.abort();
-    session.responseIntentAbortController.abort();
+    session.sendDispatcherAbortController.abort();
 
     // Stop outbound work first. This prevents a stale Runtime owner from
     // continuing to send while slower media/EventSub/application shutdown runs.
     await session.sendQueue.close().catch(() => undefined);
-    await session.responseIntentDispatcher.waitForIdle();
+    await session.sendDispatcher.waitForIdle();
 
     // Detach the WebSocket synchronously, then establish the PostgreSQL
     // receive cutoff before draining callbacks already queued by EventSub.
@@ -461,12 +462,12 @@ async function startRuntimeSession(): Promise<void> {
       const pipeline = new PostgresTwitchChatEventPipeline(pool);
       const consumer = createStreamConsumer(pipeline, 'runtime-' + workerId);
       const sendQueue = createChatSendQueue(tokenServices!);
-      const responseIntentDispatcher = new PostgresResponseIntentDispatcher(
-        pool, 'runtime-response-' + workerId, 600_000,
+      const sendDispatcher = new PostgresTwitchChatSendDispatcher(
+        pool, 'runtime-sender-' + workerId, 30_000,
         env.AI_APPLICATION_ENABLED && env.AI_APPLICATION_MODE === 'active',
       );
       const applicationAbortController = new AbortController();
-      const responseIntentAbortController = new AbortController();
+      const sendDispatcherAbortController = new AbortController();
       const streamMetadataRepository = new PostgresChannelStreamMetadataRepository(pool);
       const streamMetadataClient = new TwitchHelixStreamMetadataClient({
         clientId: env.TWITCH_CLIENT_ID,
@@ -789,19 +790,19 @@ async function startRuntimeSession(): Promise<void> {
       }, 1_000);
       applicationTimer.unref();
 
-      const responseIntentTimer = setInterval(() => {
+      const sendDispatcherTimer = setInterval(() => {
         const current = activeSession;
         if (!current || current.identity.id !== identity.id) return;
-        void current.responseIntentDispatcher.dispatchOne(
-          identity, sendQueue, responseIntentAbortController.signal,
+        void current.sendDispatcher.dispatchOne(
+          identity, sendQueue, sendDispatcherAbortController.signal,
         ).catch((error: unknown) => {
           logger.warn(
             { errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'response_dispatch_failed' },
-            'Не удалось обработать durable response intent; запись останется доступной для безопасного восстановления',
+            'Не удалось обработать durable Twitch send lane; запись останется доступной для безопасного восстановления',
           );
         });
       }, 1_000);
-      responseIntentTimer.unref();
+      sendDispatcherTimer.unref();
 
       activeSession = {
         identity,
@@ -812,9 +813,9 @@ async function startRuntimeSession(): Promise<void> {
         eventSub,
         consumer,
         sendQueue,
-        responseIntentDispatcher,
-        responseIntentAbortController,
-        responseIntentTimer,
+        sendDispatcher,
+        sendDispatcherAbortController,
+        sendDispatcherTimer,
         applicationOutboxConsumer,
         applicationAbortController,
         applicationTimer,
@@ -898,7 +899,20 @@ const healthServer = createServer(async (req, res) => {
   const controlHandled = await handleRuntimeControlRequest(req, res, {
     controlToken: env.RUNTIME_CONTROL_TOKEN,
     mediaWorkerControlToken: env.MEDIA_WORKER_CONTROL_TOKEN,
-    getSendQueue: () => activeSession?.sendQueue ?? null,
+    enqueueManualSend: (
+      input: TwitchChatSendInput,
+      requestId: string,
+      signal: AbortSignal,
+    ) => {
+      const current = activeSession;
+      if (!current) throw new TwitchChatSendQueueError('closed');
+      return current.sendDispatcher.enqueueManual(
+        current.identity,
+        { ...input, requestId },
+        current.sendQueue,
+        signal,
+      );
+    },
     validateMediaWorkloadLease: (identity, operation) =>
       new RuntimeWorkloadLeaseRepository(pool).validateWorkerOperation(identity, operation),
   });
@@ -972,8 +986,8 @@ const healthServer = createServer(async (req, res) => {
           }),
         },
         {
-          name: 'responseIntentDispatcher',
-          ...(session ? session.responseIntentDispatcher.getSnapshot() : {
+          name: 'sendDispatcher',
+          ...(session ? session.sendDispatcher.getSnapshot() : {
             inFlight: false, sent: 0, dropped: 0, unknown: 0, lastErrorCode: null,
           }),
         },

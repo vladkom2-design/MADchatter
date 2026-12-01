@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import { enqueueAIChatSend } from '../chat/runtime/postgresTwitchChatSendDispatcher.js';
 import type { ChannelContext } from './channelContextAssembler.js';
 import {
   DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
@@ -625,6 +626,13 @@ export class ResponseDecisionRepository {
       );
       const intent = insertedIntent.rows[0];
       if (!intent) throw new Error('Response send intent insert returned no row');
+
+      await enqueueAIChatSend(client, {
+        responseSendIntentId: intent.id,
+        sessionId: context.session.id,
+        sessionGeneration: context.session.generation,
+        message: approved.message,
+      });
 
       await client.query(
         `UPDATE channel_decisions

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import {
@@ -6,10 +6,7 @@ import {
   type TwitchChatSendInput,
   type TwitchChatSendResult,
 } from '../helixChatSender.js';
-import {
-  TwitchChatSendQueueError,
-  type TwitchChatSendQueue,
-} from '../twitchChatSendQueue.js';
+import { TwitchChatSendQueueError } from '../twitchChatSendQueue.js';
 import type {
   RuntimeWorkloadLeaseValidationIdentity,
   RuntimeWorkloadLeaseValidationOperation,
@@ -18,7 +15,11 @@ import type {
 export interface RuntimeControlServerOptions {
   controlToken: string;
   mediaWorkerControlToken: string;
-  getSendQueue(): TwitchChatSendQueue | null;
+  enqueueManualSend(
+    input: TwitchChatSendInput,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<TwitchChatSendResult | { status: 'queued'; sendId: string }>;
   validateMediaWorkloadLease(
     identity: RuntimeWorkloadLeaseValidationIdentity,
     operation: RuntimeWorkloadLeaseValidationOperation,
@@ -62,7 +63,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
-function parseInput(value: unknown): TwitchChatSendInput | null {
+function parseInput(value: unknown): { input: TwitchChatSendInput; requestId: string } | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const body = value as Record<string, unknown>;
   if (typeof body.message !== 'string' || body.message.trim().length === 0 ||
@@ -71,11 +72,16 @@ function parseInput(value: unknown): TwitchChatSendInput | null {
       (typeof body.replyParentMessageId !== 'string' ||
        body.replyParentMessageId.trim().length === 0 ||
        body.replyParentMessageId.length > 256)) return null;
+  if (body.requestId !== undefined &&
+      (typeof body.requestId !== 'string' ||
+       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.requestId))) {
+    return null;
+  }
   const input: TwitchChatSendInput = { message: body.message };
   if (typeof body.replyParentMessageId === 'string') {
     input.replyParentMessageId = body.replyParentMessageId;
   }
-  return input;
+  return { input, requestId: typeof body.requestId === 'string' ? body.requestId : randomUUID() };
 }
 
 function serializeResult(result: TwitchChatSendResult): Record<string, unknown> {
@@ -97,6 +103,8 @@ function mapSendError(error: unknown): { status: number; code: string } {
       case 'invalid_message': return { status: 400, code: 'invalid_message' };
       case 'queue_full': return { status: 429, code: 'send_queue_full' };
       case 'rate_limit_unavailable': return { status: 503, code: 'send_rate_limiter_unavailable' };
+      case 'send_claim_lost': return { status: 409, code: 'send_ownership_lost' };
+      case 'send_result_unknown': return { status: 409, code: 'send_result_unknown' };
       case 'closed': return { status: 409, code: 'chat_session_stopping' };
       case 'cancelled': return { status: 499, code: 'request_cancelled' };
       case 'invalid_configuration': return { status: 503, code: 'send_queue_unavailable' };
@@ -197,25 +205,29 @@ export async function handleRuntimeControlRequest(
     return true;
   }
 
-  const input = parseInput(body);
-  if (!input) {
+  const parsedInput = parseInput(body);
+  if (!parsedInput) {
     respond(res, 400, { error: { code: 'invalid_message' } });
-    return true;
-  }
-
-  const queue = options.getSendQueue();
-  if (!queue) {
-    respond(res, 503, { error: { code: 'chat_session_unavailable' } });
     return true;
   }
 
   const controller = new AbortController();
   res.on('close', () => {
+    // The durable queue item survives client disconnect. Abort only stops the
+    // HTTP wait; it never withdraws a message already committed to PostgreSQL.
     if (!res.writableEnded) controller.abort();
   });
   try {
-    const result = await queue.enqueue(input, { signal: controller.signal });
-    respond(res, 200, serializeResult(result));
+    const result = await options.enqueueManualSend(
+      parsedInput.input,
+      parsedInput.requestId,
+      controller.signal,
+    );
+    if (result.status === 'queued') {
+      respond(res, 202, { status: 'queued', sendId: result.sendId });
+    } else {
+      respond(res, 200, serializeResult(result));
+    }
   } catch (error) {
     const mapped = mapSendError(error);
     respond(res, mapped.status, { error: { code: mapped.code } });

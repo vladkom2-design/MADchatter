@@ -148,6 +148,7 @@ after(async () => {
   }
   await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
+  await pool.query('DELETE FROM twitch_chat_send_lanes WHERE bot_user_id = $1', ['bot-' + suffix]).catch(() => undefined);
   await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
   await closeDatabase();
 });
@@ -220,7 +221,11 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
 
   let sends = 0;
   const queue = {
-    enqueue: async (input: { message: string }): Promise<TwitchChatSendResult> => {
+    enqueue: async (
+      input: { message: string },
+      options?: { onDispatchStart?: () => void | Promise<void> },
+    ): Promise<TwitchChatSendResult> => {
+      await options?.onDispatchStart?.();
       sends += 1;
       assert.equal(input.message, 'That was clean.');
       return { status: 'sent', messageId: 'twitch-message-' + sends, isSent: true, dropReason: null };
@@ -301,7 +306,11 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   const uncertain = await beginAndComplete(repository, 5, 'Possibly sent message.');
   assert.ok(uncertain.intentId);
   const failingQueue = {
-    enqueue: async (): Promise<TwitchChatSendResult> => {
+    enqueue: async (
+      _input: unknown,
+      options?: { onDispatchStart?: () => void | Promise<void> },
+    ): Promise<TwitchChatSendResult> => {
+      await options?.onDispatchStart?.();
       sends += 1;
       throw Object.assign(new Error('network failure'), { code: 'network_error' });
     },
