@@ -1,10 +1,13 @@
-# MADchatter Server — актуальный roadmap
+# MADchatter Server — инфраструктурный roadmap
 
-Дата сверки: 2026-11-30  
-Репозиторий: `vladkom2-design/MADchatter`  
-Рабочая ветка: `feature/server-foundation`
+Дата аудита: **2026-12-01**  
+Репозиторий: vladkom2-design/MADchatter  
+Рабочая ветка: feature/server-foundation  
+Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b4d3e5a91  
+Последний принятый code checkpoint Stage 9.4: eba507beff2b26a116cfa9767d820b874bc277c2 — [CI #266, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
+Полный CI на текущем HEAD: [CI #268, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46562066320)
 
-Этот документ — актуальная точка входа в серверную архитектуру. Старые разделы «Next stage» в документах Stage 3–5 являются историческими записями на дату соответствующей приёмки.
+Этот документ отслеживает **серверную инфраструктуру и Runtime acceptance**. Полный перенос AI-функций продукта отслеживается отдельно в [Server Product Migration Roadmap](SERVER_PRODUCT_MIGRATION_RU.md). Старые разделы «Next stage» в документах Stage 3–5 — исторические записи на дату их приёмки.
 
 ## Конечная архитектурная цель MADchatter
 
@@ -28,6 +31,23 @@
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
+
+## Что осталось после Stage 9
+
+**Infrastructure Stages 3–9 приняты. Следующий этап — Stage 10 продуктовой миграции, а не новый инфраструктурный Stage 9.x.**
+
+На текущем HEAD сервер уже умеет принимать Twitch chat, собирать bounded context, делать server-side decision/generation, применять response policy и отправлять через durable fenced sender. Но Forge/Refine, большая часть AutoForge, Rules/Smart Replies, Memory/R34L, часть Stream Companion, Kick/Joystick и browser UI cutover ещё не имеют полного server parity.
+
+Краткий порядок:
+1. Stage 10 — inventory browser AI entry points и contracts.
+2. Stage 11–12 — server provider control plane и durable memory foundation.
+3. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
+4. Stage 17–19 — независимый Stream Companion driver, server multi-bot и Kick/Joystick adapters.
+5. Stage 20–21 — browser AI removal и controlled production rollout.
+
+Подробные deliverables, acceptance criteria, внешние gates и исторический backlog: [полный продуктовый roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
+
+**Не включать автоматически:** AI_APPLICATION_ENABLED остаётся false; Streamlink extraction остаётся default-off до закрытия Twitch platform-terms gate; active-active не входит в ближайший план и требует отдельного scale-out решения.
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
