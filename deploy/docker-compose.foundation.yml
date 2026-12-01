@@ -192,7 +192,7 @@ services:
       context: ..
       dockerfile: server/Dockerfile
     profiles: ["chaos"]
-    command: ["node", "dist/chat/runtime/runtimeChaosWorker.js"]
+    entrypoint: ["node", "dist/chat/runtime/runtimeChaosWorker.js"]
     environment:
       <<: *base_environment
       SERVICE_NAME: madchatter-chaos-worker
