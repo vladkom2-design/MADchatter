@@ -47,10 +47,16 @@ scenarios++;
 const sent = await sendServerChatMessage({ message: 'hello', replyParentMessageId: 'parent-42' });
 assert.deepEqual(sent, { status: 'sent', messageId: 'server-message-1' });
 assert.equal(requests.length, 1);
-assert.deepEqual(JSON.parse(requests[0].options.body), {
+const twitchRequestBody = JSON.parse(requests[0].options.body);
+assert.deepEqual({
+  message: twitchRequestBody.message,
+  replyParentMessageId: twitchRequestBody.replyParentMessageId,
+}, {
   message: 'hello',
   replyParentMessageId: 'parent-42',
 });
+assert.match(String(twitchRequestBody.requestId),
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 assert.equal(requests[0].options.method, 'POST');
 assert.equal(requests[0].options.credentials, 'include');
 assert.equal(requests[0].options.redirect, 'error');
