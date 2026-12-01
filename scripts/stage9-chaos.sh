@@ -140,7 +140,7 @@ replacement_media="$(run_worker claim-media "$scenario" "$parent_owner" chaos-me
 new_fence="$(jq -r '.grant.fencingToken' <<<"$replacement_media")"
 test "$new_fence" -gt "$old_fence"
 echo "[chaos] Validate old media token cannot renew, release or authorize a frame."
-stale_result="$(run_worker validate-stale-media "$old_grant")"
+stale_result="$(run_worker validate-stale-media "$scenario" "$old_grant")"
 jq -e '.current == false and .renewed == false and .released == false and .frameAllowed == false' <<<"$stale_result" >/dev/null
 
 echo "[chaos] Media child lease fencing passed."
