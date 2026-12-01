@@ -31,6 +31,29 @@ collect_worker() {
   printf '%s' "$result"
 }
 
+wait_worker_output() {
+  local name="$1"
+  for attempt in $(seq 1 40); do
+    local result
+    result="$(docker logs "$name" 2>/dev/null | grep -F '{' | head -n 1 || true)"
+    if [[ -n "$result" ]]; then
+      printf '%s' "$result"
+      return 0
+    fi
+    local running
+    running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
+    if [[ "$running" != "true" ]]; then
+      docker logs "$name" >&2 2>&1 || true
+      echo "Chaos worker $name exited before reporting its result." >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+  echo "Chaos worker $name did not report its result in time." >&2
+  docker logs "$name" >&2 2>&1 || true
+  return 1
+}
+
 sink_count() {
   dc exec -T chaos-sink node --input-type=module -e '
     const scenario = process.argv[1];
@@ -49,8 +72,11 @@ compact="${scenario//-/}"
 bot_user_id="chaos-bot-$compact"
 parent_a="chaos-parent-a-$compact"
 parent_b="chaos-parent-b-$compact"
+parent_c="chaos-parent-c-$compact"
 child_a="chaos-media-a-$compact"
 child_b="chaos-media-b-$compact"
+child_c="chaos-media-c-$compact"
+slow_lock="chaos-db-lock-$compact"
 sender_a="chaos-sender-a-$compact"
 sender_b="chaos-sender-b-$compact"
 redis_paused=0
@@ -58,7 +84,7 @@ seeded=0
 
 cleanup() {
   if [[ "$redis_paused" == "1" ]]; then dc unpause redis >/dev/null 2>&1 || true; fi
-  for name in "$parent_a" "$parent_b" "$child_a" "$child_b" "$sender_a" "$sender_b"; do
+  for name in "$parent_a" "$parent_b" "$parent_c" "$child_a" "$child_b" "$child_c" "$slow_lock" "$sender_a" "$sender_b"; do
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
   if [[ "$seeded" == "1" ]]; then
@@ -84,53 +110,105 @@ echo "[chaos] Seed a unique bot identity and channel."
 run_worker seed "$scenario" >/dev/null
 seeded=1
 
-echo "[chaos] Two independent containers race for one parent Runtime session."
-start_worker "$parent_a" claim-parent "$scenario" "$parent_a"
-start_worker "$parent_b" claim-parent "$scenario" "$parent_b"
-docker wait "$parent_a" >/dev/null &
-wait_a=$!
-docker wait "$parent_b" >/dev/null &
-wait_b=$!
-wait "$wait_a"
-wait "$wait_b"
-parent_a_result="$(collect_worker "$parent_a")"
-parent_b_result="$(collect_worker "$parent_b")"
-parent_a_status="$(jq -r '.status' <<<"$parent_a_result")"
-parent_b_status="$(jq -r '.status' <<<"$parent_b_result")"
-if [[ "$parent_a_status" == "claimed" && "$parent_b_status" == "conflict" ]]; then
-  parent_owner="$parent_a"
-elif [[ "$parent_b_status" == "claimed" && "$parent_a_status" == "conflict" ]]; then
-  parent_owner="$parent_b"
+echo "[chaos] Three independent containers race for one parent Runtime session."
+start_worker "$parent_a" claim-parent "$scenario" "$parent_a" hold
+start_worker "$parent_b" claim-parent "$scenario" "$parent_b" hold
+start_worker "$parent_c" claim-parent "$scenario" "$parent_c" hold
+parent_a_result="$(wait_worker_output "$parent_a")"
+parent_b_result="$(wait_worker_output "$parent_b")"
+parent_c_result="$(wait_worker_output "$parent_c")"
+claimed_count="$(printf '%s\n' "$parent_a_result" "$parent_b_result" "$parent_c_result" | jq -s '[.[] | select(.status == "claimed")] | length')"
+conflict_count="$(printf '%s\n' "$parent_a_result" "$parent_b_result" "$parent_c_result" | jq -s '[.[] | select(.status == "conflict")] | length')"
+test "$claimed_count" = "1"
+test "$conflict_count" = "2"
+if [[ "$(jq -r '.status' <<<"$parent_a_result")" == "claimed" ]]; then
+  parent_owner="$parent_a"; parent_result="$parent_a_result"
+elif [[ "$(jq -r '.status' <<<"$parent_b_result")" == "claimed" ]]; then
+  parent_owner="$parent_b"; parent_result="$parent_b_result"
 else
-  echo "Expected exactly one parent Runtime claimant." >&2
-  printf 'A=%s\nB=%s\n' "$parent_a_result" "$parent_b_result" >&2
-  exit 1
+  parent_owner="$parent_c"; parent_result="$parent_c_result"
 fi
+parent_session="$(jq -c '.session' <<<"$parent_result")"
+parent_session_id="$(jq -r '.id' <<<"$parent_session")"
+parent_generation="$(jq -r '.generation' <<<"$parent_result")"
+for name in "$parent_a" "$parent_b" "$parent_c"; do
+  if [[ "$name" != "$parent_owner" ]]; then
+    docker wait "$name" >/dev/null || true
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  fi
+done
 
-echo "[chaos] Two independent containers race for one media_capture child grant."
-start_worker "$child_a" claim-media "$scenario" "$parent_owner" "$child_a"
-start_worker "$child_b" claim-media "$scenario" "$parent_owner" "$child_b"
-docker wait "$child_a" >/dev/null &
-wait_a=$!
-docker wait "$child_b" >/dev/null &
-wait_b=$!
-wait "$wait_a"
-wait "$wait_b"
-child_a_result="$(collect_worker "$child_a")"
-child_b_result="$(collect_worker "$child_b")"
-child_a_status="$(jq -r '.status' <<<"$child_a_result")"
-child_b_status="$(jq -r '.status' <<<"$child_b_result")"
-if [[ "$child_a_status" == "claimed" && "$child_b_status" == "conflict" ]]; then
-  echo "[chaos] Replace the expired media child lease and validate stale grant fencing."
-old_grant="$(jq -c '.grant' <<<"$child_a_result")"
-elif [[ "$child_b_status" == "claimed" && "$child_a_status" == "conflict" ]]; then
-  old_grant="$(jq -c '.grant' <<<"$child_b_result")"
+echo "[chaos] SIGKILL the active parent Runtime container and take over with a higher generation."
+docker kill "$parent_owner" >/dev/null
+parent_kill_code="$(docker wait "$parent_owner")"
+test "$parent_kill_code" = "137"
+docker rm -f "$parent_owner" >/dev/null 2>&1 || true
+dc exec -T postgres psql -U madchatter -d madchatter -v ON_ERROR_STOP=1 -c \
+  "UPDATE channel_sessions SET lease_until = clock_timestamp() - INTERVAL '1 second' WHERE id = '$parent_session_id' AND desired_state = 'running';" >/dev/null
+replacement_parent="chaos-parent-replacement-$compact"
+replacement_parent_result="$(run_worker claim-parent "$scenario" "$replacement_parent")"
+test "$(jq -r '.status' <<<"$replacement_parent_result")" = "claimed"
+test "$(jq -r '.generation' <<<"$replacement_parent_result")" -eq "$((parent_generation + 1))"
+stale_parent_result="$(run_worker validate-stale-parent "$scenario" "$parent_session")"
+jq -e '.heartbeat == false and .status == false' <<<"$stale_parent_result" >/dev/null
+parent_owner="$replacement_parent"
+parent_session="$(jq -c '.session' <<<"$replacement_parent_result")"
+parent_generation="$(jq -r '.generation' <<<"$replacement_parent_result")"
+
+echo "[chaos] Gracefully release the parent session and verify immediate generation handoff."
+release_result="$(run_worker release-parent "$scenario" "$parent_session")"
+jq -e '.released == true' <<<"$release_result" >/dev/null
+graceful_stale_result="$(run_worker validate-stale-parent "$scenario" "$parent_session")"
+jq -e '.heartbeat == false and .status == false' <<<"$graceful_stale_result" >/dev/null
+graceful_parent="chaos-parent-graceful-$compact"
+graceful_result="$(run_worker claim-parent "$scenario" "$graceful_parent")"
+test "$(jq -r '.status' <<<"$graceful_result")" = "claimed"
+test "$(jq -r '.generation' <<<"$graceful_result")" -eq "$((parent_generation + 1))"
+parent_owner="$graceful_parent"
+parent_session="$(jq -c '.session' <<<"$graceful_result")"
+
+echo "[chaos] Hold a real PostgreSQL row lock; a competing Runtime claim must wait and then fail closed."
+start_worker "$slow_lock" hold-channel-lock "$scenario" 2500
+lock_result="$(wait_worker_output "$slow_lock")"
+test "$(jq -r '.status' <<<"$lock_result")" = "lock-held"
+slow_started="$(date +%s%N)"
+slow_claim="$(run_worker claim-parent "$scenario" "slow-contender-$compact")"
+slow_elapsed_ms="$((($(date +%s%N) - slow_started) / 1000000))"
+lock_final="$(collect_worker "$slow_lock")"
+test "$(jq -r '.status' <<<"$slow_claim")" = "conflict"
+test "$slow_elapsed_ms" -ge 1000
+test "$(jq -r '.status' <<<"$lock_final")" = "lock-released"
+
+echo "[chaos] Three independent containers race for one media_capture child grant."
+start_worker "$child_a" claim-media "$scenario" "$parent_owner" "$child_a" hold
+start_worker "$child_b" claim-media "$scenario" "$parent_owner" "$child_b" hold
+start_worker "$child_c" claim-media "$scenario" "$parent_owner" "$child_c" hold
+child_a_result="$(wait_worker_output "$child_a")"
+child_b_result="$(wait_worker_output "$child_b")"
+child_c_result="$(wait_worker_output "$child_c")"
+claimed_count="$(printf '%s\n' "$child_a_result" "$child_b_result" "$child_c_result" | jq -s '[.[] | select(.status == "claimed")] | length')"
+conflict_count="$(printf '%s\n' "$child_a_result" "$child_b_result" "$child_c_result" | jq -s '[.[] | select(.status == "conflict")] | length')"
+test "$claimed_count" = "1"
+test "$conflict_count" = "2"
+if [[ "$(jq -r '.status' <<<"$child_a_result")" == "claimed" ]]; then
+  child_owner="$child_a"; child_result="$child_a_result"
+elif [[ "$(jq -r '.status' <<<"$child_b_result")" == "claimed" ]]; then
+  child_owner="$child_b"; child_result="$child_b_result"
 else
-  echo "Expected exactly one media child-lease claimant." >&2
-  printf 'A=%s\nB=%s\n' "$child_a_result" "$child_b_result" >&2
-  exit 1
+  child_owner="$child_c"; child_result="$child_c_result"
 fi
-
+old_grant="$(jq -c '.grant' <<<"$child_result")"
+for name in "$child_a" "$child_b" "$child_c"; do
+  if [[ "$name" != "$child_owner" ]]; then
+    docker wait "$name" >/dev/null || true
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  fi
+done
+echo "[chaos] SIGKILL the active media worker, expire its grant, and validate stale fencing."
+docker kill "$child_owner" >/dev/null
+child_kill_code="$(docker wait "$child_owner")"
+test "$child_kill_code" = "137"
+docker rm -f "$child_owner" >/dev/null 2>&1 || true
 grant_id="$(jq -r '.id' <<<"$old_grant")"
 old_fence="$(jq -r '.fencingToken' <<<"$old_grant")"
 dc exec -T postgres psql -U madchatter -d madchatter -v ON_ERROR_STOP=1 -c \
@@ -143,7 +221,6 @@ echo "[chaos] Validate old media token cannot renew, release or authorize a fram
 stale_result="$(run_worker validate-stale-media "$scenario" "$old_grant")"
 jq -e '.current == false and .renewed == false and .released == false and .frameAllowed == false' <<<"$stale_result" >/dev/null
 
-echo "[chaos] Media child lease fencing passed."
 echo "[chaos] Start a sender container and wait until the independent sink records its handoff."
 first_send="$(run_worker seed-send "$scenario" "$parent_owner" 'Container sender survives a lost Runtime host')"
 send_id="$(jq -r '.sendId' <<<"$first_send")"
@@ -218,4 +295,4 @@ run_worker cleanup "$scenario" >/dev/null
 seeded=0
 trap - EXIT
 cleanup
-echo "Stage 9.4 container chaos passed: one parent owner, one media owner, stale media fence rejected, post-handoff partition not replayed, pre-handoff Redis outage safely retried."
+echo "Stage 9.4 container chaos passed: three-way parent and media contention, SIGKILL takeover and fencing, graceful release, slow PostgreSQL lock, post-handoff network partition, and pre-handoff Redis outage recovery."

@@ -47,6 +47,15 @@ function output(value: unknown): void {
   process.stdout.write(JSON.stringify(value) + '\n');
 }
 
+function holdProcessOpen(): void {
+  setInterval(() => undefined, 1_000);
+}
+
+function hydrateSession(serialized: string): RuntimeSessionIdentity {
+  const session = JSON.parse(serialized) as Omit<RuntimeSessionIdentity, 'leaseUntil'> & { leaseUntil: string };
+  return { ...session, leaseUntil: new Date(session.leaseUntil) };
+}
+
 async function seed(identity: ChaosIdentity): Promise<void> {
   const owner = await pool.query<{ id: string }>(
     "INSERT INTO app_users (twitch_user_id, login, display_name, role, status) " +
@@ -118,7 +127,7 @@ async function loadActiveSession(botUserId: string, workerId: string): Promise<R
   };
 }
 
-async function claimParent(identity: ChaosIdentity, workerId: string): Promise<void> {
+async function claimParent(identity: ChaosIdentity, workerId: string, holdAfterClaim = false): Promise<void> {
   const account = await pool.query<{ id: string }>(
     'SELECT id FROM twitch_accounts WHERE twitch_user_id = $1 AND revoked_at IS NULL AND auth_status = $2',
     [identity.botUserId, 'active'],
@@ -147,10 +156,12 @@ async function claimParent(identity: ChaosIdentity, workerId: string): Promise<v
     channelId: session.channelId,
     generation: session.generation,
     leaseUntil: session.leaseUntil.toISOString(),
+    session: { ...session, leaseUntil: session.leaseUntil.toISOString() },
   });
+  if (holdAfterClaim) holdProcessOpen();
 }
 
-async function claimMedia(identity: ChaosIdentity, parentWorkerId: string, ownerId: string): Promise<void> {
+async function claimMedia(identity: ChaosIdentity, parentWorkerId: string, ownerId: string, holdAfterClaim = false): Promise<void> {
   const session = await loadActiveSession(identity.botUserId, parentWorkerId);
   const grant = await new RuntimeWorkloadLeaseRepository(pool).claim({
     session,
@@ -161,6 +172,48 @@ async function claimMedia(identity: ChaosIdentity, parentWorkerId: string, owner
   output(grant
     ? { status: 'claimed', grant }
     : { status: 'conflict', ownerId });
+  if (grant && holdAfterClaim) holdProcessOpen();
+}
+
+async function validateStaleParent(serialized: string): Promise<void> {
+  const session = hydrateSession(serialized);
+  const repository = new RuntimeSessionRepository(pool);
+  const heartbeat = await repository.heartbeat(session, 30_000);
+  const status = await repository.setStatus(session, 'running', 'connected', 'stale_owner_attempt');
+  output({ heartbeat, status });
+}
+
+async function releaseParent(serialized: string): Promise<void> {
+  const session = hydrateSession(serialized);
+  const released = await new RuntimeSessionRepository(pool).release(session, 'chaos_graceful_release');
+  output({ released });
+}
+
+async function holdChannelLock(identity: ChaosIdentity, holdMs: number): Promise<void> {
+  if (!Number.isSafeInteger(holdMs) || holdMs < 1_000 || holdMs > 10_000) {
+    throw new Error('Invalid slow database lock duration');
+  }
+  const channel = await pool.query<{ id: string }>(
+    'SELECT id FROM channels WHERE broadcaster_id = $1',
+    [identity.broadcasterUserId],
+  );
+  const channelId = channel.rows[0]?.id;
+  if (!channelId) throw new Error('Chaos channel not found for slow database lock');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM channels WHERE id = $1 FOR UPDATE', [channelId]);
+    output({ status: 'lock-held', channelId, holdMs });
+    await client.query('SELECT pg_sleep($1::double precision)', [holdMs / 1_000]);
+    await client.query('COMMIT');
+    output({ status: 'lock-released', channelId });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function validateStaleMedia(serialized: string): Promise<void> {
@@ -344,11 +397,23 @@ async function main(): Promise<void> {
       break;
     case 'claim-parent':
       if (!arg1) throw new Error('claim-parent requires workerId');
-      await claimParent(identity, arg1);
+      await claimParent(identity, arg1, arg2 === 'hold');
+      break;
+    case 'validate-stale-parent':
+      if (!arg1) throw new Error('validate-stale-parent requires serialized session JSON');
+      await validateStaleParent(arg1);
+      break;
+    case 'release-parent':
+      if (!arg1) throw new Error('release-parent requires serialized session JSON');
+      await releaseParent(arg1);
+      break;
+    case 'hold-channel-lock':
+      if (!arg1) throw new Error('hold-channel-lock requires hold duration in milliseconds');
+      await holdChannelLock(identity, Number(arg1));
       break;
     case 'claim-media':
       if (!arg1 || !arg2) throw new Error('claim-media requires parentWorkerId and childOwnerId');
-      await claimMedia(identity, arg1, arg2);
+      await claimMedia(identity, arg1, arg2, arg3 === 'hold');
       break;
     case 'validate-stale-media':
       if (!arg1) throw new Error('validate-stale-media requires serialized grant JSON');
