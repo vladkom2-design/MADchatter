@@ -54,6 +54,35 @@ wait_worker_output() {
   return 1
 }
 
+wait_worker_status() {
+  local name="$1"
+  local status="$2"
+  for attempt in $(seq 1 120); do
+    local result
+    result="$(docker logs "$name" 2>/dev/null | while IFS= read -r line; do
+      if jq -e --arg expected "$status" '.status == $expected' <<<"$line" >/dev/null 2>&1; then
+        printf '%s' "$line"
+        break
+      fi
+    done || true)"
+    if [[ -n "$result" ]]; then
+      printf '%s' "$result"
+      return 0
+    fi
+    local running
+    running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
+    if [[ "$running" != "true" ]]; then
+      docker logs "$name" >&2 2>&1 || true
+      echo "Chaos worker $name exited before reporting status $status." >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+  echo "Chaos worker $name did not report status $status in time." >&2
+  docker logs "$name" >&2 2>&1 || true
+  return 1
+}
+
 sink_count() {
   dc exec -T chaos-sink node --input-type=module -e '
     const scenario = process.argv[1];
@@ -77,6 +106,7 @@ child_a="chaos-media-a-$compact"
 child_b="chaos-media-b-$compact"
 child_c="chaos-media-c-$compact"
 slow_lock="chaos-db-lock-$compact"
+backend_probe="chaos-backend-probe-$compact"
 sender_a="chaos-sender-a-$compact"
 sender_b="chaos-sender-b-$compact"
 redis_paused=0
@@ -84,7 +114,7 @@ seeded=0
 
 cleanup() {
   if [[ "$redis_paused" == "1" ]]; then dc unpause redis >/dev/null 2>&1 || true; fi
-  for name in "$parent_a" "$parent_b" "$parent_c" "$child_a" "$child_b" "$child_c" "$slow_lock" "$sender_a" "$sender_b"; do
+  for name in "$parent_a" "$parent_b" "$parent_c" "$child_a" "$child_b" "$child_c" "$slow_lock" "$backend_probe" "$sender_a" "$sender_b"; do
     docker rm -f "$name" >/dev/null 2>&1 || true
   done
   if [[ "$seeded" == "1" ]]; then
@@ -264,6 +294,20 @@ test "$post_handoff_state" = "unknown:dispatch_interrupted"
 count="$(sink_count)"
 test "$count" = "1"
 
+echo "[chaos] A running worker must detect backend isolation and recover after network re-attachment."
+start_worker "$backend_probe" probe-backend "$scenario"
+probe_connected="$(wait_worker_status "$backend_probe" connected)"
+jq -e '.status == "connected"' <<<"$probe_connected" >/dev/null
+docker network disconnect "$backend_network" "$backend_probe"
+probe_partitioned="$(wait_worker_status "$backend_probe" partitioned)"
+jq -e '.postgresAvailable == false and .redisAvailable == false' <<<"$probe_partitioned" >/dev/null
+docker network connect "$backend_network" "$backend_probe"
+probe_recovered="$(wait_worker_status "$backend_probe" recovered)"
+jq -e '.postgresAvailable == true and .redisAvailable == true' <<<"$probe_recovered" >/dev/null
+probe_exit_code="$(docker wait "$backend_probe")"
+test "$probe_exit_code" = "0"
+docker rm -f "$backend_probe" >/dev/null 2>&1 || true
+
 echo "[chaos] Pause Redis before handoff; sender must retain a retryable queued item and not reach the sink."
 second_send="$(run_worker seed-send "$scenario" "$parent_owner" 'Retry safely when Redis is unavailable before handoff')"
 second_send_id="$(jq -r '.sendId' <<<"$second_send")"
@@ -295,4 +339,4 @@ run_worker cleanup "$scenario" >/dev/null
 seeded=0
 trap - EXIT
 cleanup
-echo "Stage 9.4 container chaos passed: three-way parent and media contention, SIGKILL takeover and fencing, graceful release, slow PostgreSQL lock, post-handoff network partition, and pre-handoff Redis outage recovery."
+echo "Stage 9.4 container chaos passed: three-way parent and media contention, SIGKILL takeover and fencing, graceful release, slow PostgreSQL lock, sender partition with no replay, live backend disconnect/reconnect, and pre-handoff Redis outage recovery."

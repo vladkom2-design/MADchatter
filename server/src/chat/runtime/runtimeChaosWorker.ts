@@ -216,6 +216,62 @@ async function holdChannelLock(identity: ChaosIdentity, holdMs: number): Promise
   }
 }
 
+async function probeRedisAvailability(): Promise<boolean> {
+  const redis = new Redis(env.REDIS_URL, {
+    lazyConnect: true,
+    connectTimeout: 1_000,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
+  });
+  redis.on('error', () => undefined);
+  try {
+    await redis.connect();
+    await redis.ping();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (redis.status === 'ready') await redis.quit().catch(() => redis.disconnect());
+    else redis.disconnect();
+  }
+}
+
+async function probeBackendConnectivity(): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  let initiallyConnected = false;
+  let partitionDetected = false;
+
+  while (Date.now() < deadline) {
+    let postgresAvailable = false;
+    try {
+      await pool.query({ text: 'SELECT 1', query_timeout: 1_000 });
+      postgresAvailable = true;
+    } catch {
+      // A detached Compose backend network must not terminate the probe process.
+    }
+    const redisAvailable = await probeRedisAvailability();
+
+    if (!initiallyConnected && postgresAvailable && redisAvailable) {
+      initiallyConnected = true;
+      output({ status: 'connected', postgresAvailable, redisAvailable });
+    } else if (initiallyConnected && !partitionDetected &&
+               !postgresAvailable && !redisAvailable) {
+      partitionDetected = true;
+      output({ status: 'partitioned', postgresAvailable, redisAvailable });
+    } else if (partitionDetected && postgresAvailable && redisAvailable) {
+      output({ status: 'recovered', postgresAvailable, redisAvailable });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  throw new Error(!initiallyConnected
+    ? 'Backend services were not reachable before the chaos probe deadline'
+    : partitionDetected
+      ? 'Backend connectivity did not recover before the chaos probe deadline'
+      : 'Backend network partition was not observed by the chaos probe');
+}
+
 async function validateStaleMedia(serialized: string): Promise<void> {
   const grant = JSON.parse(serialized) as RuntimeWorkloadLease;
   grant.leaseUntil = new Date(grant.leaseUntil);
@@ -414,6 +470,9 @@ async function main(): Promise<void> {
     case 'claim-media':
       if (!arg1 || !arg2) throw new Error('claim-media requires parentWorkerId and childOwnerId');
       await claimMedia(identity, arg1, arg2, arg3 === 'hold');
+      break;
+    case 'probe-backend':
+      await probeBackendConnectivity();
       break;
     case 'validate-stale-media':
       if (!arg1) throw new Error('validate-stale-media requires serialized grant JSON');
