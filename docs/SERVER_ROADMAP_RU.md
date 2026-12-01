@@ -25,7 +25,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **В работе; 9.1, 9.2, 9.3a–9.3d приняты; Stage 9.4 process-level preflight прошёл [CI #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)** — 261/261 unit и 22/22 PostgreSQL/Redis integration; обязательный следующий gate — 9.3e durable ordered sender queue; full 9.4 acceptance и active-active остаются закрыты; code HEAD `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c` |
+| 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e приняты; 9.4 в работе** — общая durable FIFO-очередь для ручных и AI-отправок на bot ID; [CI #254](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971): 261/261 unit, 22/22 PostgreSQL/Redis integration, 9 migrations, 17 Foundation tables, Docker/Compose и API/Runtime readiness. Осталась multi-container/network chaos acceptance; active-active выключен. Code HEAD `13015d9182353d620c133760b5214e6224db6012` |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -45,6 +45,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9.3b — EventSub ingress fencing](STAGE9_3B_EVENTSUB_FENCING_RU.md)
 - [Stage 9.3c — Media Worker fencing](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md)
 - [Stage 9.3d — Application Worker claims](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md)
+- [Stage 9.3e — Durable ordered Twitch sender queue](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md)
 - [Stage 9.4 — Failover/chaos process-level preflight](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 
@@ -153,7 +154,19 @@ Code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d94` прошёл [GitHub 
 
 **Slice 9.3d принят:** outbox delivery ownership теперь идентифицируется отдельным UUID claim_token и монотонным BIGINT lease_epoch на каждую попытку. ack/retry/release и renewal сверяют consumer/event/worker/token/epoch и незавершившийся lease по PostgreSQL clock. Долгие handlers продлевают lease; при потере authority или ошибке renewal получают AbortSignal. Response Policy evaluation получает owner конкретной delivery attempt; expired/неоднозначные evaluations остаются indeterminate, provider call не повторяется. [Stage 9.3d implementation/acceptance record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
 
-Acceptance Stage 9.3d: [CI #236](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039) на code checkpoint 5a7f27bd01f2209521a1ed59469eca82709fe61b подтвердил **261/261 Server unit tests** и **19/19 PostgreSQL/Redis integration tests**, typecheck/build, применение migration 0008, идемпотентный rerun и API/Runtime readiness; дополнительно проверены stale ack, stale retry/release и renewal long-running handler. [CI #237](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050) на final code HEAD e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6 повторно подтвердил Server unit/typecheck/build, PostgreSQL/Redis/Compose integration и aggregate validation после согласования evaluation lease с верхней границей provider timeout. Следующий slice — **9.3e Sender architecture**.
+Acceptance Stage 9.3d: [CI #236](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039) на code checkpoint 5a7f27bd01f2209521a1ed59469eca82709fe61b подтвердил **261/261 Server unit tests** и **19/19 PostgreSQL/Redis integration tests**, typecheck/build, применение migration 0008, идемпотентный rerun и API/Runtime readiness; дополнительно проверены stale ack, stale retry/release и renewal long-running handler. [CI #237](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050) на final code HEAD e7014d1eaaa9a061b082fc787e6a0f6c4e1208f6 повторно подтвердил Server unit/typecheck/build, PostgreSQL/Redis/Compose integration и aggregate validation после согласования evaluation lease с верхней границей provider timeout. Следующий slice, 9.3e Sender architecture, принят отдельно по CI #254.
 ## Проверенный baseline
 
 Code checkpoint `48501ef15515b695b015507a3563b1b6c4e2cdd2` passed [CI run 46198476278](https://github.com/vladkom2-design/MADchatter/actions/runs/46198476278): Dashboard 77/77 suites, Server unit 182/182, PostgreSQL/Redis integration 13/13, typechecks/builds, Docker/Compose, migrations and API/Runtime readiness. Final UI/documentation HEAD `ab633ac295e05c239cdbb0a6891e4b970c867d57` passed [CI run 46199183587](https://github.com/vladkom2-design/MADchatter/actions/runs/46199183587) with the full workflow successful. No real AI provider calls or Twitch sends were made in CI.
+
+## Принятый Slice 9.3e — Durable Sender Architecture
+
+Ручные Dashboard-команды и AI response intents используют одну PostgreSQL FIFO lane по Twitch `bot_user_id`. Migration 0009 создаёт `twitch_chat_send_lanes` и `twitch_chat_send_queue`; AI intent и его queue row фиксируются в одной Response Policy transaction, manual send получает durable requestId и может вернуть HTTP 202 `queued`, если обработка не завершилась в синхронное окно запроса.
+
+Sender lane сериализует sequence allocation транзакционной блокировкой строки. Для отправки допускается одна активная claim на bot ID; UUID claim token и монотонный BIGINT lease epoch защищают renew/dispatch-start/finalize. Sender lease ограничен сроком parent Runtime session и продлевается только при сохранении той же PostgreSQL session identity. Stage 8 Redis rate reservation сохраняется в transport queue.
+
+Async `onDispatchStart` теперь является обязательным durable barrier: PostgreSQL фиксирует начало network handoff и проверяет актуальный fencing token до вызова Twitch transport. Известный pre-network отказ может вернуть queue item в `queued`; после handoff ambiguity переводится в terminal `unknown` и не replay-ится. Это не exactly-once гарантия доставки Twitch; live Twitch и AI provider calls не выполняются в CI.
+
+Acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971) на code HEAD `13015d9182353d620c133760b5214e6224db6012`: **261/261 Server unit tests**, **22/22 PostgreSQL/Redis integration tests**, TypeScript typecheck, production build, Docker/Compose, migration 0009 apply + idempotent rerun, **9 migrations / 17 Foundation tables**, API/Runtime readiness и aggregate `Validate server Foundation` — success. Новые regressions проверяют общий AI/manual FIFO order, конкурирующий sender worker, process kill после handoff без replay, Redis outage до transport, migration/schema и browser 202 queued contract.
+
+Stage 9.3e не включает multiple Runtime replicas и не разрешает active-active. Следующий этап — оставшаяся **Stage 9.4 multi-container/network chaos acceptance**.

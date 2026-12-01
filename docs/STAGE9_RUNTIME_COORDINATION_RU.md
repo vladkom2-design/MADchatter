@@ -1,8 +1,9 @@
 # Stage 9 — Runtime workload coordination and failover safety
 
-Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a–9.3d приняты; Stage 9.4 process-level preflight принят CI #249; следующий обязательный этап — 9.3e, после него остаётся полная chaos acceptance 9.4**.
+Статус: **Stage 9 в работе; Slices 9.1, 9.2 и 9.3a–9.3e приняты; process-level preflight 9.4 принят; остаётся полная multi-container/network chaos acceptance 9.4**.
 
-Последний code HEAD: `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c`  
+Последний code HEAD: `13015d9182353d620c133760b5214e6224db6012`  
+Stage 9.3e Sender acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971)  
 Stage 9.4 process-level preflight: [GitHub Actions #249 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)  
 Полный Server/DB/Compose regression: [GitHub Actions #237 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46424473050)  
 Stage 9.3d fencing tests: [GitHub Actions #236 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46423797039)
@@ -100,10 +101,10 @@ GitHub Actions #205 на code checkpoint `3e125ff52a400ded3a6da9b75524b4d4ecad6d
 1. **9.3b — EventSub + Redis envelope. Принят.** Child grant подключён к Runtime-owned EventSub client; Redis envelope переносит grant/fence и исходный receive timestamp; PostgreSQL проверяет child identity и parent/child cutoffs. См. [Stage 9.3b implementation record](STAGE9_3B_EVENTSUB_FENCING_RU.md).
 2. **9.3c — Media Worker fencing. Принят.** media_capture child grant, Runtime heartbeat/drain/release, identity-scoped API и stop, PostgreSQL-backed Runtime validator для всех Worker операций, fail-closed и local TTL watchdog. См. [Stage 9.3c implementation record](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md).
 3. **9.3d — Application worker claims. Принят.** Per-attempt UUID claim token и монотонный lease epoch; lease-safe ack/retry/release/renew; AbortSignal при потере authority; evaluation owner привязан к delivery attempt, неоднозначный AI provider результат остаётся indeterminate. См. [Stage 9.3d implementation record](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md).
-4. **9.3e — Sender architecture. Следующий.** Durable ordered queue для manual и AI send intents per bot ID до допуска нескольких send owners.
-5. **9.4 — failover/chaos acceptance:** несколько workers, lease expiry, DB/Redis outages, process kill/partition и доказательство fencing/no duplicate side effects.
+4. **9.3e — Sender architecture. Принят по CI #254.** Manual Dashboard и AI intents попадают в одну PostgreSQL durable FIFO lane на bot ID; sequence allocation транзакционно упорядочен, одновременно active claim один, UUID token + монотонный epoch fence renew/handoff/finalize. Sender lease не выходит за границы parent Runtime lease. Async handoff marker фиксируется и проверяется до transport вызова. Известные pre-network failures retryable; неоднозначный post-handoff outcome — terminal `unknown`, без replay. См. [Stage 9.3e implementation/acceptance record](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md).
+5. **9.4 — remaining failover/chaos acceptance.** Multi-container Runtime/worker deployment, database/Redis network partition и reconnect, slow/hung workers, cleanup и повторное доказательство stale-fence/no duplicate side effects. Process-level preflight уже принят [CI #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435); полная multi-container/network матрица остаётся обязательной.
 
-До завершения 9.3e и 9.4 PostgreSQL session lease остаётся обязательным; active-active full Runtime выключен.
+PostgreSQL parent session lease остаётся обязательным; multiple send owners/active-active full Runtime остаются выключенными до завершения 9.4.
 
 
 ## Реализация Stage 9.3a — PostgreSQL Workload Lease Primitive
@@ -159,4 +160,16 @@ Stage 9.3d не реализует durable sender ordering. Следующий s
 
 Обязательный следующий gate — **9.3e Sender Architecture**: общая durable ordered queue для manual и AI intent per bot ID, единый arbitration/ownership contract и Stage 8 Redis rate reservation. Пока 9.3e не принят, несколько send owners и active-active Runtime запрещены. После 9.3e остаётся финальная Stage 9.4 chaos matrix: межконтейнерные/сетевые partition, медленный или зависший worker, полный lifecycle cleanup и повторная проверка stale side effects/no automatic replay после неоднозначного send handoff.
 
-Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).
+Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).Подробная матрица проверок и ограничений: [Stage 9.4 — failover/chaos preflight](STAGE9_4_FAILOVER_CHAOS_RU.md).
+
+## Реализация Stage 9.3e — Durable Sender Architecture
+
+Migration 0009 создаёт `twitch_chat_send_lanes` (одна строка на bot ID с sequence и активным owner) и `twitch_chat_send_queue` (durable manual/AI message rows). Старые `response_send_intents` в состоянии `dispatching` при upgrade переводятся в `unknown`: предыдущая версия не имеет достаточной sender-claim identity для безопасного replay. Pending AI intents backfill-ятся в lane в порядке `created_at,id`.
+
+`ResponsePolicyApplicationService` создаёт AI response intent и queue row в одной DB transaction. Dashboard request получает UUID requestId, а Runtime атомарно вставляет manual item в ту же bot-ID lane. Если send не завершился в sync HTTP окно, API возвращает `202 queued`; disconnect клиента отменяет ожидание результата, но не удаляет уже committed durable command.
+
+`PostgresTwitchChatSendDispatcher` использует per-bot FIFO sequence, row lock, один активный claim, UUID token и BIGINT lease epoch. Sender lease cap-ится parent Runtime session lease и renew-ится только при текущей parent identity. Claim ownership проверяется до фиксации `dispatch_started_at`; только после этого low-level queue вызывает Twitch transport. Stage 8 Redis rate reservation остаётся внутри transport queue. Pre-network failure разрешает безопасный возврат в queued; после handoff любой ambiguous outcome terminal `unknown`.
+
+Acceptance: [CI #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971), code HEAD `13015d9182353d620c133760b5214e6224db6012`: 261/261 unit, 22/22 PostgreSQL/Redis integration, typecheck/build, Docker/Compose, nine migrations with idempotent rerun, seventeen Foundation tables, API/Runtime readiness and aggregate validation. FIFO regression удерживает AI send, показывает, что второй worker не обгоняет его manual enqueue, а затем проверяет порядок AI→manual; process-kill after handoff остаётся terminal unknown.
+
+Stage 9.3e не доказывает exactly-once Twitch delivery и не запускает live Twitch/API sends. Она обеспечивает durable ordering/arbitration, fencing и запрет небезопасного replay. Следующий gate — оставшаяся Stage 9.4 multi-container/network chaos matrix.
