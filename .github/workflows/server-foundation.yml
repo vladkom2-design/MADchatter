@@ -117,6 +117,10 @@ jobs:
                   .github/workflows/*|AGENTS.md)
                     all=true
                     ;;
+                  scripts/stage9-chaos.sh)
+                    dashboard=true
+                    integration=true
+                    ;;
                   src/*|scripts/*|index.html|public/*|assets/*|components.json|vite.config.ts|tsconfig.json|package.json|package-lock.json|.env.example)
                     dashboard=true
                     ;;
