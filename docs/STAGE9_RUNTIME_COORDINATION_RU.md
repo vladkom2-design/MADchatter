@@ -35,7 +35,7 @@ Stage 9 будет закрывать эти границы поэтапно. С
 
 ### Реализация
 
-1. **Точная граница transport handoff.** `TwitchChatSendQueue.enqueue()` принимает внутренний `onDispatchStart` callback. Он синхронно вызывается после получения rate-limit reservation и непосредственно перед вызовом `sendOperation`. Callback не может прервать отправку, даже если его telemetry-код выбросит исключение.
+1. **Точная граница transport handoff.** В исходной реализации Slice 9.1 `onDispatchStart` был синхронным telemetry marker после rate-limit reservation. Этот контракт усилен в принятом Stage 9.3e: callback теперь может быть async, low-level `TwitchChatSendQueue` обязательно ожидает его завершения перед `sendOperation`, а rejection блокирует network side effect. `PostgresTwitchChatSendDispatcher` использует callback для записи `dispatch_started_at` и проверки актуального bot-lane claim token/epoch в PostgreSQL. Поэтому marker теперь является durable pre-network fencing barrier, а не только telemetry hook. См. [Stage 9.3e acceptance](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md).
 
 2. **Abortable response dispatcher.** `PostgresResponseIntentDispatcher.dispatchOne()` принимает необязательный `AbortSignal`. Уже выполняющийся timer poll не запускает параллельную обработку: следующий `dispatchOne()` coalesces в no-op, не ожидая активный dispatch. Отдельный `waitForIdle()` позволяет shutdown явно дождаться уже начатой операции.
 
