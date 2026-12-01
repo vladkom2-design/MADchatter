@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
+import pg from 'pg';
 
 import { env } from '../../config/env.js';
 import { closeDatabase, pool } from '../../db/client.js';
@@ -236,20 +237,33 @@ async function probeRedisAvailability(): Promise<boolean> {
   }
 }
 
+async function probePostgresAvailability(): Promise<boolean> {
+  const probePool = new pg.Pool({
+    connectionString: env.DATABASE_URL,
+    max: 1,
+    connectionTimeoutMillis: 1_000,
+    application_name: 'madchatter-stage9-chaos-probe',
+  });
+  try {
+    await probePool.query('SELECT 1');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await probePool.end().catch(() => undefined);
+  }
+}
+
 async function probeBackendConnectivity(): Promise<void> {
   const deadline = Date.now() + 30_000;
   let initiallyConnected = false;
   let partitionDetected = false;
 
   while (Date.now() < deadline) {
-    let postgresAvailable = false;
-    try {
-      await pool.query({ text: 'SELECT 1', query_timeout: 1_000 });
-      postgresAvailable = true;
-    } catch {
-      // A detached Compose backend network must not terminate the probe process.
-    }
-    const redisAvailable = await probeRedisAvailability();
+    const [postgresAvailable, redisAvailable] = await Promise.all([
+      probePostgresAvailability(),
+      probeRedisAvailability(),
+    ]);
 
     if (!initiallyConnected && postgresAvailable && redisAvailable) {
       initiallyConnected = true;
