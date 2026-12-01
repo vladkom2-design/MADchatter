@@ -25,7 +25,7 @@
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e приняты; 9.4 в работе** — общая durable FIFO-очередь для ручных и AI-отправок на bot ID; [CI #254](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971): 261/261 unit, 22/22 PostgreSQL/Redis integration, 9 migrations, 17 Foundation tables, Docker/Compose и API/Runtime readiness. Осталась multi-container/network chaos acceptance; active-active выключен. Code HEAD `13015d9182353d620c133760b5214e6224db6012` |
+| 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
@@ -46,7 +46,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9.3c — Media Worker fencing](STAGE9_3C_MEDIA_WORKER_FENCING_RU.md)
 - [Stage 9.3d — Application Worker claims](STAGE9_3D_APPLICATION_WORKER_CLAIMS_RU.md)
 - [Stage 9.3e — Durable ordered Twitch sender queue](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md)
-- [Stage 9.4 — Failover/chaos process-level preflight](STAGE9_4_FAILOVER_CHAOS_RU.md)
+- [Stage 9.4 — Multi-container Runtime failover and network chaos](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 
 ## Принятая часть — Stage 7.1
@@ -169,4 +169,12 @@ Async `onDispatchStart` теперь является обязательным d
 
 Acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971) на code HEAD `13015d9182353d620c133760b5214e6224db6012`: **261/261 Server unit tests**, **22/22 PostgreSQL/Redis integration tests**, TypeScript typecheck, production build, Docker/Compose, migration 0009 apply + idempotent rerun, **9 migrations / 17 Foundation tables**, API/Runtime readiness и aggregate `Validate server Foundation` — success. Новые regressions проверяют общий AI/manual FIFO order, конкурирующий sender worker, process kill после handoff без replay, Redis outage до transport, migration/schema и browser 202 queued contract.
 
-Stage 9.3e не включает multiple Runtime replicas и не разрешает active-active. Следующий этап — оставшаяся **Stage 9.4 multi-container/network chaos acceptance**.
+Stage 9.3e не включает multiple Runtime replicas и не разрешает active-active.
+
+## Принятая часть — Stage 9.4
+
+**Stage 9.4 принят** на Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`; acceptance подтверждена [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468).
+
+Выполнена multi-container chaos matrix: тристоронняя конкуренция за parent Runtime session и media workload grant, SIGKILL/takeover/fencing, graceful release, реальная PostgreSQL row lock, sender network partition без replay, live backend disconnect/reconnect из того же worker process и Redis pre-handoff outage/recovery. Подробные границы и ограничения зафиксированы в [Stage 9.4 acceptance report](STAGE9_4_FAILOVER_CHAOS_RU.md).
+
+Эта acceptance не включает multiple production Runtime replicas и не разрешает active-active. Production остаётся single-owner; AI activation и Streamlink/media capture остаются default-off.

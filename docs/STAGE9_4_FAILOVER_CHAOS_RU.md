@@ -1,88 +1,110 @@
-# Stage 9.4 — Runtime failover and chaos preflight
+# Stage 9.4 — Multi-container Runtime failover and network chaos
 
-Статус: **process-level preflight принят CI #249; полная acceptance Stage 9.4 остаётся открытой до завершения 9.3e и оставшейся chaos matrix**.
+Статус: **принят** по результатам GitHub Actions #266 от 2026-12-01.
 
 Репозиторий: `vladkom2-design/MADchatter`  
 Ветка: `feature/server-foundation`  
-Code HEAD: `90c9d660c265e4a0c38a6f965ffcc78c79b59b7c`  
-CI: [GitHub Actions #249 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435)
+Code HEAD: `eba507beff2b26a116cfa9767d820b874bc277c2`  
+CI: [GitHub Actions #266 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)
 
-## Цель preflight
+## Цель и границы проверки
 
-Проверить реальные process boundaries и PostgreSQL ownership/fencing при конкуренции, аварийном завершении владельца, истечении lease и недоступности PostgreSQL/Redis. Эти проверки дополняют Stage 9.3a–9.3d repository-level tests; они не снимают ограничение одного активного Runtime на канал.
+Stage 9.4 проверяет сохранение single-owner контракта при конкуренции нескольких независимых Docker-контейнеров, аварийном завершении владельца, PostgreSQL lock contention и сетевой изоляции.
 
-## Добавленные regression-сценарии
+Chaos-контейнеры запускают тот же собранный server image и вызывают те же production repositories/dispatcher, что использует Runtime. Они являются **one-off test candidates**, а не дополнительными production Runtime replicas. Production Compose по-прежнему содержит один Runtime service; active-active не включён.
 
-### Parent Runtime session
+В CI используются реальные PostgreSQL и Redis из Compose, синтетические Twitch identity и изолированный mock HTTP sink. Внешние Twitch API, AI provider, Streamlink и Media Worker не запускаются. Twitch EventSub/media и AI application flags в chaos-контейнерах выключены; AI provider установлен в disabled.
 
-`runtimeFailover.integration.test.ts` запускает отдельные Node.js процессы, которые одновременно вызывают `RuntimeSessionRepository.claim()` для одной bot/channel identity.
+## Принятая chaos matrix
+
+### Parent Runtime session lease
+
+`scripts/stage9-chaos.sh` запускает три независимых chaos-worker контейнера. Каждый вызывает `RuntimeSessionRepository.claim()` для одной синтетической bot/channel identity.
 
 Проверено:
-- только один из двух процессов получает parent session lease;
-- выигравший владелец завершается через SIGKILL без graceful release;
-- после принудительного истечения lease следующий процесс получает новую session generation;
-- generation увеличивается ровно на единицу;
-- старый Runtime identity не проходит heartbeat и не может публиковать новый Runtime status.
 
-### Media child workload
+- ровно один контейнер получает parent session lease; два остальных получают conflict;
+- выигравший worker остаётся живым после claim, затем завершается через Docker SIGKILL; exit code проверяется как `137`;
+- после аварии тест ускоренно выставляет истёкший lease в PostgreSQL, после чего новый кандидат получает session с увеличенным generation;
+- старый owner identity не может выполнить heartbeat или изменить Runtime session status;
+- отдельный сценарий вызывает production `RuntimeSessionRepository.release()`; после graceful release старый identity также fencing-отвергнут, следующий claim получает следующую generation.
 
-Два отдельных процесса одновременно претендуют на singleton `media_capture` child grant.
+Для ускорения CI lease после SIGKILL истекает управляемым SQL update, а не ожиданием полного production TTL. Проверка охватывает takeover после expiry и fencing, но не измеряет естественное ожидание полного lease TTL.
 
-После SIGKILL текущего владельца и истечения lease:
-- replacement получает новый grant с монотонным fencing token;
-- старый grant не продлевается и не может освободить replacement grant;
-- поздняя операция `frame` со старой identity не проходит `validateWorkerOperation()`.
+### PostgreSQL lock contention
 
-Это проверяет ownership/fencing API, а не реальный FFmpeg/Streamlink/Whisper processing.
+Отдельный контейнер открывает транзакцию и удерживает реальную строку `channels` через `SELECT ... FOR UPDATE`, затем выполняет `pg_sleep(2.5)`.
 
-### PostgreSQL outage / fail-closed
+Параллельный Runtime claim должен дождаться освобождения row lock и завершиться conflict, поскольку действующий parent owner всё ещё имеет актуальный lease. Сценарий подтверждает, что медленная DB-операция не приводит к выдаче второго владельца.
 
-На отдельном пуле используется недоступный localhost port и ограниченный connection timeout. Проверено, что при потере соединения с PostgreSQL:
-- parent Runtime heartbeat не подтверждает cached lease;
-- child workload renewal не подтверждает cached grant;
-- новый child claim не выдаётся.
+### Media workload lease
 
-Все три операции возвращают безопасный `database_unavailable`; локальное знание предыдущей lease не используется как fallback authority.
+Три отдельных контейнера конкурируют за `media_capture` grant через production `RuntimeWorkloadLeaseRepository`.
 
-### Sender crash after transport handoff
+Проверено:
 
-`responseIntentDispatcher.integration.test.ts` проверяет два исхода:
-- transport вызывает `onDispatchStart`, после чего возвращает неоднозначную network error; intent становится terminal `unknown`, а replacement dispatcher не делает второй handoff;
-- отдельный Node.js sender process получает durable dispatch claim, доходит до тестового transport handoff и завершается SIGKILL. После истечения dispatch lease replacement Runtime помечает intent как `unknown` с причиной `dispatch_interrupted`; intent не возвращается в `pending` и второй transport вызов не выполняется.
+- только один worker получает grant;
+- выигравший worker удерживает процесс после claim и завершается через SIGKILL с exit code `137`;
+- после истечения grant другой worker получает replacement grant с более высоким fencing token;
+- старый grant больше не считается current и не может быть renewed, released или использован для разрешения frame capture.
 
-Транспорт в этих сценариях mock. Это доказывает отсутствие автоматического replay из application state после неоднозначного handoff, но не exactly-once delivery во внешнюю сеть и не факт получения сообщения Twitch.
+Тест проверяет lease/repository boundary; реальный media extraction в этом этапе не запускается.
 
-### Redis outage
+### Durable Twitch chat sender и handoff
 
-Тест Redis rate limiter использует недоступный localhost port. При ошибке Redis reservation очередь возвращает `rate_limit_unavailable`; send operation не вызывается. Это подтверждает fail-closed до начала outbound transport.
+Sender использует production `PostgresTwitchChatSendDispatcher` и `TwitchChatSendQueue`, но отправляет сообщение в изолированный mock sink, а не в Twitch.
 
-## CI acceptance
+Проверено:
 
-[CI #249](https://github.com/vladkom2-design/MADchatter/actions/runs/46432435435) завершился успешно:
-- Server unit tests: **261/261**;
-- PostgreSQL/Redis integration tests: **22/22**;
-- TypeScript typecheck и production build: success;
-- Docker image build и Compose validation: success;
-- миграции применены, migration runner idempotent;
-- API/Runtime readiness: success;
-- в схеме присутствуют 8 migrations и 15 Foundation tables;
-- aggregate `Validate server Foundation`: success.
+- второй sender candidate не может обойти активное владение bot lane;
+- после фиксации handoff sender-контейнер теряет доступ к Compose `backend` network, сохраняя связь с отдельной sink network;
+- после истечения sender lease replacement переводит неоднозначный результат в `unknown:dispatch_interrupted`;
+- уже принятый mock sink side effect не повторяется: число sink events остаётся равным одному.
 
-Полный тестовый прогон не вызывает Twitch API/chat и внешние AI providers. CI использует тестовый transport, временные PostgreSQL/Redis services и синтетические сбои подключения.
+Это намеренно не заявляет exactly-once доставку во внешний Twitch API. После network handoff неопределённый результат остаётся terminal `unknown`, чтобы не создавать риск повторного сообщения.
 
-## Ограничения и то, что не принято
+### Live backend disconnect/reconnect
 
-1. **9.3e Sender Architecture не завершён.** `TwitchChatSendQueue` остаётся process-local. Общая durable FIFO arbitration queue для manual и AI intents per bot ID отсутствует.
-2. **Нет multi-container Runtime deployment test.** Отдельные Node.js child processes выполняются в одном CI integration container; Compose по-прежнему проверяет один Runtime service.
-3. **Нет полноценного network partition/blackhole теста.** PostgreSQL и Redis outage моделируются отказом подключения к localhost port; packet loss, half-open connections и восстановление длительной сетевой partition отдельно не проверены.
-4. **Нет реального Twitch delivery test.** Sender transport mock; поведение внешнего Twitch API и receipt сообщения не проверяются. При неоднозначном post-handoff outcome система сознательно не делает automatic retry, но не может узнать, было ли сообщение принято Twitch.
-5. **Нет media process chaos.** Проверены child lease и fenced operation validation, но не убийство/перезапуск реального media-worker процесса во время FFmpeg/Whisper pipeline.
-6. **Нет доказательства exactly-once side effects.** Архитектура обеспечивает fencing и запрет небезопасного replay; at-least-once delivery и внешние сетевые ambiguity остаются разными гарантиями.
+Отдельный chaos-worker контейнер сначала подтверждает доступность PostgreSQL и Redis. Пока тот же процесс остаётся запущенным, тест выполняет `docker network disconnect` для Compose `backend` network.
 
-## Следующий порядок работ
+Worker фиксирует недоступность обоих backend-сервисов. Затем тест выполняет `docker network connect` обратно; тот же процесс должен успешно установить новые PostgreSQL и Redis connections и завершиться с кодом `0`.
 
-1. **9.3e — Sender Architecture:** durable ordered queue per bot ID для ручных и AI отправок; один arbitration lane для обеих категорий; сохранять Redis rate reservations; pre-network failure может быть retryable только когда handoff заведомо не начинался; после handoff ambiguity остаётся terminal `unknown`.
-2. **Завершить Stage 9.4 chaos matrix:** развернуть/запустить несколько Runtime/worker containers, проверить network partition и медленные/зависшие workers, stale EventSub/application/media/sender side effects, graceful и аварийный cleanup, восстановление после PostgreSQL/Redis reconnect.
-3. Повторно запустить full regression и только после документированной acceptance отдельно пересмотреть запрет active-active.
+Reconnect probe проверяет восстановление доступа из того же контейнера/процесса через новые соединения. Он не утверждает, что прежние TCP sockets или production Runtime connection pools продолжают использоваться без пересоздания.
 
-**Production guardrail:** один активный Runtime на канал остаётся обязательным; несколько sender owners и active-active Runtime не включать по результатам одного этого preflight.
+### Redis outage до handoff
+
+Redis приостанавливается до transport handoff. Sender должен оставить durable queue item в состоянии `queued`, сохранить пустой `dispatch_started_at` и не вызвать mock sink.
+
+После восстановления Redis повторная попытка отправляет этот item один раз и переводит его в `sent`. Финальное число sink events равно двум: первое принятое handoff-сообщение и одно сообщение после безопасного pre-handoff retry.
+
+## Результат CI #266
+
+[GitHub Actions #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468) завершился **success** на Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`.
+
+Успешно завершились:
+
+- Server TypeScript typecheck, unit tests (**261**) и production build;
+- Compose validation и integration image build;
+- запуск PostgreSQL/Redis, readiness, миграции и повторный idempotency run;
+- OAuth state store и server OAuth/repository/token lifecycle integration;
+- запуск API и Runtime, API/Runtime/database readiness;
+- Stage 9.4 multi-container and network chaos regression;
+- aggregate `Validate server Foundation`.
+
+Dashboard checks и Media Worker tests в этом запуске были пропущены change-area selector: данный commit менял только server chaos worker. Они не обозначаются как выполненные в CI #266.
+
+Финальный chaos log завершился строкой:
+
+`Stage 9.4 container chaos passed: three-way parent and media contention, SIGKILL takeover and fencing, graceful release, slow PostgreSQL lock, sender partition with no replay, live backend disconnect/reconnect, and pre-handoff Redis outage recovery.`
+
+## Ограничения и production guardrails
+
+- Проверка подтверждает database-backed single-owner lease/fencing при конкуренции кандидатов; она **не включает active-active** и не запускает несколько production Runtime replicas.
+- Chaos identity синтетическая, а transport заканчивается на mock sink. Реальное принятие сообщения Twitch и внешние API в этот тест не входят.
+- Неоднозначный sender handoff не replay-ится и остаётся `unknown`; это защита от дубля, а не exactly-once гарантия удалённой доставки.
+- Parent session и media grant после SIGKILL ускоренно переводятся в expired SQL update для проверки takeover. Естественный полный lease TTL отдельно не выжидается.
+- Live reconnect проверяет восстановление доступа PostgreSQL/Redis в том же работающем worker process через свежие подключения; это не доказывает сохранность старых TCP sockets.
+- Отдельные SIGKILL-сценарии для EventSub ingress и AI application worker в этой matrix не добавлялись; их repository-level safeguards относятся к предыдущим Stage 9.3 checks.
+- Production Runtime остаётся single-owner. AI activation и Streamlink/media capture остаются default-off; этот этап не меняет production deployment topology.
+
+**Stage 9.4 принят на указанном Code HEAD и CI checkpoint.** Active-active остаётся выключенным до отдельного архитектурного решения и проверки.
