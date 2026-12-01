@@ -63,6 +63,31 @@ assert.equal(requests[0].options.redirect, 'error');
 assert.equal(new Headers(requests[0].options.headers).get('authorization'), null);
 scenarios++;
 
+const queuedRequest = requests.length;
+globalThis.fetch = async (url, options) => {
+  const target = String(url);
+  if (target.endsWith('/api/chat/messages')) {
+    requests.push({ url: target, options });
+    return Response.json({
+      status: 'queued',
+      sendId: '11111111-1111-4111-8111-111111111111',
+    }, { status: 202 });
+  }
+  if (target.endsWith('/channels/fixture')) return Response.json({ chatroom: { id: 2 }, user_id: 3 });
+  assert.ok(target.endsWith('/chat'), `Unexpected endpoint: ${target}`);
+  return kickDeliver(JSON.parse(options.body).content);
+};
+const queued = await sendServerChatMessage({ message: 'will wait in the durable sender lane' });
+assert.deepEqual(queued, {
+  status: 'queued',
+  sendId: '11111111-1111-4111-8111-111111111111',
+});
+assert.equal(requests.length, queuedRequest + 1);
+const queuedRequestBody = JSON.parse(requests[queuedRequest].options.body);
+assert.match(String(queuedRequestBody.requestId),
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+scenarios++;
+
 const droppedRequest = requests.length;
 globalThis.fetch = async (url, options) => {
   if (String(url).endsWith('/api/chat/messages')) {
