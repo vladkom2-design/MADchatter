@@ -135,8 +135,9 @@ jobs:
                   deploy/*|.dockerignore)
                     integration=true
                     ;;
-                  docs/*)
-                    all=true
+                  docs/*|README.md|CONTRIBUTING.md|CHANGELOG.md)
+                    # Documentation-only changes intentionally skip component suites.
+                    # The aggregate validation job still runs and reports the selected scope.
                     ;;
                 esac
               done <<< "$changed_files"

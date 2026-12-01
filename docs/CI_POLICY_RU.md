@@ -1,6 +1,6 @@
 # Политика CI — выборочные проверки
 
-Дата: 2026-11-29  
+Дата: 2026-12-01  
 Workflow: `.github/workflows/server-foundation.yml`
 
 ## Зачем изменён CI
@@ -34,6 +34,10 @@ Workflow: `.github/workflows/server-foundation.yml`
 Использовать полный ручной прогон перед приёмкой крупного этапа, релизом, изменением общих инфраструктурных контрактов или при подозрении на межкомпонентную регрессию.
 
 Контрольный полный запуск после внедрения выборочной матрицы: [GitHub Actions #200](https://github.com/vladkom2-design/MADchatter/actions/runs/46252741008) на commit `4b7ee07fb82466c8ee6224a1535ec82fb3cb3d5b` завершился `success`; все четыре направления и общий validation job прошли.
+
+
+
+Проверка соответствия workflow: правило `docs/*|README.md|CONTRIBUTING.md|CHANGELOG.md` намеренно не устанавливает ни один компонентный флаг. Поэтому docs-only commit запускает detection и aggregate validation, а Dashboard/Server/Media/Compose suites пропускаются. Изменение самого workflow по-прежнему запускает полный набор.
 
 ## Стабильный CI status
 
