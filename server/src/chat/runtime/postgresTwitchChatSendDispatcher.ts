@@ -393,7 +393,7 @@ export class PostgresTwitchChatSendDispatcher {
       const cancelled = await client.query<{ response_send_intent_id: string | null }>(
         `WITH cancelled AS (
            UPDATE twitch_chat_send_queue AS queued
-              SET status = 'cancelled', last_error_code = 'session_or_policy_changed',
+              SET status = 'cancelled', last_error_code = 'policy_or_session_changed',
                   updated_at = clock_timestamp()
             WHERE queued.bot_user_id = $1 AND queued.status = 'queued'
               AND NOT EXISTS (
@@ -439,7 +439,7 @@ export class PostgresTwitchChatSendDispatcher {
       for (const row of cancelled.rows) {
         await client.query(
           `UPDATE response_send_intents SET status = 'cancelled', lease_owner = NULL, lease_until = NULL,
-             last_error_code = 'session_or_policy_changed', updated_at = clock_timestamp()
+             last_error_code = 'policy_or_session_changed', updated_at = clock_timestamp()
            WHERE id = $1 AND status = 'pending'`,
           [row.response_send_intent_id],
         );
