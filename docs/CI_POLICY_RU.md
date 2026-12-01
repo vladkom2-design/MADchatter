@@ -39,6 +39,8 @@ Workflow: `.github/workflows/server-foundation.yml`
 
 Проверка соответствия workflow: правило `docs/*|README.md|CONTRIBUTING.md|CHANGELOG.md` намеренно не устанавливает ни один компонентный флаг. Поэтому docs-only commit запускает detection и aggregate validation, а Dashboard/Server/Media/Compose suites пропускаются. Изменение самого workflow по-прежнему запускает полный набор.
 
+Проверка обновлённого selector: [GitHub Actions #270](https://github.com/vladkom2-design/MADchatter/actions/runs/46630499949) на commit e8adf0e62e78206ec32816c6b6dff70f8bb83443 завершился success; workflow change корректно запустил все четыре направления и aggregate validation. Само правило docs-only дополнительно проверяется следующим documentation-only commit.
+
 ## Стабильный CI status
 
 Job `Validate server Foundation` остаётся единым итоговым статусом для branch protection. Он завершается успешно, когда все выбранные jobs прошли, а незатронутые направления были корректно пропущены. Ошибка выбранного job, отмена или ошибка определения изменённых областей делает итоговый статус неуспешным.
