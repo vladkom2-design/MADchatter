@@ -30,7 +30,10 @@ function createHandler(queue: TwitchChatSendQueue | null) {
     const handled = await handleRuntimeControlRequest(req, res, {
       controlToken: token,
       mediaWorkerControlToken: token + '-media',
-      getSendQueue: () => queue,
+      enqueueManualSend: async (input, _requestId, signal) => {
+        if (!queue) throw new TwitchChatSendQueueError('closed');
+        return queue.enqueue(input, { signal });
+      },
       validateMediaWorkloadLease: async (_identity, operation) => operation !== 'frame',
     });
     if (!handled) { res.writeHead(404); res.end(); }
@@ -144,7 +147,7 @@ test('Runtime media lease validator rejects missing service credentials', async 
   const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
     const handled = await handleRuntimeControlRequest(req, res, {
       controlToken: token, mediaWorkerControlToken: token + '-media',
-      getSendQueue: () => null,
+      enqueueManualSend: async () => { throw new TwitchChatSendQueueError('closed'); },
       validateMediaWorkloadLease: async () => true,
     });
     if (!handled) { res.writeHead(404); res.end(); }
@@ -164,7 +167,7 @@ test('Runtime media lease validator checks exact grant identity and allows clean
   const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
     const handled = await handleRuntimeControlRequest(req, res, {
       controlToken: token, mediaWorkerControlToken: token + '-media',
-      getSendQueue: () => null,
+      enqueueManualSend: async () => { throw new TwitchChatSendQueueError('closed'); },
       validateMediaWorkloadLease: async (_identity, operation) => {
         operations.push(operation);
         return operation !== 'frame';
@@ -222,7 +225,7 @@ test('Runtime media lease validator fails closed when PostgreSQL authority is un
   const handler = async (req: Parameters<typeof handleRuntimeControlRequest>[0], res: Parameters<typeof handleRuntimeControlRequest>[1]) => {
     const handled = await handleRuntimeControlRequest(req, res, {
       controlToken: token, mediaWorkerControlToken: token + '-media',
-      getSendQueue: () => null,
+      enqueueManualSend: async () => { throw new TwitchChatSendQueueError('closed'); },
       validateMediaWorkloadLease: async () => { throw new Error('database unavailable'); },
     });
     if (!handled) { res.writeHead(404); res.end(); }

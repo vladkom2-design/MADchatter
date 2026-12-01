@@ -288,7 +288,7 @@ test('marks the exact transport handoff after the shared rate slot is reserved',
   }, { minIntervalMs: 0 }, fakeClock().runtime, limiter);
 
   const result = await queue.enqueue({ message: 'handoff' }, {
-    onDispatchStart: () => order.push('handoff'),
+    onDispatchStart: () => { order.push('handoff'); },
   });
 
   assert.equal(result.status, 'sent');
