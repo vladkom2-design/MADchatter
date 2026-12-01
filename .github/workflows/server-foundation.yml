@@ -308,10 +308,11 @@ jobs:
           TWITCH_REDIRECT_URI=https://example.invalid/auth/twitch/callback
           TWITCH_MEDIA_ENABLED=false
           TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
+          CHAOS_SINK_TOKEN=$(openssl rand -hex 32)
           EOF
 
       - name: Build integration images
-        run: docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml build api runtime media-worker migrate
+        run: docker compose --profile tools --profile chaos --env-file deploy/.env -f deploy/docker-compose.foundation.yml build api runtime media-worker migrate chaos-sink chaos-worker
 
       - name: Start PostgreSQL and Redis
         run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml up -d postgres redis
@@ -409,14 +410,22 @@ jobs:
           test "$table_count" = "17"
           echo "API and Runtime are ready; nine migrations and seventeen Foundation tables are present."
 
+      - name: Validate chaos Compose profile
+        run: docker compose --profile chaos --env-file deploy/.env -f deploy/docker-compose.foundation.yml config -q
+
+      - name: Stage 9.4 multi-container and network chaos regression
+        shell: bash
+        run: bash scripts/stage9-chaos.sh
+
       - name: Show container logs on failure
         if: failure()
-        run: docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color postgres redis api runtime || true
+        run: docker compose --profile chaos --env-file deploy/.env -f deploy/docker-compose.foundation.yml logs --no-color postgres redis api runtime chaos-sink chaos-worker || true
 
       - name: Stop integration environment
         if: always()
         run: |
-          docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml down --volumes --remove-orphans || true
+          docker compose --profile chaos --env-file deploy/.env -f deploy/docker-compose.foundation.yml down --volumes --remove-orphans || true
+          docker ps -aq --filter label=com.docker.compose.project=madchatter --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -f || true
           rm -f deploy/.env
 
   validate:

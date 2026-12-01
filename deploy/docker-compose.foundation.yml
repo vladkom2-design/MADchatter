@@ -171,6 +171,59 @@ services:
       start_period: 15s
     networks: [backend]
 
+  chaos-sink:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    profiles: ["chaos"]
+    command: ["node", "dist/chat/runtime/runtimeChaosSink.js"]
+    environment:
+      CHAOS_SINK_TOKEN: ${CHAOS_SINK_TOKEN:-}
+      CHAOS_SINK_PORT: 8099
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8099/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [sender_chaos]
+
+  chaos-worker:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    profiles: ["chaos"]
+    command: ["node", "dist/chat/runtime/runtimeChaosWorker.js"]
+    environment:
+      <<: *base_environment
+      SERVICE_NAME: madchatter-chaos-worker
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+      TWITCH_REDIRECT_URI: ${TWITCH_REDIRECT_URI:-https://your-domain.example/auth/twitch/callback}
+      TWITCH_EVENTSUB_ENABLED: "false"
+      TWITCH_BOT_USER_ID: ""
+      TWITCH_BROADCASTER_USER_ID: ""
+      RUNTIME_CONTROL_TOKEN: ${RUNTIME_CONTROL_TOKEN:?Set RUNTIME_CONTROL_TOKEN in deploy/.env}
+      TWITCH_MEDIA_ENABLED: "false"
+      TWITCH_MEDIA_EXTRACTION_CONFIRMED: "false"
+      MEDIA_WORKER_URL: ${MEDIA_WORKER_URL:-http://media-worker:8090}
+      MEDIA_WORKER_CONTROL_TOKEN: ${MEDIA_WORKER_CONTROL_TOKEN:-}
+      AI_VISION_ENABLED: "false"
+      AI_APPLICATION_ENABLED: "false"
+      AI_APPLICATION_MODE: shadow
+      AI_PROVIDER: disabled
+      AI_MODEL: ""
+      AI_API_KEY: ""
+      AI_BASE_URL: ""
+      AI_TIMEOUT_MS: 45000
+      CHAOS_SINK_URL: http://chaos-sink:8099
+      CHAOS_SINK_TOKEN: ${CHAOS_SINK_TOKEN:-}
+    networks: [backend, sender_chaos]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   madchatter_postgres:
   madchatter_redis:
@@ -178,4 +231,6 @@ volumes:
 
 networks:
   backend:
+    driver: bridge
+  sender_chaos:
     driver: bridge
