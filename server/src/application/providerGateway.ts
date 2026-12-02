@@ -368,6 +368,7 @@ export class AIProviderGateway {
         response = await this.fetchImpl(transport.url, {
           method: 'POST',
           headers: transport.headers,
+          redirect: 'error',
           body: JSON.stringify(transport.body),
           signal: controller.signal,
         });

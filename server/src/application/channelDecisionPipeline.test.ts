@@ -9,6 +9,7 @@ import {
   type ChannelGenerationGateway,
 } from './channelDecisionPipeline.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
+import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { AIProviderImage, AIProviderResult } from './providerGateway.js';
 
 function makeContext(overrides: {

@@ -17,6 +17,12 @@ test('parseEnv принимает минимальную конфигураци�
   assert.equal(config.TWITCH_MEDIA_ENABLED, false);
   assert.equal(config.TWITCH_MEDIA_EXTRACTION_CONFIRMED, false);
   assert.equal(config.AI_VISION_ENABLED, false);
+  assert.equal(config.DECISION_RUNTIME_ENABLED, false);
+  assert.equal(config.DECISION_RUNTIME_URL, 'http://decision-model:11434');
+  assert.equal(config.DECISION_MODEL, 'qwen3:1.7b');
+  assert.equal(config.AI_ALLOW_TEXT_ONLY_DEGRADED_MODE, false);
+  assert.equal(config.AI_PROVIDER_ENCRYPTION_KEY, '');
+  assert.deepEqual(config.AI_PROVIDER_ALLOWED_HOST_LIST, []);
   assert.equal(config.MEDIA_WORKER_CONTROL_TOKEN, '');
   assert.equal(config.MEDIA_WORKER_URL, 'http://media-worker:8090');
   assert.deepEqual(config.CORS_ORIGIN_LIST, ['http://localhost:5173', 'http://localhost:8080']);
@@ -256,12 +262,12 @@ test('AI_BASE_URL allows plain HTTP only for loopback hosts', () => {
 });
 
 
-test('Runtime application worker needs an explicit global enable flag and a configured provider', () => {
+test('Runtime autonomous application requires a server-local decision runtime, not a paid decision provider', () => {
   assert.throws(() => parseEnv({
     ...base,
     SERVICE_NAME: 'madchatter-runtime',
     AI_APPLICATION_ENABLED: 'true',
-  }), /AI_PROVIDER/);
+  }), /DECISION_RUNTIME_ENABLED/);
 
   assert.doesNotThrow(() => parseEnv({
     ...base,
@@ -273,9 +279,8 @@ test('Runtime application worker needs an explicit global enable flag and a conf
     ...base,
     SERVICE_NAME: 'madchatter-runtime',
     AI_APPLICATION_ENABLED: 'true',
-    AI_PROVIDER: 'openai',
-    AI_MODEL: 'gpt-test',
-    AI_API_KEY: 'runtime-only-test-key',
+    DECISION_RUNTIME_ENABLED: 'true',
+    DECISION_MODEL: 'qwen3:1.7b',
   }));
 });
 
@@ -327,4 +332,65 @@ test('media worker URL rejects credentials and non-private unencrypted HTTP endp
     ...base,
     MEDIA_WORKER_URL: 'http://media-worker:8090',
   }));
+});
+
+
+test('server-local decision runtime URL and timeout are bounded to private HTTP or operator-managed HTTPS', () => {
+  assert.throws(() => parseEnv({
+    ...base,
+    DECISION_RUNTIME_URL: 'http://decision.example.test:11434',
+  }), /DECISION_RUNTIME_URL/);
+  assert.throws(() => parseEnv({
+    ...base,
+    DECISION_RUNTIME_URL: 'http://user:pass@decision-model:11434',
+  }), /DECISION_RUNTIME_URL/);
+  assert.throws(() => parseEnv({
+    ...base,
+    DECISION_RUNTIME_TIMEOUT_MS: '60001',
+  }), /DECISION_RUNTIME_TIMEOUT_MS/);
+  const configured = parseEnv({
+    ...base,
+    DECISION_RUNTIME_ENABLED: 'true',
+    DECISION_RUNTIME_URL: 'http://decision-model:11434',
+    DECISION_MODEL: 'qwen3:1.7b',
+  });
+  assert.equal(configured.DECISION_RUNTIME_ENABLED, true);
+});
+
+test('generation provider encryption key is canonical, 32 bytes and separate from Twitch token encryption', () => {
+  const providerKey = Buffer.alloc(32, 11).toString('base64');
+  const twitchKey = Buffer.alloc(32, 12).toString('base64');
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER_ENCRYPTION_KEY: Buffer.from('short').toString('base64'),
+  }), /AI_PROVIDER_ENCRYPTION_KEY/);
+  assert.throws(() => parseEnv({
+    ...base,
+    TOKEN_ENCRYPTION_KEY: twitchKey,
+    AI_PROVIDER_ENCRYPTION_KEY: twitchKey,
+  }), /должен отличаться/);
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    TOKEN_ENCRYPTION_KEY: twitchKey,
+    AI_PROVIDER_ENCRYPTION_KEY: providerKey,
+    AI_PROVIDER_ENCRYPTION_KEY_VERSION: 'providers-v2',
+  }));
+});
+
+test('OpenAI-compatible hostname allowlist is normalized and rejects ports, schemes and duplicates', () => {
+  assert.deepEqual(parseEnv({
+    ...base,
+    AI_PROVIDER_ALLOWED_HOSTS: 'api.example.test, gateway.example.test ',
+  }).AI_PROVIDER_ALLOWED_HOST_LIST, ['api.example.test', 'gateway.example.test']);
+  for (const AI_PROVIDER_ALLOWED_HOSTS of [
+    'https://api.example.test',
+    'api.example.test:8443',
+    'api.example.test/path',
+    'api.example.test,api.example.test',
+  ]) {
+    assert.throws(() => parseEnv({
+      ...base,
+      AI_PROVIDER_ALLOWED_HOSTS,
+    }), /AI_PROVIDER_ALLOWED_HOSTS/);
+  }
 });

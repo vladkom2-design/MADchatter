@@ -14,6 +14,7 @@ const streamMetadataMigrationPath = join(currentDirectory, '../../migrations/000
 const workloadLeaseMigrationPath = join(currentDirectory, '../../migrations/0007_runtime_workload_leases.sql');
 const applicationClaimFencingMigrationPath = join(currentDirectory, '../../migrations/0008_application_claim_fencing.sql');
 const durableTwitchSendQueueMigrationPath = join(currentDirectory, '../../migrations/0009_durable_twitch_send_queue.sql');
+const ownerGenerationProviderMigrationPath = join(currentDirectory, '../../migrations/0010_owner_generation_provider.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
@@ -198,4 +199,25 @@ test('Durable Twitch sender migration and Drizzle schema share bot-scoped FIFO a
   assert.ok(drizzleSchema.includes("uniqueIndex('twitch_chat_send_queue_bot_source_uq')"));
   assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
   assert.ok(drizzleSchema.includes("leaseEpoch: bigint('lease_epoch', { mode: 'bigint' })"));
+});
+
+
+test('Stage 11 owner generation provider migration and Drizzle schema protect encrypted owner-scoped credentials', async () => {
+  const sql = await readFile(ownerGenerationProviderMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('CREATE TABLE owner_generation_provider_configs'));
+  assert.ok(sql.includes('owner_id UUID PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE'));
+  assert.ok(sql.includes('api_key_ciphertext BYTEA NOT NULL'));
+  assert.ok(sql.includes("provider IN ('openai', 'openai-compatible', 'gemini', 'anthropic')"));
+  assert.ok(sql.includes('encryption_key_version TEXT NOT NULL'));
+  assert.ok(sql.includes('vision_enabled BOOLEAN NOT NULL DEFAULT FALSE'));
+  assert.ok(sql.includes('timeout_ms INTEGER NOT NULL DEFAULT 45000'));
+  assert.ok(sql.includes('owner_generation_provider_configs_updated_idx'));
+
+  assert.ok(drizzleSchema.includes("pgTable('owner_generation_provider_configs'"));
+  assert.ok(drizzleSchema.includes("apiKeyCiphertext: bytea('api_key_ciphertext')"));
+  assert.ok(drizzleSchema.includes("ownerId: uuid('owner_id').primaryKey()"));
+  assert.ok(drizzleSchema.includes("check('owner_generation_provider_configs_secret_check'"));
+  assert.ok(drizzleSchema.includes('ownerGenerationProviderConfigs'));
 });
