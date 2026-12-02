@@ -5,6 +5,7 @@
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
 Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
+Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); final CI acceptance is pending
 
 **Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Stage 10.1 и Stage 10.2 (API/data contracts) приняты как документационные deliverables; runtime migration ещё не начиналась.
 
@@ -47,10 +48,10 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 | Продуктовая область | Что найдено в текущей реализации | Что ещё требуется |
 | --- | --- | --- |
-| Provider gateway | server/src/application/providerGateway.ts поддерживает OpenAI, OpenAI-compatible, Gemini, Anthropic и Ollama | Server-owned пользовательская конфигурация provider/model, защищённое хранение ключей, per-owner/per-channel настройки, capability/health и budgets |
-| Server decision/generation | ChannelDecisionGenerationPipeline и ChannelDecisionOutboxConsumer обрабатывают Twitch chat events; consumer получает один configured Runtime provider | Полный parity с браузерными Forge/AutoForge flows, больше типов событий, thread/perception/memory context, интерактивные API и единая policy |
+| Provider gateway | providerGateway.ts обслуживает только финальную платную генерацию (OpenAI, OpenAI-compatible, Gemini, Anthropic); локальная decision-модель вынесена в отдельный Ollama adapter. Owner-scoped API, AES-256-GCM keyring/rotation и provider health реализованы в Stage 11 | UI настроек, pricing catalog/cost estimate, более детальные spend budgets; channel override не нужен для MVP с одним owner/channel |
+| Server decision/generation | ChannelDecisionGenerationPipeline использует отдельный server-local decision runtime и owner-scoped paid generation gateway; локальный gate получает только text, paid generation — frame только после positive decision | Transcript-only opportunities, полный AutoForge parity, thread/perception/memory context, manual Forge/Refine APIs и полноценный UI; текущий consumer всё ещё получает события только из Twitch chat |
 | Server context | ChannelContextAssembler собирает persona, participation, настройки, stream metadata и до 25 последних chat messages; может добавить transcript/frame из media worker | Durable memory/profile/joke/episodic retrieval, полноценный server-side context assembly и единая модель bot/channel identity |
-| Dashboard server controls | dashboardApplicationRouter предоставляет owner-scoped state, decisions/usage read model и patch persona/participation/AI enabled | API для provider config, Forge, memory, Rules, Smart Replies, R34L и полные control/read models для одного Twitch bot/channel |
+| Dashboard server controls | Помимо прежних controls, Stage 11 добавил GET/PUT/DELETE /api/v1/ai/generation-provider, явный POST .../check и GET /api/v1/ai/decision-runtime; ответы не раскрывают ключ | Dashboard UI для provider/model/health, Forge, memory, Rules, Smart Replies, R34L и полные control/read models |
 | Forge / refinement | Основные операции находятся в browser src/lib/ai.ts: generateChat, refineSuggestion, vision и другие вызовы | Перенести генерацию, refinement, ranking, briefings и vision на server; frontend только создаёт запрос и показывает результат |
 | AutoForge | src/hooks/useAutoForge.ts и useAutoForgeBot.ts запускают browser decision loop, provider selection, context gathering, memory retrieval, Rule Engine и R34L; рядом существует legacy multi-bot orchestration | Server-owned Runtime loop для одной configured Twitch bot identity с проверенной parity, durable inputs, cancellation, pacing, shadow comparison и единственным sender path; multi-bot orchestration не переносится |
 | Rules / action sequences | Browser src/lib/ruleEngine.ts оценивает и исполняет правила, включая задержки и platform send | Server-owned evaluation/execution, durable delayed jobs, идемпотентность, отмена при изменении rule/session/identity и общий delivery/audit path |
@@ -60,30 +61,31 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 | R34L | src/lib/r34lLearning.ts, lifecycle/adaptation/copy modules находятся в browser | Server observation ingestion, bounded/provenance-aware learning, persistent profiles, feedback и rollback controls |
 | Stream Companion | Browser policy/runtime и UI; server умеет получать transcript/frame, но application consumer запускается от Twitch chat event | Independent server opportunity driver: свежая речь и значимые visual changes должны иметь возможность запустить evaluation без обязательного chat event |
 | Legacy scope exclusions | В browser code остаются multi-bot orchestration и Kick/Joystick auth/transport paths | Не переносить эти возможности на сервер. При финальной зачистке исключить их из целевого UI/runtime вместо создания новых server adapters |
-| Provider secrets | Browser src/lib/keys.ts читает/пишет provider keys в localStorage; src/lib/ai.ts импортирует provider SDKs | Удалить browser secrets и прямые provider calls только после безопасного server cutover |
+| Provider secrets | Новые серверные generation credentials сохраняются в PostgreSQL только как owner-bound AES-256-GCM ciphertext; активный/предыдущие ключи передаются только API и Runtime. Browser legacy src/lib/keys.ts пока остаётся | Перенос/проверка старых browser credentials и удаление browser secrets/direct provider SDK calls только после безопасного Stage 18 cutover |
 | Frontend | Смешивает server-backed Twitch chat UI и legacy browser AI/runtime | Поэтапно перейти к server-backed control/dashboard UI; свободно менять интерфейс, не ломая UX и данные |
 
-**Ключевой факт:** server package сейчас имеет provider gateway и один ограниченный Twitch chat → context → decision/generation → policy/send pipeline. Это рабочий фундамент, но не server equivalent всего browser MADchatter.
+**Ключевой факт:** Stage 11 разделил decision и paid generation в серверном Twitch-chat pipeline и создал owner-scoped control plane. Это первый AI runtime slice, но не server equivalent всего browser MADchatter.
 
 ### 2.3 Важные архитектурные ограничения
 
-1. Server application consumer подписан на twitch.chat.message.received. Сейчас media transcript читается в контексте уже полученного chat event; standalone transcript/visual opportunity ещё не является независимым источником decision trigger.
-2. Provider gateway получает выбранную конфигурацию из Runtime environment. Channel settings хранят ai.enabled, но не полноценный user-managed provider config. Не отправлять API key в browser read model.
-3. PostgreSQL schema содержит 17 Foundation tables и не содержит отдельных таблиц memory, profiles, jokes, episodes или R34L profiles.
+1. Server application consumer пока подписан только на twitch.chat.message.received. Transcript может войти в контекст chat-triggered decision, но самостоятельный transcript/visual opportunity ещё не является независимым trigger (Stage 14/17).
+2. Paid provider config хранится owner-scoped в PostgreSQL и загружается Runtime при старте активной channel session; изменение конфигурации начинает действовать при следующем запуске/переподключении session. Никакого API key в browser read model.
+3. PostgreSQL schema содержит 18 Foundation tables после Stage 11 (включая owner_generation_provider_configs), но ещё не содержит отдельных таблиц memory, profiles, jokes, episodes или R34L profiles.
 4. Context assembler ограничивает recent chat и не извлекает durable memory. Не выдавать текущую передачу transcript/frame за полное восстановление browser context.
 5. CI использует mocked providers, synthetic media и mock sink. Успешный CI не доказывает качество AI ответов, фактическое принятие сообщения Twitch, точность Whisper или production extraction.
 6. Runtime остаётся single-owner. Active-active не является условием следующего продуктового этапа.
+7. Provider vision capability пока задаётся оператором и не подтверждается connection check: test request проверяет JSON/API connectivity, но не доказывает image support. Pricing catalog и точная стоимость по модели не реализованы; в отсутствие надёжной цены cost должен считаться unknown.
 
 ---
 
 ## 3. Целевой порядок работ
 
-Stage 10.1 inventory и Stage 10.2 contract specification приняты по документации/CI. Этапы 11–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
+Stage 10.1 и 10.2 приняты. Stage 11 core implementation выполнена (см. [Stage 11 record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)); до успешного CI на final HEAD и отдельного operational smoke acceptance статус не повышается до accepted. Этапы 12–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
 
 | Этап | Результат | Зависимости | Приоритет |
 | --- | --- | --- | --- |
 | **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
-| **11 — Server AI model control plane** | Отдельный local decision runtime + paid generation provider configuration, encrypted key storage, provider health, capabilities, usage/budgets | 10 | P1 — следующий после Stage 10.2 acceptance |
+| **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code реализован; CI/operational acceptance проверяются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | P1 |
 | **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
@@ -135,10 +137,12 @@ Acceptance:
 
 ### Stage 11 — Server AI model control plane: local decision runtime + paid generation provider
 
-**Цель:** заменить выбор provider/model и хранение ключей в browser Settings серверной конфигурацией.
+**Цель:** вынести autonomous decision и paid generation в две раздельные серверные роли, а настройки внешнего generation provider и секреты — из browser Settings в owner-scoped серверную конфигурацию.
+
+Текущий deliverable и точные ограничения описаны в [Stage 11 implementation record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md).
 
 Задачи:
-- Owner-scoped provider settings API с channel override при необходимости; отдельная bot-roster/per-bot конфигурация не требуется.
+- Owner-scoped provider settings API; для MVP с одним owner/channel отдельный channel override или bot-roster не требуется.
 - Развернуть отдельный server-only runtime/adapter для небольшой local decision-модели; не считать generic gateway provider selection автоматическим разделением ролей.
 - Хранить имя/версию decision model и её operational settings отдельно от paid generation provider. Local model не требует пользовательского cloud API key и не должна запускаться на ПК пользователя.
 - Отдельно хранить paid generation provider/model и зашифрованные credentials; поддержать vision capability и тестовый generation request.
@@ -146,7 +150,7 @@ Acceptance:
 - Возвращать в frontend только provider/model metadata, configured/health state и safe error codes — никогда не API key.
 - Поддержать доступные gateway providers, capability metadata (vision/JSON/streaming) и тестовый запрос с безопасным отображением результата.
 - Сохранить строгий AbortSignal, timeout, error taxonomy и отсутствие скрытых повторов дорогих provider calls.
-- Ввести token usage budgets и versioned pricing catalog для оценки стоимости. До наличия достоверной цены показывать usage tokens и cost unknown, а не ноль.
+- Сохранить существующий server evaluation-call budget и output/time bounds; token usage generation записывается отдельно от локального decision. Versioned pricing catalog и cost-based spend limits не входят в Stage 11 core и должны быть закрыты до controlled active rollout на Stage 19. До достоверной цены показывать cost unknown, а не ноль.
 - Сохранить server env как deployment-level fallback, но определить приоритеты env default vs owner/channel config.
 
 Acceptance:
@@ -156,9 +160,9 @@ Acceptance:
 - paid generation вызывается только после positive local decision и принимает chat + timestamped transcript + один обязательный актуальный screenshot; live-generation блокируется, если vision/frame недоступны, кроме явно разрешённого оператором degraded text-only mode;
 - manual Forge/Refine explicitly initiated by operator may bypass autonomous gate but still runs server-side;
 - credentials шифруются at rest и проверены на key rotation/re-encryption;
-- owner isolation и channel/bot config precedence проверены;
-- provider health не подменяется простым фактом наличия ключа;
-- rate/budget limits блокируют запрос до provider call;
+- owner isolation проверен; config привязывается к единственному owner и его Twitch account; channel override не используется для one-channel MVP;
+- provider health не подменяется простым фактом наличия ключа: только явный POST connection check обновляет safe status и может расходовать небольшое количество платных токенов;
+- существующий evaluation count budget и bounded per-call output limits остаются до provider call; pricing-aware monetary caps остаются обязательным hardening item до active rollout;
 - production AI всё ещё выключен по умолчанию.
 
 ### Stage 12 — Durable Memory Foundation
