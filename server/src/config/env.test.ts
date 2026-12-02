@@ -384,7 +384,8 @@ test('generation provider encryption key is canonical, 32 bytes and separate fro
   assert.throws(() => parseEnv({
     ...base,
     AI_PROVIDER_ENCRYPTION_KEY: providerKey,
-    AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: '{"v1":"' + providerKey + '"}',
+    AI_PROVIDER_ENCRYPTION_KEY_VERSION: 'providers-v2',
+    AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: '{"providers-v1":"' + providerKey + '"}',
   }), /must not be reused/);
   assert.doesNotThrow(() => parseEnv({
     ...base,
