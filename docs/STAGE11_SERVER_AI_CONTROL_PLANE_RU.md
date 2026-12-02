@@ -1,6 +1,6 @@
 # Stage 11 — Server AI Model Control Plane
 
-**Статус:** core implementation и selective CI подтверждены на commit `ae75716a5cfa` ([GitHub Actions #330](`https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705`) — success). Полный ручной `workflow_dispatch` и deployment smoke на реальном окружении не выполнены, поэтому operational acceptance Stage 11 ещё не закрыт.  
+**Статус:** core implementation и selective CI подтверждены на commit `ae75716a5cfa` ([GitHub Actions #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) — success). Полный ручной `workflow_dispatch` и deployment smoke на реальном окружении не выполнены, поэтому operational acceptance Stage 11 ещё не закрыт.  
 **Scope:** один owner, одна configured Twitch channel и одна bot identity. Никаких model calls на ПК пользователя.
 
 ## 1. Результат
