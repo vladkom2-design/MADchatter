@@ -8,7 +8,8 @@ import {
 } from './channelDecisionOutboxConsumer.js';
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import { PostgresResponseIntentDispatcher } from '../chat/runtime/responseIntentDispatcher.js';
-import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
+import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
+import type { ChannelGenerationGateway } from './channelDecisionPipeline.js';
 import type { AIProviderResult } from './providerGateway.js';
 
 const suffix = randomUUID().replaceAll('-', '');
@@ -21,26 +22,35 @@ const eventIds: string[] = [];
 const CONSUMER_NAME = 'madchatter:channel-decision:v1';
 
 function makeGateway(configured = true, candidate = 'That recovery was clean.'): {
-  gateway: ChannelDecisionModelGateway;
-  requests: number;
+  decisionModel: LocalDecisionModelGateway;
+  generationGateway: ChannelGenerationGateway;
+  get requests(): number;
 } {
   let requests = 0;
-  const gateway: ChannelDecisionModelGateway = {
+  const decisionModel: LocalDecisionModelGateway = {
+    isConfigured: true,
+    async evaluate(_request, signal) {
+      if (signal?.aborted) throw new Error('cancelled');
+      requests += 1;
+      return {
+        model: 'qwen3:1.7b',
+        json: {
+          action: 'short_reaction',
+          confidence: 0.94,
+          reason: 'A natural opening is present.',
+          response_intent: 'React briefly to the moment.',
+          next_evaluation_ms: 60_000,
+          evidence_message_ids: ['message-current-' + suffix],
+        },
+      };
+    },
+  };
+  const generationGateway: ChannelGenerationGateway = {
     isConfigured: configured,
     async generate(_request, signal) {
       if (signal?.aborted) throw new Error('cancelled');
-      const isDecision = requests === 0;
       requests += 1;
-      const json = isDecision ? {
-        action: 'short_reaction',
-        confidence: 0.94,
-        reason: 'A natural opening is present.',
-        response_intent: 'React briefly to the moment.',
-        next_evaluation_ms: 60_000,
-        evidence_message_ids: ['message-current-' + suffix],
-      } : {
-        candidates: [candidate],
-      };
+      const json = { candidates: [candidate] };
       const result: AIProviderResult = {
         provider: 'openai',
         model: 'outbox-integration-fixture',
@@ -53,7 +63,8 @@ function makeGateway(configured = true, candidate = 'That recovery was clean.'):
     },
   };
   return {
-    gateway,
+    decisionModel,
+    generationGateway,
     get requests() { return requests; },
   };
 }
@@ -177,7 +188,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     pool,
     session: identity(),
     workerId,
-    gateway: fake.gateway,
+    decisionModel: fake.decisionModel,
+    generationGateway: fake.generationGateway,
     maxEventAgeMs: 120_000,
     batchSize: 1,
     leaseMs: 240_000,
@@ -192,7 +204,7 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   const evaluatedBatch = await consumer.dispatchOnce(new AbortController().signal);
   assert.equal(evaluatedBatch.claimed, 1);
   assert.equal(evaluatedBatch.delivered, 1);
-  assert.equal(fake.requests, 2, 'one decision call and one generation call are made');
+  assert.equal(fake.requests, 2, 'local decision and paid generation are separate calls');
 
   const decision = await pool.query<{ status: string; reason_code: string }>(
     `SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1`,
@@ -287,7 +299,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     pool,
     session: identity(),
     workerId: workerId + '-global-disabled',
-    gateway: globallyDisabledGateway.gateway,
+    decisionModel: globallyDisabledGateway.decisionModel,
+    generationGateway: globallyDisabledGateway.generationGateway,
     maxEventAgeMs: 120_000,
     batchSize: 1,
     leaseMs: 240_000,
@@ -311,7 +324,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     pool,
     session: identity(),
     workerId: workerId + '-shadow',
-    gateway: shadowGateway.gateway,
+    decisionModel: shadowGateway.decisionModel,
+    generationGateway: shadowGateway.generationGateway,
     maxEventAgeMs: 120_000,
     batchSize: 1,
     leaseMs: 240_000,
@@ -320,7 +334,7 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   const shadowBatch = await shadowConsumer.dispatchOnce(new AbortController().signal);
   assert.equal(shadowBatch.claimed, 1);
   assert.equal(shadowBatch.delivered, 1);
-  assert.equal(shadowGateway.requests, 2, 'shadow mode performs decision and generation provider calls');
+  assert.equal(shadowGateway.requests, 2, 'shadow mode runs the local gate and then paid generation');
   const shadowDecision = await pool.query<{
     status: string;
     reason_code: string;
@@ -334,8 +348,8 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   const shadowPayload = shadowDecision.rows[0]?.decision_payload;
   assert.equal(shadowPayload?.wouldSend, true);
   assert.deepEqual(shadowPayload?.provider, { name: 'openai', model: 'outbox-integration-fixture' });
-  assert.deepEqual(shadowPayload?.usage, { inputTokens: 20, outputTokens: 16, totalTokens: 36 },
-    'decision and generation provider usage are combined for the evaluation');
+  assert.deepEqual(shadowPayload?.usage, { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
+    'only paid generation provider usage is billed and reported');
   assert.equal(typeof shadowPayload?.contentHash, 'string');
   assert.equal(String(shadowPayload?.contentHash).length, 64);
   assert.equal(JSON.stringify(shadowPayload).includes('Shadow response candidate.'), false,

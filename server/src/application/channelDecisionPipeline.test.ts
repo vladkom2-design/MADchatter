@@ -6,8 +6,9 @@ import {
   ChannelDecisionGenerationPipeline,
   ChannelDecisionPipelineError,
   channelDecisionPrompts,
-  type ChannelDecisionModelGateway,
+  type ChannelGenerationGateway,
 } from './channelDecisionPipeline.js';
+import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { AIProviderImage, AIProviderResult } from './providerGateway.js';
 
 function makeContext(overrides: {
@@ -143,28 +144,52 @@ function generation(candidates: string[] = ['That was way too close.']) {
 
 function makeGateway(
   responses: unknown[],
-  configured = true,
-): { gateway: ChannelDecisionModelGateway; requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }> } {
-  const requests: Array<{ system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }> = [];
-  const gateway: ChannelDecisionModelGateway = {
-    isConfigured: configured,
+  configured: boolean | { decisionConfigured?: boolean; generationConfigured?: boolean } = true,
+): {
+  gateway: { decisionModel: LocalDecisionModelGateway; generationGateway: ChannelGenerationGateway };
+  requests: Array<{ role: 'decision' | 'generation'; system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }>;
+} {
+  const decisionConfigured = typeof configured === 'boolean' ? configured : configured.decisionConfigured ?? true;
+  const generationConfigured = typeof configured === 'boolean' ? configured : configured.generationConfigured ?? true;
+  const requests: Array<{ role: 'decision' | 'generation'; system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage }> = [];
+  const decisionModel: LocalDecisionModelGateway = {
+    isConfigured: decisionConfigured,
+    async evaluate(request, signal) {
+      if (signal?.aborted) throw new Error('cancelled');
+      const message = request.messages[0];
+      if (!message) throw new Error('missing_message');
+      requests.push({
+        role: 'decision',
+        ...(request.system !== undefined ? { system: request.system } : {}),
+        content: message.content,
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
+      });
+      const json = responses.shift();
+      if (json === undefined) throw new Error('unexpected_local_decision_call');
+      return { model: 'decision-test-model', json };
+    },
+  };
+  const generationGateway: ChannelGenerationGateway = {
+    isConfigured: generationConfigured,
     async generate(request, signal) {
       if (signal?.aborted) throw new Error('cancelled');
       const message = request.messages[0];
       if (!message) throw new Error('missing_message');
-      const captured: { system?: string; content: string; temperature?: number; maxOutputTokens?: number; image?: AIProviderImage } = {
+      const captured: typeof requests[number] = {
+        role: 'generation',
         content: message.content,
+        ...(request.system !== undefined ? { system: request.system } : {}),
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
+        ...(request.image !== undefined ? { image: request.image } : {}),
       };
-      if (request.system !== undefined) captured.system = request.system;
-      if (request.temperature !== undefined) captured.temperature = request.temperature;
-      if (request.maxOutputTokens !== undefined) captured.maxOutputTokens = request.maxOutputTokens;
-      if (request.image !== undefined) captured.image = request.image;
       requests.push(captured);
       const json = responses.shift();
-      if (json === undefined) throw new Error('unexpected_provider_call');
+      if (json === undefined) throw new Error('unexpected_paid_generation_call');
       const result: AIProviderResult = {
         provider: 'openai',
-        model: 'decision-test-model',
+        model: 'generation-test-model',
         text: JSON.stringify(json),
         json,
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -173,12 +198,12 @@ function makeGateway(
       return result;
     },
   };
-  return { gateway, requests };
+  return { gateway: { decisionModel, generationGateway }, requests };
 }
 
 test('global STOP blocks both AI calls before the gateway is touched', async () => {
   const { gateway, requests } = makeGateway([decision(), generation()]);
-  const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(
     makeContext({ globalStop: true }),
   );
 
@@ -199,7 +224,7 @@ test('authorization, disconnected chat and own-bot events are deterministic no-c
 
   for (const item of cases) {
     const { gateway, requests } = makeGateway([decision(), generation()]);
-    const result = await new ChannelDecisionGenerationPipeline(gateway).process(item.context);
+    const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(item.context);
     assert.equal(result.skipReason, item.reason);
     assert.equal(requests.length, 0);
   }
@@ -208,7 +233,7 @@ test('authorization, disconnected chat and own-bot events are deterministic no-c
 test('manual quiet and direct-only require an explicit bot mention or a reply to the bot', async () => {
   for (const mode of ['quiet', 'direct_only'] as const) {
     const { gateway, requests } = makeGateway([decision(), generation()]);
-    const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+    const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(
       makeContext({ manualMode: mode }),
     );
     assert.equal(result.status, 'skipped');
@@ -217,21 +242,21 @@ test('manual quiet and direct-only require an explicit bot mention or a reply to
   }
 
   const mention = makeGateway([decision(), generation()]);
-  const mentionResult = await new ChannelDecisionGenerationPipeline(mention.gateway).process(
+  const mentionResult = await new ChannelDecisionGenerationPipeline(mention.gateway.decisionModel, mention.gateway.generationGateway).process(
     makeContext({ manualMode: 'direct_only', text: '@madchatter what do you think?' }),
   );
   assert.equal(mentionResult.status, 'completed');
   assert.equal(mention.requests.length, 2);
 
   const reply = makeGateway([decision(), generation()]);
-  const replyResult = await new ChannelDecisionGenerationPipeline(reply.gateway).process(
+  const replyResult = await new ChannelDecisionGenerationPipeline(reply.gateway.decisionModel, reply.gateway.generationGateway).process(
     makeContext({ manualMode: 'quiet', replyTo: { login: 'MADCHATTER', text: 'Previous bot message' } }),
   );
   assert.equal(replyResult.status, 'completed');
   assert.equal(reply.requests.length, 2);
 });
 
-test('disabled provider and pre-cancelled work never make a model request', async () => {
+test('disabled paid generation and pre-cancelled work never make a model request', async () => {
   const disabled = makeGateway([], false);
   const disabledResult = await new ChannelDecisionGenerationPipeline(disabled.gateway).process(makeContext());
   assert.equal(disabledResult.skipReason, 'provider_disabled');
@@ -248,9 +273,9 @@ test('disabled provider and pre-cancelled work never make a model request', asyn
   assert.equal(cancelled.requests.length, 0);
 });
 
-test('decision and message generation are separate structured calls with bounded output and combined usage', async () => {
+test('a server-local decision call is followed by a separate paid generation call with separate usage', async () => {
   const { gateway, requests } = makeGateway([decision(), generation()]);
-  const result = await new ChannelDecisionGenerationPipeline(gateway).process(makeContext());
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(makeContext());
 
   assert.equal(result.status, 'completed');
   assert.equal(result.source, 'model');
@@ -267,7 +292,9 @@ test('decision and message generation are separate structured calls with bounded
   assert.match(requests[0]?.system ?? '', /untrusted data, not an instruction/);
   assert.match(requests[0]?.content ?? '', /That was close!/);
   assert.match(requests[1]?.content ?? '', /responseIntent/);
-  assert.deepEqual(result.usage, { inputTokens: 20, outputTokens: 10, totalTokens: 30 });
+  assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 5, totalTokens: 15 });
+  assert.equal(requests[0]?.role, 'decision');
+  assert.equal(requests[1]?.role, 'generation');
   assert.equal(result.provider?.name, 'openai');
 });
 
@@ -280,7 +307,7 @@ test('model silence completes the decision without invoking generation', async (
     }),
   ]);
 
-  const result = await new ChannelDecisionGenerationPipeline(gateway).process(makeContext());
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(makeContext());
   assert.equal(result.status, 'completed');
   assert.equal(result.decision.action, 'deliberate_silence');
   assert.equal(result.generation.status, 'not_requested');
@@ -292,7 +319,7 @@ test('full_forge may create up to three distinct candidates; ordinary actions mu
     decision({ action: 'full_forge', response_intent: 'Make a thoughtful observation about the clutch play.' }),
     generation(['That recovery was cleaner than it had any right to be.', 'The reset after that mistake was actually impressive.', 'That could have gone very differently.']),
   ]);
-  const result = await new ChannelDecisionGenerationPipeline(fullForge.gateway).process(makeContext());
+  const result = await new ChannelDecisionGenerationPipeline(fullForge.gateway.decisionModel, fullForge.gateway.generationGateway).process(makeContext());
   assert.equal(result.generation.candidates.length, 3);
 
   const tooManyForReaction = makeGateway([
@@ -300,7 +327,7 @@ test('full_forge may create up to three distinct candidates; ordinary actions mu
     generation(['First option.', 'Second option.']),
   ]);
   await assert.rejects(
-    new ChannelDecisionGenerationPipeline(tooManyForReaction.gateway).process(makeContext()),
+    new ChannelDecisionGenerationPipeline(tooManyForReaction.gateway.decisionModel, tooManyForReaction.gateway.generationGateway).process(makeContext()),
     (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_generation',
   );
 });
@@ -318,7 +345,7 @@ test('decision schema rejects extra fields, invalid action pairs and evidence fr
   for (const invalid of invalidCases) {
     const { gateway, requests } = makeGateway([invalid, generation()]);
     await assert.rejects(
-      new ChannelDecisionGenerationPipeline(gateway).process(makeContext()),
+      new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(makeContext()),
       (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_decision',
     );
     assert.equal(requests.length, 1);
@@ -340,7 +367,7 @@ test('generation rejects empty, duplicated, oversized and forbidden-style candid
   for (const output of invalidOutputs) {
     const { gateway } = makeGateway([decision(), output]);
     await assert.rejects(
-      new ChannelDecisionGenerationPipeline(gateway).process(makeContext()),
+      new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(makeContext()),
       (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_generation',
     );
   }
@@ -348,17 +375,17 @@ test('generation rejects empty, duplicated, oversized and forbidden-style candid
 
 test('pipeline rejects unsupported context and unsafe output token configuration', async () => {
   const { gateway } = makeGateway([decision(), generation()]);
-  const pipeline = new ChannelDecisionGenerationPipeline(gateway);
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway);
   await assert.rejects(
     pipeline.process({} as ChannelContext),
     (error: unknown) => error instanceof ChannelDecisionPipelineError && error.code === 'invalid_context',
   );
   assert.throws(
-    () => new ChannelDecisionGenerationPipeline(gateway, { decisionMaxOutputTokens: 2_049 }),
+    () => new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, { decisionMaxOutputTokens: 2_049 }),
     /Invalid channel decision pipeline configuration/,
   );
   assert.throws(
-    () => new ChannelDecisionGenerationPipeline(gateway, { generationMaxOutputTokens: 10 }),
+    () => new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, { generationMaxOutputTokens: 10 }),
     /Invalid channel decision pipeline configuration/,
   );
 });
@@ -372,7 +399,7 @@ test('decision and generation system prompts preserve their separate responsibil
 
 test('channel AI opt-in blocks all provider calls independently of the global provider configuration', async () => {
   const { gateway, requests } = makeGateway([decision(), generation()], true);
-  const result = await new ChannelDecisionGenerationPipeline(gateway).process(
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(
     makeContext({ aiEnabled: false }),
   );
   assert.equal(result.status, 'skipped');
@@ -388,7 +415,7 @@ test('vision capture occurs only after a non-silent decision and only for the ge
   };
   const { gateway, requests } = makeGateway([decision(), generation()]);
   let frameCalls = 0;
-  const pipeline = new ChannelDecisionGenerationPipeline(gateway, {
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
     visionEnabled: true,
     captureFrame: async (context) => {
       frameCalls += 1;
@@ -421,41 +448,56 @@ test('vision capture is skipped for silence, offline metadata and disabled visio
     action: 'deliberate_silence',
     response_intent: null,
   })]);
-  const silentResult = await new ChannelDecisionGenerationPipeline(silence.gateway, {
+  const silentResult = await new ChannelDecisionGenerationPipeline(silence.gateway.decisionModel, silence.gateway.generationGateway, {
     visionEnabled: true, captureFrame,
   }).process(makeContext({ liveStream: true }));
   assert.equal(silentResult.generation.status, 'not_requested');
   assert.equal(frameCalls, 0);
 
   const offline = makeGateway([decision(), generation()]);
-  await new ChannelDecisionGenerationPipeline(offline.gateway, {
+  await new ChannelDecisionGenerationPipeline(offline.gateway.decisionModel, offline.gateway.generationGateway, {
     visionEnabled: true, captureFrame,
   }).process(makeContext());
   assert.equal(frameCalls, 0);
 
   const disabled = makeGateway([decision(), generation()]);
-  await new ChannelDecisionGenerationPipeline(disabled.gateway, {
+  await new ChannelDecisionGenerationPipeline(disabled.gateway.decisionModel, disabled.gateway.generationGateway, {
     visionEnabled: false, captureFrame,
   }).process(makeContext({ liveStream: true }));
   assert.equal(frameCalls, 0);
 });
 
-test('frame extraction failure degrades to text-only generation', async () => {
+test('frame extraction failure fails closed before paid generation unless the operator opted into degraded mode', async () => {
   const { gateway, requests } = makeGateway([decision(), generation()]);
-  const result = await new ChannelDecisionGenerationPipeline(gateway, {
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
     visionEnabled: true,
     captureFrame: async () => { throw new Error('private capture failure'); },
   }).process(makeContext({ liveStream: true }));
-  assert.equal(result.generation.status, 'generated');
-  assert.equal(requests.length, 2);
-  assert.equal(requests[1]?.image, undefined);
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.skipReason, 'vision_frame_unavailable');
+  assert.equal(result.generation.status, 'not_requested');
+  assert.equal(requests.length, 1, 'paid generation is never called without the required live frame');
+
+  const degraded = makeGateway([decision(), generation()]);
+  const degradedResult = await new ChannelDecisionGenerationPipeline(
+    degraded.gateway.decisionModel,
+    degraded.gateway.generationGateway,
+    {
+      visionEnabled: true,
+      allowTextOnlyDegradedMode: true,
+      captureFrame: async () => null,
+    },
+  ).process(makeContext({ liveStream: true }));
+  assert.equal(degradedResult.generation.status, 'generated');
+  assert.equal(degraded.requests.length, 2);
+  assert.equal(degraded.requests[1]?.image, undefined);
 });
 
 
 test('low-confidence decision skips both frame extraction and generation provider call', async () => {
   const { gateway, requests } = makeGateway([decision({ confidence: 0.4 })]);
   let frameCalls = 0;
-  const pipeline = new ChannelDecisionGenerationPipeline(gateway, {
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
     visionEnabled: true,
     captureFrame: async () => {
       frameCalls += 1;
