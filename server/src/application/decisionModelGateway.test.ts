@@ -31,7 +31,7 @@ const validResponse = {
 };
 
 test('local decision adapter calls the private Ollama chat endpoint using a strict JSON schema', async () => {
-  const capture: { url?: string; init: RequestInit | undefined } = { init: undefined };
+  const capture: { url?: string; init?: RequestInit | undefined } = { init: undefined };
   const gateway = new OllamaDecisionModelGateway({
     enabled: true,
     baseUrl: 'http://decision-model:11434/',
@@ -64,7 +64,7 @@ test('local decision adapter calls the private Ollama chat endpoint using a stri
 });
 
 test('local decision adapter never accepts a screenshot or other untyped media field', async () => {
-  const capture: { url?: string; init: RequestInit | undefined } = {};
+  const capture: { url?: string; init?: RequestInit | undefined } = {};
   const gateway = new OllamaDecisionModelGateway({
     enabled: true, baseUrl: 'http://decision-model:11434', model: 'qwen3:1.7b',
   }, { fetchImpl: captureFetch(validResponse, capture) });
