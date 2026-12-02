@@ -5,7 +5,7 @@
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
 Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
-Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); final CI acceptance is pending
+Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); selective CI passed on [run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) at commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`; full workflow_dispatch and operational deployment smoke remain pending
 
 **Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 реализовал первый runtime slice: server-local decision model, отдельный paid generation provider и owner-scoped encrypted provider control plane. Product parity не завершён: browser Forge/AutoForge, legacy provider keys, память, Rules и другие продуктовые flows ещё мигрируют.
 
@@ -80,12 +80,12 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 ## 3. Целевой порядок работ
 
-Stage 10.1 и 10.2 приняты. Stage 11 core implementation выполнена (см. [Stage 11 record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)); до успешного CI на final HEAD и отдельного operational smoke acceptance статус не повышается до accepted. Этапы 12–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
+Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI на commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1` ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)) пройдены (см. [Stage 11 record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)). Полный ручной `workflow_dispatch` и отдельный operational smoke на deployment ещё не выполнены; Stage 11 не повышается до formal accepted до закрытия этих gates. Этапы 12–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
 
 | Этап | Результат | Зависимости | Приоритет |
 | --- | --- | --- | --- |
 | **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
-| **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code реализован; CI/operational acceptance проверяются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
+| **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code и selective CI прошли ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705), commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`); полный workflow_dispatch и deployment smoke ожидаются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | P1 |
 | **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |

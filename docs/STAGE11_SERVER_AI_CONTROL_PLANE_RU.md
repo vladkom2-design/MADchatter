@@ -1,6 +1,6 @@
 # Stage 11 — Server AI Model Control Plane
 
-**Статус:** core implementation внесена в feature/server-foundation; CI acceptance и deployment smoke должны быть подтверждены на final HEAD до статуса accepted.  
+**Статус:** core implementation и selective CI подтверждены на commit `ae75716a5cfa` ([GitHub Actions #330](`https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705`) — success). Полный ручной `workflow_dispatch` и deployment smoke на реальном окружении не выполнены, поэтому operational acceptance Stage 11 ещё не закрыт.  
 **Scope:** один owner, одна configured Twitch channel и одна bot identity. Никаких model calls на ПК пользователя.
 
 ## 1. Результат
@@ -77,6 +77,8 @@ Migration 0010_owner_generation_provider.sql создаёт owner_generation_pro
 - Существующие durable response policy и один Runtime sender path сохранены; новый sender не добавлялся.
 
 ## 6. Проверки
+
+**Последняя CI-проверка:** [GitHub Actions #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) на commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1` — **success**. По выборочной матрице прошли Server typecheck/unit/build и PostgreSQL/Redis/Compose integration: migration/idempotency, owner-scoped generation-provider и decision outbox integration, API/Runtime readiness, а также Stage 9.4 multi-container/network chaos regression. Dashboard и Media Worker jobs корректно пропущены, поскольку их области не менялись. Полный `workflow_dispatch` и реальный deployment smoke остаются отдельными внешними gates.
 
 Добавлены unit tests для local Ollama adapter, structured JSON schema, timeout/cancel, private URL policy, health states, secret AES-GCM/AAD, keyring validation/rotation, provider input allowlist и fail-closed model flow.
 
