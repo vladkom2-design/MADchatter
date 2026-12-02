@@ -181,11 +181,11 @@ The values remain default-off until the operator explicitly chooses to accept th
 3. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record that the operator accepts the risk and confirms the source is only the configured owner channel.
 4. Set TWITCH_MEDIA_ENABLED=true.
 5. Keep AI_VISION_ENABLED=false until the configured provider/model has been verified as vision-capable; enable it separately when appropriate.
-6. Deploy and verify the worker's safe rendition/throughput counters on the configured owner channel, within the approved usage scope.
+6. Deploy and verify the worker's safe rendition/throughput counters within the configured owner-channel scope.
 
 Do not bypass subscriber/access restrictions, scrape browser cookies or tokens, or route around Twitch client-integrity/access controls. If the agreed method is not available, leave media disabled.
 
-These flags are not Twitch legal authorization by themselves. They are an operator-controlled fail-closed deployment gate. Stage 9.3c additionally requires a current PostgreSQL `media_capture` grant; a valid service token alone never authorizes capture.
+These flags are not Twitch legal authorization and are not a pending permission gate. They are operator-controlled fail-closed switches that keep media processing disabled until the operator opts in for the configured owner channel. Stage 9.3c additionally requires a current PostgreSQL `media_capture` grant; a valid service token alone never authorizes capture.
 
 ## 8. CI and acceptance
 
@@ -235,7 +235,7 @@ Verified results from that run:
 
 CI intentionally does not perform real Twitch extraction, download/load a Whisper model, run inference against a live stream, call a paid AI provider, or send Twitch chat messages. Stage 9.3c's Worker grant validator is tested against mocked Runtime authority and PostgreSQL lease repository integration; this does not represent live platform extraction. These are not claimed as tested or performed by this acceptance.
 
-### Separate Twitch production extraction gate
+### Twitch owner-channel production opt-in
 
 The media implementation is complete and covered by synthetic CI. Twitch extraction remains default-off as an explicit operational opt-in, not because a separate permission/legal-clearance gate is pending. The operator may enable it after accepting own-risk use limited to the configured owner channel. A live owner-channel smoke test remains a separate operator action and has not been performed by CI or this implementation.
 
