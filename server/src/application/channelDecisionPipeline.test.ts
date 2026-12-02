@@ -97,7 +97,7 @@ function makeContext(overrides: {
       },
     } : {}),
     streamMetadata: {
-      availability: overrides.liveStream ? 'live' : 'not_collected',
+      availability: overrides.liveStream ? 'live' : 'offline',
       observedAt: overrides.liveStream ? '2026-11-28T19:00:00.000Z' : null,
       ageMs: overrides.liveStream ? 0 : null,
       streamId: overrides.liveStream ? 'stream-1' : null,
@@ -445,7 +445,7 @@ test('vision capture occurs only after a non-silent decision and only for the ge
   assert.match(requests[1]?.content ?? '', /The streamer says the next round starts now/);
 });
 
-test('vision capture is skipped for silence, offline metadata and disabled vision', async () => {
+test('vision capture is skipped for silence/offline and fails closed for unknown metadata or disabled vision', async () => {
   let frameCalls = 0;
   const captureFrame = async () => {
     frameCalls += 1;
@@ -472,6 +472,19 @@ test('vision capture is skipped for silence, offline metadata and disabled visio
     visionEnabled: true, captureFrame,
   }).process(offlineContext);
   assert.equal(frameCalls, 0);
+
+  for (const availability of ['not_collected', 'unknown'] as const) {
+    const unavailable = makeGateway([decision(), generation()]);
+    const unavailableContext = makeContext();
+    unavailableContext.streamMetadata.availability = availability;
+    const unavailableResult = await new ChannelDecisionGenerationPipeline(
+      unavailable.gateway.decisionModel, unavailable.gateway.generationGateway,
+      { visionEnabled: true, captureFrame },
+    ).process(unavailableContext);
+    assert.equal(unavailableResult.status, 'skipped');
+    assert.equal(unavailableResult.skipReason, 'vision_frame_unavailable');
+    assert.equal(unavailable.requests.length, 1, 'unknown stream state must never fall back to paid text-only generation');
+  }
 
   const disabled = makeGateway([decision(), generation()]);
   const noVisionResult = await new ChannelDecisionGenerationPipeline(

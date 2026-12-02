@@ -161,7 +161,7 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   if (parsed.TOKEN_ENCRYPTION_KEY) {
     const twitchEncryptionKey = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
     if ([...providerSecretKeyring.keys.values()].some((key) => key.equals(twitchEncryptionKey))) {
-      throw new Error('Все AI provider encryption keys должны отличаться от TOKEN_ENCRYPTION_KEY.');
+      throw new Error('Каждый AI provider encryption key должен отличаться от TOKEN_ENCRYPTION_KEY.');
     }
   }
   const providerAllowedHosts = parsed.AI_PROVIDER_ALLOWED_HOSTS.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);

@@ -182,6 +182,15 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     [channelId],
   );
 
+  // The integration fixture represents a confirmed offline channel. Unknown or
+  // uncollected metadata must fail closed before paid generation without a frame.
+  await pool.query(
+    `INSERT INTO channel_stream_snapshots (
+       channel_id, session_id, session_generation, broadcaster_id, stream_status, observed_at
+     ) VALUES ($1, $2, 1, $3, 'offline', NOW())`,
+    [channelId, sessionId, 'broadcaster-' + suffix],
+  );
+
   const staleEventId = await insertEvent(0, { ageMs: 180_000 });
   const fake = makeGateway();
   const consumer = new ChannelDecisionOutboxConsumer({
