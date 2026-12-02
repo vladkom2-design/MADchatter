@@ -215,7 +215,7 @@ Rules:
 - Не считать provider configured = provider healthy. Health проверяется отдельным bounded test request или безопасной проверкой capability.
 - Paid generation provider и local decision runtime имеют отдельные config/health/timeout/concurrency/circuit state.
 - Credential encryption keyring отделён от Twitch token encryption key. Rotation/re-encryption versioned и проверяется integration tests.
-- ollama в существующем generic gateway не считается local decision implementation. Local decision model имеет отдельный adapter/runtime. Ollama может оставаться только явно выбранным generation alternative вне canonical paid live path; оно не должно автоматически подменять local decision или разрешать text-only live generation.
+- ollama в существующем generic gateway не считается local decision implementation. Local decision model имеет отдельный adapter/runtime. Ollama может оставаться только как явно выбранный self-hosted generation alternative, если оператор отдельно одобрил такую конфигурацию; оно не является canonical paid external provider и не должно автоматически подменять local decision или разрешать text-only live generation.
 
 ### 4.3 Explicit manual operations
 
@@ -422,7 +422,7 @@ Cancellation:
 
 - Raw audio, PCM, HLS segments, screenshots/JPEG and full model request/context are never stored in Postgres/Redis/object storage or application logs.
 - Transcript text remains only in bounded media-worker RAM for current Runtime session/generation; it is not exported/imported as durable memory.
-- Operational job/decision/model-invocation metadata is retained for a bounded, configurable period; initial default for the contract is 90 days. Safe aggregate usage may be retained longer (13 months) without prompts, chat text, transcript text or secrets.
+- Operational job/decision/model-invocation metadata is retained for a bounded, configurable period; **proposed initial default** is 90 days. Safe aggregate usage may be retained longer; **13 months is a proposed baseline**, not a runtime setting accepted in Stage 10.2. Exact periods must be confirmed before Stage 11 production rollout, without prompts, chat text, transcript text or secrets.
 - Product-owned durable data (memories, profiles, jokes, episodes, rules and explicitly saved Forge history) has explicit user delete/export semantics. Exact per-domain policies are implemented with Stage 12/13/15/16 schemas; no silent purge before migration parity.
 - Chat outbox retention is a separate Twitch event-data policy and must not be inferred from AI job retention.
 - Delete/export operations enumerate the domain and consequences before confirmation; external provider retention is governed by that provider's terms and is not controlled by MADchatter.
