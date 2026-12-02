@@ -292,6 +292,7 @@ jobs:
               (.services.api.environment | has("AI_PROVIDER_ENCRYPTION_KEY") and has("AI_PROVIDER_ENCRYPTION_KEY_VERSION")) and
               (.services.runtime.environment | has("AI_PROVIDER_ENCRYPTION_KEY") and has("AI_PROVIDER_ENCRYPTION_KEY_VERSION")) and
               (.services.migrate.environment | has("AI_PROVIDER_ENCRYPTION_KEY") | not) and
+              (.services.migrate.environment | has("AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS") | not) and
               (.services.api.environment | has("AI_API_KEY") | not) and
               (.services.runtime.environment | has("AI_API_KEY") | not) and
               (.services.api.environment | has("AI_PROVIDER") | not) and

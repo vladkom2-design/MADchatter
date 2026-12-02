@@ -9,6 +9,7 @@ import { closeDatabase, db, pool } from '../db/client.js';
 import { appUsers, twitchAccounts } from '../db/schema.js';
 import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
 import { PostgresGenerationProviderRepository } from './generationProviderRepository.js';
+import { decodeProviderSecretKeyring, decryptProviderSecret } from '../auth/providerSecretCrypto.js';
 import { createGenerationProviderRouter } from './generationProviderRouter.js';
 
 const suffix = randomUUID().replaceAll('-', '');
@@ -28,10 +29,12 @@ test('generation provider API is owner-scoped, write-only and stores only authen
   let ownerSecret = '';
   let otherSecret = '';
   const providerKey = Buffer.alloc(32, 21);
+  const initialKeyring = decodeProviderSecretKeyring(
+    providerKey.toString('base64'), 'integration-v1', '{}',
+  );
   const repository = new PostgresGenerationProviderRepository(
     pool,
-    providerKey,
-    'integration-v1',
+    initialKeyring,
     ['api.generation-provider.test'],
   );
 
@@ -160,6 +163,33 @@ test('generation provider API is owner-scoped, write-only and stores only authen
     assert.equal(loadedForRuntime?.configuration.apiKey, apiKey);
     assert.equal(loadedForRuntime?.visionEnabled, true);
 
+    const rotatedKey = Buffer.alloc(32, 22);
+    const rotatedKeyring = decodeProviderSecretKeyring(
+      rotatedKey.toString('base64'),
+      'integration-v2',
+      JSON.stringify({ 'integration-v1': providerKey.toString('base64') }),
+    );
+    const rotatedRepository = new PostgresGenerationProviderRepository(
+      pool, rotatedKeyring, ['api.generation-provider.test'],
+    );
+    const afterRotation = await rotatedRepository.loadForTwitchAccount(accountId);
+    assert.equal(afterRotation?.configuration.apiKey, apiKey, 'the previous key decrypts and re-encrypts without changing the owner credential');
+    const rotatedRow = await pool.query<{
+      api_key_ciphertext: Buffer;
+      encryption_key_version: string;
+    }>(
+      'SELECT api_key_ciphertext, encryption_key_version FROM owner_generation_provider_configs WHERE owner_id = $1',
+      [ownerId],
+    );
+    assert.equal(rotatedRow.rows[0]?.encryption_key_version, 'integration-v2');
+    assert.equal(
+      decryptProviderSecret(rotatedRow.rows[0]!.api_key_ciphertext, rotatedKey, {
+        ownerId,
+        keyVersion: 'integration-v2',
+      }),
+      apiKey,
+    );
+
     const otherOwnerRead = await fetch(baseUrl + '/api/v1/ai/generation-provider', {
       headers: { Origin: origin, Cookie: cookiePair(otherSecret) },
     });
@@ -197,6 +227,7 @@ test('generation provider API is owner-scoped, write-only and stores only authen
     });
     const refreshedProvider = await refreshedState.json() as Record<string, any>;
     assert.equal(refreshedProvider.health.state, 'ready');
+    assert.equal(refreshedProvider.credentialVersion, 'integration-v2');
     assert.ok(refreshedProvider.health.checkedAt);
     assert.equal(refreshedProvider.health.lastSafeErrorCode, null);
 
