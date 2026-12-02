@@ -78,12 +78,12 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 ## 3. Целевой порядок работ
 
-Все этапы ниже — **не начаты как полноценная миграция**, если в колонке состояния прямо не указано «частично». Наличие инфраструктурного примитива не считается завершением продуктовой функции.
+Stage 10.1 inventory принят, Stage 10.2 contract specification подготовлен и ожидает финальный docs CI. Этапы 11–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
 
 | Этап | Результат | Зависимости | Приоритет |
 | --- | --- | --- | --- |
-| **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | P0 — следующий |
-| **11 — Server provider control plane** | Server-owned provider/model configuration, encrypted key storage, provider health, capabilities, usage/budgets | 10 | P1 |
+| **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | P0 — Stage 10.1 принят; Stage 10.2 contract document подготовлен, финальный docs CI pending |
+| **11 — Server AI model control plane** | Отдельный local decision runtime + paid generation provider configuration, encrypted key storage, provider health, capabilities, usage/budgets | 10 | P1 — следующий после Stage 10.2 acceptance |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | P1 |
 | **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
@@ -380,7 +380,7 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Следующий рабочий этап после acceptance Stage 10.2 — Stage 11 и Stage 12.**
+**Следующие этапы после acceptance Stage 10.2 — Stage 11 и Stage 12.**
 
 Stage 10.1 inventory и Stage 10.2 contract specification подготовлены и связаны с roadmap. Финальная CI-проверка документационного checkpoint ещё ожидается. После неё Stage 11 реализует отдельный local decision runtime + paid generation provider control plane, а Stage 12 — durable memory foundation. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию feature cutover не начинать в обход согласованных contracts.
 
