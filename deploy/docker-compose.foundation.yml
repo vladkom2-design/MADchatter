@@ -30,6 +30,30 @@ services:
       retries: 20
     networks: [backend]
 
+  decision-model:
+    image: ollama/ollama:0.40.19
+    profiles: ["ai"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_NUM_PARALLEL: ${DECISION_MODEL_PARALLELISM:-1}
+      OLLAMA_MAX_QUEUE: ${DECISION_MODEL_MAX_QUEUE:-32}
+      OLLAMA_KEEP_ALIVE: ${DECISION_MODEL_KEEP_ALIVE:-5m}
+    volumes:
+      - madchatter_decision_models:/root/.ollama
+    mem_limit: ${DECISION_MODEL_MEMORY_LIMIT:-4g}
+    cpus: ${DECISION_MODEL_CPUS:-2.0}
+    pids_limit: 128
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks: [backend]
+
   media-worker:
     build:
       context: ..
@@ -96,6 +120,13 @@ services:
       RUNTIME_INTERNAL_URL: http://runtime:8081
       RUNTIME_CONTROL_TOKEN: ${RUNTIME_CONTROL_TOKEN:?Set RUNTIME_CONTROL_TOKEN in deploy/.env}
       AI_APPLICATION_ENABLED: ${AI_APPLICATION_ENABLED:-false}
+      AI_PROVIDER_ENCRYPTION_KEY: ${AI_PROVIDER_ENCRYPTION_KEY:?Set AI_PROVIDER_ENCRYPTION_KEY in deploy/.env}
+      AI_PROVIDER_ENCRYPTION_KEY_VERSION: ${AI_PROVIDER_ENCRYPTION_KEY_VERSION:-v1}
+      AI_PROVIDER_ALLOWED_HOSTS: ${AI_PROVIDER_ALLOWED_HOSTS:-}
+      DECISION_RUNTIME_ENABLED: ${DECISION_RUNTIME_ENABLED:-false}
+      DECISION_RUNTIME_URL: ${DECISION_RUNTIME_URL:-http://decision-model:11434}
+      DECISION_MODEL: ${DECISION_MODEL:-qwen3:1.7b}
+      DECISION_RUNTIME_TIMEOUT_MS: ${DECISION_RUNTIME_TIMEOUT_MS:-12000}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
@@ -149,13 +180,16 @@ services:
       MEDIA_WORKER_URL: ${MEDIA_WORKER_URL:-http://media-worker:8090}
       MEDIA_WORKER_CONTROL_TOKEN: ${MEDIA_WORKER_CONTROL_TOKEN:-}
       AI_VISION_ENABLED: ${AI_VISION_ENABLED:-false}
+      AI_ALLOW_TEXT_ONLY_DEGRADED_MODE: ${AI_ALLOW_TEXT_ONLY_DEGRADED_MODE:-false}
       AI_APPLICATION_ENABLED: ${AI_APPLICATION_ENABLED:-false}
       AI_APPLICATION_MODE: ${AI_APPLICATION_MODE:-shadow}
-      AI_PROVIDER: ${AI_PROVIDER:-disabled}
-      AI_MODEL: ${AI_MODEL:-}
-      AI_API_KEY: ${AI_API_KEY:-}
-      AI_BASE_URL: ${AI_BASE_URL:-}
-      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-45000}
+      AI_PROVIDER_ENCRYPTION_KEY: ${AI_PROVIDER_ENCRYPTION_KEY:?Set AI_PROVIDER_ENCRYPTION_KEY in deploy/.env}
+      AI_PROVIDER_ENCRYPTION_KEY_VERSION: ${AI_PROVIDER_ENCRYPTION_KEY_VERSION:-v1}
+      AI_PROVIDER_ALLOWED_HOSTS: ${AI_PROVIDER_ALLOWED_HOSTS:-}
+      DECISION_RUNTIME_ENABLED: ${DECISION_RUNTIME_ENABLED:-false}
+      DECISION_RUNTIME_URL: ${DECISION_RUNTIME_URL:-http://decision-model:11434}
+      DECISION_MODEL: ${DECISION_MODEL:-qwen3:1.7b}
+      DECISION_RUNTIME_TIMEOUT_MS: ${DECISION_RUNTIME_TIMEOUT_MS:-12000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -215,6 +249,14 @@ services:
       AI_API_KEY: ""
       AI_BASE_URL: ""
       AI_TIMEOUT_MS: 45000
+      AI_PROVIDER_ENCRYPTION_KEY: ${AI_PROVIDER_ENCRYPTION_KEY:-}
+      AI_PROVIDER_ENCRYPTION_KEY_VERSION: ${AI_PROVIDER_ENCRYPTION_KEY_VERSION:-v1}
+      AI_PROVIDER_ALLOWED_HOSTS: ""
+      DECISION_RUNTIME_ENABLED: "false"
+      DECISION_RUNTIME_URL: http://decision-model:11434
+      DECISION_MODEL: qwen3:1.7b
+      DECISION_RUNTIME_TIMEOUT_MS: 12000
+      AI_ALLOW_TEXT_ONLY_DEGRADED_MODE: "false"
       CHAOS_SINK_URL: http://chaos-sink:8099
       CHAOS_SINK_TOKEN: ${CHAOS_SINK_TOKEN:-}
     networks: [backend, sender_chaos]
@@ -228,6 +270,7 @@ volumes:
   madchatter_postgres:
   madchatter_redis:
   madchatter_media_models:
+  madchatter_decision_models:
 
 networks:
   backend:
