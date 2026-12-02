@@ -39,8 +39,8 @@ Twitch live stream                              │
                   NO screenshot                    |
                   NO send intent                   v
                                       one-shot current stream frame
-                                      (only when vision is enabled
-                                       and generation model supports it)
+                                      (required for live auto generation;
+                                       paid model must support vision)
                                                   |
                                       paid cloud generation model
                                       (chat + transcript + frame
@@ -75,9 +75,9 @@ Twitch live stream                              │
 
 ### 2.3 Платная generation-модель
 
-Вызывается только после положительного решения локальной модели и прохождения актуальных deterministic policy gates. Получает bounded recent chat и evidence выбранного решения, bounded timestamped transcript речи стримера, relevant metadata/persona/participation/server memory и **один** свежий кадр текущей трансляции, если включён vision и generation-модель поддерживает image input.
+Вызывается только после положительного решения локальной модели и прохождения актуальных deterministic policy gates. Для автономной live-генерации получает bounded recent chat и evidence выбранного решения, bounded timestamped transcript речи стримера, relevant metadata/persona/participation/server memory и **один обязательный актуальный кадр** текущей трансляции. Поэтому для этого потока выбирается paid generation model с поддержкой vision; выключенный AI_VISION_ENABLED означает, что live-generation job не запускается.
 
-Кадр извлекается через Stage 7.4 one-shot frame path непосредственно перед generation request, привязывается к тому же broadcaster/stream/session generation, хранится в RAM только на время request и удаляется после завершения/ошибки/cancel. При отсутствии vision или неудаче capture запрос может продолжиться text-only согласно policy. При решении silence кадр вообще не извлекается.
+Кадр извлекается через Stage 7.4 one-shot frame path непосредственно перед каждым paid live-generation request, привязывается к тому же broadcaster/stream/session generation, хранится в RAM только на время request и удаляется после завершения/ошибки/cancel. При local silence кадр не извлекается. Если vision выключен, выбранный paid model не поддерживает image input или capture не удался, target live flow по умолчанию завершается без paid generation и send intent. Text-only fallback допустим только как отдельный явно включённый оператором degraded mode.
 
 Generation-модель возвращает готовое сообщение или ограниченный набор candidates. Она не может изменить action, confidence, reason, evidence или расписание, выбранные локальной моделью.
 
@@ -119,10 +119,10 @@ Generation-модель возвращает готовое сообщение �
 ## 6. Критерии приёмки
 
 1. При local silence paid generation provider не вызывается, кадр не захватывается и send intent не создаётся.
-2. При local allow ровно один paid generation request получает chat + transcript context и, когда разрешено, один актуальный frame.
+2. При local allow ровно один paid generation request получает chat + transcript context и один актуальный frame; отсутствие кадра/vision capability блокирует live generation по умолчанию.
 3. Decision-ответ локальной модели строго валидируется; generation-модель не может изменить decision/action.
 4. При local runtime unavailable/timeout/invalid output pipeline закрывается fail-closed без paid decision fallback.
 5. Новая речь стримера инициирует оценку без нового Twitch chat message; дублирующие/устаревшие сегменты не вызывают лишних запросов.
-6. Screenshot не передаётся локальной модели и не сохраняется в истории кадров; raw audio не передаётся ни одной LLM.
+6. Screenshot не передаётся локальной модели и не сохраняется в истории кадров; для каждого paid live-generation request кадр обязателен. Raw audio не передаётся ни одной LLM.
 7. Все очереди, provider requests, контекст, secrets, policy, usage, jobs и delivery управляются сервером; UI лишь показывает и управляет ими.
 8. Сообщения отправляются только через существующий durable Runtime sender с повторной проверкой STOP/auth/session/pacing/idempotency.
