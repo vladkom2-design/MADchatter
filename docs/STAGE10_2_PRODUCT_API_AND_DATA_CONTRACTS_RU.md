@@ -156,7 +156,8 @@ Authenticated app owner
 Channel read model may include:
 - broadcaster login/display name and opaque channel ID;
 - configured bot login/display name and auth status;
-- active Runtime session ID/generation/status, connected chat/media/decision/response health;
+- active Runtime session ID/generation/status, media/decision/response health;
+- separate chatReadiness and sendReadiness: connected EventSub/read path is not proof that the configured bot identity can write. Send readiness is derived server-side from bot authorization/scopes, active Runtime session/generation, Helix sender health and required rate-limit coordination;
 - capability/readiness flags: localDecisionReady, generationProviderReady, visionReady, mediaEnabled, autonomousMode;
 - settings version, updatedAt and safe diagnostic codes.
 
@@ -256,6 +257,7 @@ Request:
 ~~~
 
 - Публичный API не принимает bot identity, broadcaster identity или session generation как authority.
+- Manual sends are explicit operator commands and remain real sends even when autonomous AI is in shadow/dry-run. Shadow/dry-run applies to autonomous decision/generation and must never create a send intent.
 - Manual и AI messages используют одну ordered durable sender lane и общую Twitch rate limit.
 - Успешная постановка в очередь не равна confirmed Twitch delivery. Read model должен различать queued/sent/dropped/unknown/cancelled.
 - Любой uncertain network handoff — unknown/indeterminate, без автоматического повторного send.
