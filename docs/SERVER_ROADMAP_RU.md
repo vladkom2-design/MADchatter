@@ -157,7 +157,7 @@ Stage 8 не добавляет migration, не меняет Twitch scopes и н
 - typecheck, unit/regression suites, production builds, Docker/Compose, migrations/idempotency и API/Runtime readiness CI;
 - реальные provider calls и live Twitch sends не входят в CI. Любой live activation — отдельное решение оператора.
 
-После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Stage 7.1/7.2 с публичными Twitch metadata и EventSub refresh приняты. Stage 7.3 утвердил серверный захват аудио для локального Whisper без сохранения raw audio и on-demand извлечение одного кадра только перед фактическим vision-capable AI request. Браузерный/OBS capture и постоянная видеозапись не входят в целевую архитектуру. Twitch media extraction имеет отдельный platform-terms compliance gate перед включением Streamlink в production.
+После приёмки 6.8 следующим крупным этапом стал **Stage 7: Server-side Stream Awareness and Media Context**. Stage 7.1/7.2 с публичными Twitch metadata и EventSub refresh приняты. Stage 7.3 утвердил серверный захват аудио для локального Whisper без сохранения raw audio и on-demand извлечение одного кадра только перед фактическим vision-capable AI request. Браузерный/OBS capture и постоянная видеозапись не входят в целевую архитектуру. Для собственного настроенного канала Streamlink используется на риск оператора; отдельное предварительное разрешение Twitch/legal-clearance не является условием. Production extraction остаётся default-off как явный owner-channel opt-in.
 
 ## Stage 9 — Runtime workload coordination and failover safety
 
