@@ -163,7 +163,7 @@ Acceptance:
 - Browser bundle/network/localStorage не получает provider key;
 - autonomous decision requests маршрутизируются только в local server decision runtime;
 - при local model silence/ошибке нет paid provider call; при недоступности decision runtime — fail-closed без платного fallback;
-- paid generation вызывается только после positive local decision и принимает chat + timestamped transcript + optional one-shot frame;
+- paid generation вызывается только после positive local decision и принимает chat + timestamped transcript + один обязательный актуальный screenshot; live-generation блокируется, если vision/frame недоступны, кроме явно разрешённого оператором degraded text-only mode;
 - manual Forge/Refine explicitly initiated by operator may bypass autonomous gate but still runs server-side;
 - credentials шифруются at rest и проверены на key rotation/re-encryption;
 - owner isolation и channel/bot config precedence проверены;
