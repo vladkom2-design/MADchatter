@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1, 7.2 и реализация Stage 7.4 приняты; Stage 7.3 принят как уточнённый server-side media design.** Реализация Streamlink/FFmpeg/Whisper и on-demand frame provider присутствует в ветке. Production extraction остаётся default-off до ручного opt-in оператора для собственного канала; отдельное предварительное разрешение Twitch не требуется. Последний успешный полный code CI до документационного checkpoint: [run #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). Принятый baseline — Stage 6.8. Metadata polling/EventSub и media capture работают раздельно; media worker изолирован от chat/EventSub обработки.
+Статус: **Stage 7.1, 7.2 и реализация Stage 7.4 приняты; Stage 7.3 принят как server-side media design.** Streamlink/FFmpeg/local faster-whisper и one-shot frame provider присутствуют. Архитектурное разделение local decision model + paid generation model уточнено 2026-12-02 и пока не реализовано в Stage 6 code path: текущий decision/generation использует один gateway. Production extraction остаётся default-off до ручного opt-in оператора для собственного канала; отдельное предварительное разрешение Twitch не требуется. Metadata polling/EventSub и media capture работают раздельно; media worker изолирован от chat/EventSub обработки. См. [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md).
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -155,10 +155,12 @@ Unit tests используют mocked Twitch EventSub/Helix responses и про
 
 Audio path работает независимо от того, собирается ли application pipeline прямо сейчас отправлять запрос платному AI provider. Он запускается только для активного live stream и прекращается при offline/stop/fencing.
 
+Важное уточнение по AI-потоку: наличие transcript text ещё не означает, что он самостоятельно запускает оценку. В текущем коде он присоединяется к chat-triggered context; transcript-only opportunities должны поступать в тот же local decision gate после Stage 11/14 и Stage 17.
+
 **B. Один кадр только перед конкретной AI-генерацией**
 
-1. Application pipeline завершил decision/policy и действительно собирается вызвать AI Provider.
-2. Если выбранная модель поддерживает vision и включён stream-image context, Media Worker запускает bounded one-shot capture для того же активного stream id.
+1. Локальная server-side decision-модель по chat + timestamped transcript разрешила ответ; deterministic pre-generation policy также пропустила его.
+2. Только после этого, если платная generation-модель поддерживает vision и включён stream-image context, Media Worker запускает bounded one-shot capture для того же активного stream id.
 3. Streamlink разрешает текущий live stream, FFmpeg декодирует ровно один актуальный video frame и выводит JPEG через stdout/pipe (без временного файла).
 4. Frame добавляется к конкретному AI request вместе с chat context, свежими stream metadata и недавним transcript text.
 5. После завершения или ошибки provider call frame buffer освобождается. Изображение не добавляется в историю кадров и не сохраняется в PostgreSQL, Redis, object storage или filesystem.
@@ -185,7 +187,7 @@ Twitch live stream (configured owner channel)
                                          |
                                    one JPEG in RAM
                                          |
-Chat + metadata + transcript + frame --> AI Provider
+Chat + metadata + transcript + frame --> Paid generation model
                                          |
                                   release frame buffer
 ```
@@ -273,7 +275,7 @@ Frame capture repeats the same checks immediately before starting and verifies t
 - непрерывный Streamlink → FFmpeg → PCM 16 kHz mono s16le → локальный Whisper. В качестве rendition применяется fallback list audio_only,worst: сначала пытаемся взять выделенную audio-only дорожку, иначе выбирается худший доступный rendition. FFmpeg использует -vn; это отключает video output/decoding, но не гарантирует, что upstream HLS bytes не содержат видео;
 - PCM window ограничен 10 секундами (~320 KiB), overlap — 2 секунды, producer queue — 25 chunks по 3 200 bytes. При переполнении старый backlog удаляется и окно сбрасывается, без отложенного воспроизведения звука;
 - Whisper transcript нормализуется в timestamped text, overlap dedupe, bounded recent context 5 минут / 8 000 characters. Ни исходное аудио, ни PCM, ни сегменты HLS не сохраняются;
-- отдельный one-shot frame путь запускается только после немолчаливого decision с confidence не ниже 0.65, при включённом AI_VISION_ENABLED, live metadata и vision-capable model. Один JPEG ограничен 1280×720, 1 MiB и 5 секундами; если frame capture не удался, generation выполняется text-only;
+- в целевой схеме one-shot frame запускается только после немолчаливого local decision model с confidence с confidence не ниже 0.65, при включённом AI_VISION_ENABLED, live metadata и vision-capable model. Один JPEG ограничен 1280×720, 1 MiB и 5 секундами; если frame capture не удался, generation выполняется text-only;
 - изображения передаются в поддерживаемом формате OpenAI-compatible, Gemini, Anthropic или Ollama. Каждый кадр относится ровно к одному generation request и не создаёт историю;
 - worker session привязана к Runtime sessionId/generation/streamId; 30-секундная renewable lease завершает захват при аварийном исчезновении Runtime. Stop/stream change/offline/stale metadata/error очищают временный контекст;
 - health exposes safe counters only: queue depth, Whisper latency, transcript/frame counters, selected rendition, количество bytes и среднюю скорость чтения Streamlink pipe. Это pipe throughput diagnostic, не точное измерение интерфейсного трафика;
