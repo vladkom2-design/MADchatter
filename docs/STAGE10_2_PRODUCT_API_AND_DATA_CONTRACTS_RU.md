@@ -4,7 +4,8 @@
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
 Предыдущий принятый checkpoint: bfe3cd5aa49d8d64cc95734b6c2d09aba60b1fc7 — [CI #46787111004, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46787111004)  
-Статус: **contract design; runtime implementation не входит в Stage 10.2.**
+Stage 10.2 contract content: d7f0e9940fe4c2c67df0796a410f14e12f6f8230 — [CI #46789176227, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227)  
+Статус: **Stage 10.2 принят как documentation/contract deliverable; runtime implementation и migrations не входят в этот этап.**
 
 Связанные документы:
 - [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md) — каноническое разделение local decision и paid generation.
@@ -779,11 +780,6 @@ Stage 10 проверяет старые review-документы против 
 
 ### Stage 10.2 result
 
-Stage 10.2 is accepted as a **documentation/contract deliverable** when:
-- this document is linked from both roadmaps;
-- all versioned contract groups above have a stable v1 definition;
-- unresolved later-domain fields are explicitly assigned to Stage 11–18 owners, rather than silently assumed;
-- full documentation CI passes on the final commit;
-- no runtime code, migrations, live provider, Twitch delivery or activation gates are changed as part of this stage.
+**Stage 10.2 accepted — 2026-12-02.** The versioned contract groups and acceptance matrix above are documented and linked from both roadmaps. Historical Stage 8/9 delivery backlog was reconciled, and remaining feature work has explicit Stage 11–19 owners. Documentation CI [#46789176227](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) passed on contract content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230. The final status-only documentation commit will be checked separately. No runtime code, migrations, live provider, Twitch delivery or activation gates were changed as part of this stage.
 
 После принятия Stage 10.2 следующая работа: **Stage 11 — separate server local-decision runtime + paid generation provider control plane**, параллельно с **Stage 12 — durable memory foundation** only where the contracts do not conflict. Product feature cutover remains sequential by dependency (Stage 13 before Stage 14).
