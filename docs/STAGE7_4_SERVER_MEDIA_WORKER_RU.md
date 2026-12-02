@@ -101,7 +101,7 @@ In the final architecture frame capture is called only after:
 
 ### Current Stage 7.4 wiring (transitional)
 
-The accepted code currently receives its non-silence/confidence decision from the Stage 6 ChannelDecisionGenerationPipeline, which calls the same configured AIProviderGateway used for generation. Therefore the current frame trigger is not yet a local-decision-model trigger. Do not describe the separate local gate as implemented until Stage 11/14 replace this call path.
+The accepted code currently receives its non-silence/confidence decision from the Stage 6 ChannelDecisionGenerationPipeline, which calls the same configured AIProviderGateway used for generation. Therefore the current frame trigger is not yet a local-decision-model trigger. Do not describe the separate local gate as implemented until Stage 11/14 replace this call path. The current worker degrades frame-capture errors to text-only generation; target live-auto generation requires the frame and must fail closed by default unless an explicit operator-controlled degraded mode is enabled.
 
 Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpeg extracts exactly one frame with -frames:v 1. JPEG is returned through stdout; no file is created.
 
@@ -115,7 +115,7 @@ Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpe
 | HTTP response | image/jpeg, Cache-Control: no-store |
 | Provider payload retention inside Runtime | in-memory request only |
 
-Runtime client streams the response into a fixed 1 MiB buffer and rejects a body that exceeds it even when Content-Length is absent. JPEG signature/end marker and MIME type are validated. Frame extraction errors degrade to text-only generation and are counted with safe error codes.
+Runtime client streams the response into a fixed 1 MiB buffer and rejects a body that exceeds it even when Content-Length is absent. JPEG signature/end marker and MIME type are validated. Frame extraction errors are counted with safe error codes. **Current transitional behavior:** the pipeline can still degrade to text-only generation. **Target live-auto behavior:** no frame means no paid generation/send by default; text-only fallback must require explicit operator opt-in.
 
 Supported image transport mappings apply to the **generation request only**; local decision input remains text-only (chat + transcript).
 
