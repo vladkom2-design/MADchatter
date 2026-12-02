@@ -171,7 +171,7 @@ Legacy server.ts всё ещё объявляет:
 - old direct Twitch send route /api/send-message, который создаёт tmi.Client, подключается и вызывает say/disconnect; это отдельный send path, не PostgreSQL durable sender;
 - old provider handlers: /api/vision, /api/generate-chat, /api/refine-suggestion, /api/autoforge-decide. Они используют legacy in-memory session/provider resolution and direct SDK calls, separate from the current server application gateway.
 
-Это legacy surface, а не место для новых Stage 10+ features. При этом inventory **не объявляет его уже неиспользуемым**: Vite всё ещё маршрутизирует общие /api calls на него. До удаления необходимо составить call-site/route-consumer map, перевести все оставшиеся нужные операции на новый API и проверить production/deployment entrypoints. Это относится к Stage 10.2 contract inventory и Stage18 final cutover; не удалять root server.ts или proxy rules преждевременно.
+Это legacy surface, а не место для новых Stage 10+ features. При этом inventory **не объявляет его уже неиспользуемым**: Vite всё ещё маршрутизирует общие /api calls на него. До удаления необходимо составить call-site/route-consumer map, перевести все оставшиеся нужные операции на новый API и проверить production/deployment entrypoints. Это учтено в Stage 10.2 route-consumer contract и Stage18 final cutover; не удалять root server.ts или proxy rules преждевременно.
 
 Отдельно в репозитории остаются deployment proxies:
 - cloudflare-worker/kick-token-proxy.js;
