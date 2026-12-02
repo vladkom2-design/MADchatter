@@ -1,10 +1,10 @@
 # MADchatter Server — инфраструктурный roadmap
 
-Дата архитектурного уточнения: **2026-12-02**  
+Дата архитектурного/contract уточнения: **2026-12-02**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-HEAD до документационного уточнения: `0c09c2f12bdac8f5af7887db2fd893a7be52dcdb`  
-Последний Stage 10.1 documentation commit: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
+Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
+Stage 10.2 contract specification: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md); final docs CI pending
 
 Этот документ отслеживает **серверную инфраструктуру и Runtime acceptance**. Полный перенос AI-функций продукта отслеживается отдельно в [Server Product Migration Roadmap](SERVER_PRODUCT_MIGRATION_RU.md). Старые разделы «Next stage» в документах Stage 3–5 — исторические записи на дату их приёмки.
 
@@ -35,14 +35,14 @@ CI теперь выборочный по изменённым областям:
 
 ## Что осталось после Stage 9
 
-**Infrastructure Stages 3–9 приняты. Stage 10.1 Product AI Entry-Point Inventory уже завершён; следующий этап — Stage 10.2 Product API and data contracts, а не новый инфраструктурный Stage 9.x.**
+**Infrastructure Stages 3–9 приняты. Stage 10.1 Product AI Entry-Point Inventory завершён. Stage 10.2 Product API and Data Contracts документирован; финальный docs CI ещё ожидается. Следующий этап после его acceptance — Stage 11/12, а не новый инфраструктурный Stage 9.x.**
 
-Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. На сервере есть ограниченный decision/generation pipeline, но оба model calls сейчас идут через один AIProviderGateway; это ещё не требуемое разделение на local decision и paid generation. Stage 7.4 локально транскрибирует речь через faster-whisper, но это STT, не decision-модель. Chat-only trigger также должен быть дополнен transcript-driven opportunities. Каноническая целевая схема описана в [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md). Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
+Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. На сервере есть ограниченный decision/generation pipeline, но оба model calls сейчас идут через один AIProviderGateway; это ещё не требуемое разделение на local decision и paid generation. Stage 7.4 локально транскрибирует речь через faster-whisper, но это STT, не decision-модель. Chat-only trigger также должен быть дополнен transcript-driven opportunities. Каноническая целевая схема описана в [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md). Stage 10.2 закрепил versioned API/job/event/context contracts, storage ownership, import/export/rollback и legacy route-consumer map: [Stage 10.2 contract specification](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). Runtime implementation ещё не начиналась. Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
 
 Краткий порядок:
 1. Stage 10.1 — inventory browser AI entry points и data owners — **завершён**.
-2. Stage 10.2 — Product API/job/data contracts — **следующий**.
-3. Stage 11–12 — local decision runtime + paid generation provider control plane и durable memory foundation.
+2. Stage 10.2 — Product API/job/data contracts — **документированы; финальная CI-проверка ожидается**.
+3. Stage 11–12 — local decision runtime + paid generation provider control plane и durable memory foundation — **следующие после acceptance Stage 10.2**.
 4. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
 5. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
 6. Stage 18–19 — browser AI removal и controlled production rollout.
@@ -72,6 +72,7 @@ Stage 10.1 inventory подтверждает смешанную архитек�
 - [Stage 9.4 — Multi-container Runtime failover and network chaos](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 - [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
+- [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md)
 
 ## Принятая часть — Stage 7.1
 
