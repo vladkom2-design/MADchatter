@@ -45,14 +45,14 @@ Local server decision model returns a positive respond/action decision + determi
     -> release image bytes on completion/error/cancel
 ```
 
-No image is captured for local silence, local decision failure, suppressed/no-provider-call decisions, non-vision paid generation models or when stream-image context is disabled. Capture is not periodic and no frame history is maintained.
+No image is captured for local silence, local decision failure or suppressed decisions. The target live-generation path is not started when the paid model lacks vision or stream-image capture is disabled; it does not silently drop the required frame. Capture is not periodic and no frame history is maintained.
 
 ### Coordinator
 
 A Runtime-owned Media Context Coordinator combines:
 - current Stage 7.1 metadata snapshot;
 - bounded recent transcript text from the current Runtime generation, available to the local decision model and to paid generation;
-- one optional frame produced only after local allow and attached only to this exact paid AI generation request;
+- one required current frame produced only after local allow and attached only to this exact paid live-generation request;
 - existing chat/application context.
 
 The coordinator must never include raw audio bytes or an image from a different stream id/session generation.
@@ -90,9 +90,9 @@ Transcript segment deduplication must handle overlapping inference windows and p
 | Storage | RAM only, tied to one provider request |
 | Cleanup | provider completion, error, timeout, cancellation, stream change or stop |
 
-Target ordering: the local decision model first allows a response; deterministic pre-generation gates then recheck STOP/auth/session/pacing; only then does capture run immediately before the paid generation request. It does not run on silence or local-model failure, and it is not a per-chat-event side effect. If frame capture fails, default behavior is text-only fallback and a safe error code. The paid generation provider must advertise vision support before any frame is fetched.
+Target ordering: the local decision model first allows a response; deterministic pre-generation gates then recheck STOP/auth/session/pacing; only then does capture run immediately before the paid generation request. It does not run on silence or local-model failure, and it is not a per-chat-event side effect. The target live flow requires the frame: capture failure prevents paid generation and send intent by default. A text-only fallback requires a separate explicit operator opt-in. The paid generation provider must advertise vision support before any frame is fetched.
 
-The Stage 7.4 implementation currently invokes frame capture after the existing Stage 6 non-silence/provider decision. That current decision still uses the shared configured AIProviderGateway; replacing it with the separate local decision runtime is a Stage 11/14 requirement, not a completed Stage 7 capability.
+The Stage 7.4 implementation currently invokes frame capture after the existing Stage 6 non-silence/provider decision. That current decision still uses the shared configured AIProviderGateway; replacing it with the separate local decision runtime is a Stage 11/14 requirement, not a completed Stage 7 capability. Current Stage 7.4 also degrades frame-capture failures to text-only generation; the target live path changes this to fail-closed unless the operator explicitly enables degraded mode.
 
 The provider receives the selected image as part of the one request. MADchatter does not create local screenshot history, VOD, image files, database records or object-storage copies. The AI provider's own retention/processing terms must be considered separately because the image leaves the MADchatter deployment for that request.
 
