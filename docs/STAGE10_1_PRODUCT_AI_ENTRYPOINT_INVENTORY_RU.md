@@ -2,8 +2,8 @@
 
 Дата аудита: **2026-12-02**  
 Рабочая ветка: **feature/server-foundation**  
-Проверенный HEAD до этого документа: **38abd8e488452bb528d726f3ec05f5c65dc3969f**  
-CI для проверенного HEAD: [GitHub Actions #273 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46776655877)
+HEAD до архитектурного уточнения: **0c09c2f12bdac8f5af7887db2fd893a7be52dcdb**  
+CI для HEAD до уточнения: [GitHub Actions #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
 
 Статус: **инвентаризация исходных AI/product flows завершена; runtime-код не менялся.** Это завершает deliverable Stage 10.1, но не весь Stage 10: API/data contracts и data-migration contracts остаются следующей работой Stage 10.2.
 
@@ -58,7 +58,13 @@ Twitch EventSub
     -> durable send intent / Runtime sender
 ~~~
 
-Но этот pipeline пока обрабатывает Twitch chat message events, использует Runtime environment provider config и ограниченный context. Его нельзя считать полной заменой browser AutoForge.
+Но этот pipeline пока обрабатывает Twitch chat message events и использует один Runtime-configured AIProviderGateway для обоих этапов: decision call и generation call. Отдельного local decision model runtime нет; transcript добавляется к chat-triggered context. Это нельзя считать целевой двухмодельной схемой или полной заменой browser AutoForge.
+
+### 2.1 Закреплённая целевая схема live AI
+
+Целевой поток вынесен в [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md): server EventSub chat + server-side Streamlink/FFmpeg/local faster-whisper transcript → bounded combined context → **local server decision model** → если silence — завершить без paid API/frame/send; если отвечать — one-shot screenshot → **paid generation model** с chat + transcript + frame → deterministic response policy → durable Twitch sender. Local model не видит screenshot и не пишет финальный текст. Paid model не принимает решение о необходимости ответа.
+
+Важно различать faster-whisper и local decision LLM: первый уже реализован как speech-to-text, второй пока отсутствует. Также текущий Stage 6 pipeline использует configured provider для decision и generation; это промежуточная реализация, которую необходимо заменить в Stage 11/14. Auto decision triggers должны поступать как от chat messages, так и от новых transcript segments; независимый transcript driver сейчас отсутствует.
 
 ## 3. Обозначения состояния
 
@@ -103,7 +109,7 @@ Twitch EventSub
 
 | Flow | Trigger / UI | Текущий путь | Состояние / целевая миграция |
 | --- | --- | --- | --- |
-| Server Stream Awareness / Media Worker | Server Runtime sees active own channel metadata/session; media flags are explicit opt-in | Accepted Stage 7.4: server Streamlink + FFmpeg, local faster-whisper, bounded timestamped transcript and one-shot frame provider. Raw PCM/JPEG are transient and not persisted. Transcript/frame currently join application context when a chat event triggers consumer | **Server foundation accepted.** No new media capture implementation is needed for base path; Stage 17 still needs independent transcript/visual opportunity events without a chat message |
+| Server Stream Awareness / Media Worker | Server Runtime sees active own channel metadata/session; media flags are explicit opt-in | Accepted Stage 7.4: server Streamlink + FFmpeg, local faster-whisper, bounded timestamped transcript and one-shot frame provider. Raw PCM/JPEG are transient and not persisted. Transcript/frame currently join application context when a chat event triggers consumer | **Media foundation accepted, decision architecture incomplete.** faster-whisper is STT only; Stage 11/14 must add a separate local decision LLM. Stage 17 must make transcript segments independent decision opportunities. Screenshot belongs only to paid generation after positive local decision |
 | Browser Deepgram transcription | User starts microphone/screen-audio capture in Forge UI | useDeepgramTranscription.ts records MediaRecorder audio and opens browser WebSocket to Deepgram using browser Deepgram API key; transcript goes to browser store | **Legacy browser STT/provider path.** Server media worker is intended owner-channel stream path. Remove direct Deepgram key/provider socket after browser STT path is retired; mic-only use needs separate explicit product decision |
 | Browser Whisper / Voice Commands | Voice command UI captures mic audio, segments it with MediaRecorder/VAD, then transcribes | whisper.ts uses browser transformers ONNX Whisper (WebGPU/WASM); useVoiceCommands() parses recognized text through deterministic voiceCommands parser and triggers UI actions | **Browser compute and audio ingress.** Voice commands are not an LLM conversation flow. If retained, keep microphone permission/capture as client input but move transcription to server or explicitly document an allowed local-only exception; do not make browser Whisper an unnoticed mandatory runtime |
 | Browser screen/window capture | ForgeLayout Capture control uses getDisplayMedia(video+audio), canvas/frame crop and optional screen-share audio transcription | Frames/visual tags and audioTranscript remain browser-fed context for Forge/AutoForge; not the Stage 7.4 Streamlink source | **Legacy path conflicting with target owner-stream capture design.** For the configured Twitch stream, use Stage 7.4 server capture. Manual image upload, if retained as a distinct user feature, must have a separate upload/context contract; don't preserve recurring browser screen capture as the authoritative live Twitch source |
@@ -145,11 +151,11 @@ The providerFallback.ts naming should not be interpreted as cross-provider autom
 
 ### Server provider path
 
-server/src/application/providerGateway.ts already implements a bounded provider gateway for OpenAI, OpenAI-compatible, Gemini, Anthropic and Ollama. But server/src/config/env.ts supplies AI_PROVIDER, AI_MODEL, AI_API_KEY, AI_BASE_URL and AI_TIMEOUT_MS at deployment level. Default provider is disabled and AI_APPLICATION_ENABLED is false by default.
+server/src/application/providerGateway.ts already implements a bounded provider gateway for OpenAI, OpenAI-compatible, Gemini, Anthropic and Ollama. But server/src/config/env.ts supplies one AI_PROVIDER/AI_MODEL/AI_API_KEY role at deployment level. The current ChannelDecisionGenerationPipeline uses this same gateway for both decision and generation. Ollama support in the generic gateway does not itself constitute a separate local decision runtime. The target needs a dedicated local decision adapter/config and a separate paid generation provider. Default provider is disabled and AI_APPLICATION_ENABLED is false by default.
 
 There is no owner-managed provider/model/key control plane in the current Dashboard API. The Dashboard application router exposes owner-scoped state and settings update for persona/participation/AI enabled; it does not yet expose Forge/Refine/Vision jobs, memory CRUD/retrieval, user provider credentials, Rules, Smart Replies or R34L management.
 
-## 7. Legacy root backend and proxy inventory
+### Legacy root backend and proxy inventory
 
 Помимо нового server package в репозитории сохраняется отдельный legacy backend: root file server.ts (Express + Vite middleware, 1 339 lines). Это не новый server/ package с PostgreSQL, Runtime leases, application pipeline и durable Twitch sender.
 
@@ -202,7 +208,7 @@ Legacy server.ts всё ещё объявляет:
 | --- | --- | --- |
 | Twitch ingress/session | Server-owned OAuth, EventSub, Helix/Runtime session and chat SSE | Keep as foundation; deprecate duplicate non-Twitch browser transports in target UI |
 | Twitch outbound delivery | Durable ordered sender, rate coordination, fenced ownership; browser app calls server sender for Twitch | Make all migrated feature commands use this same durable send lane and unified history/accounting |
-| Application decision | ChannelDecisionOutboxConsumer + ChannelDecisionGenerationPipeline + response policy | Full AutoForge behavior parity, browser context parity, triggers/cadence, memory/R34L/episodic, cancellation/settings changes and report/read models |
+| Application decision | ChannelDecisionOutboxConsumer + ChannelDecisionGenerationPipeline + response policy; current decision and generation calls both use the same configured AIProviderGateway | Separate local server decision runtime; paid generation only after local allow; chat + transcript triggers/cadence; full AutoForge context/memory/R34L/episodic parity, cancellation/settings and reports |
 | Provider gateway | Server-side gateway; env-configured | Owner-scoped provider settings, encrypted keys, key rotation, capabilities, provider health, pricing/budgets, test request/timeout/cancellation |
 | Stream metadata/media | Stage 7.1–7.4 accepted; Streamlink/FFmpeg/Whisper and on-demand frame | Independent transcript/visual opportunity trigger in Stage17; browser screen/deepgram/whisper duplicates retired or deliberately preserved as separate input types |
 | Durable memory | None of the browser AutoMemory stores currently have server equivalent | Stage12 schema, repos, services, retrieval, lifecycle, scopes, import/export |
@@ -222,6 +228,9 @@ These are contract topics to decide before implementation, not code TODOs claime
 - **Cancellation:** propagate from UI/owner/session changes through job, provider call, media capture and any not-yet-started send. Already-started Twitch network effects remain indeterminate according to existing sender semantics.
 - **Context snapshot:** define versioned server context inputs and freshness, provenance, truncation/token bounds. Never trust a client-supplied context as the authoritative source of channel/session/identity.
 - **Provider contract:** provider/model configured per owner with optional channel default/override; credentials never returned to client; explicit timeout, error taxonomy, capabilities, provider health, token usage and pricing/budget policy.
+- **Two-model routing:** separate local decision runtime from paid generation provider in schema, API, health, timeout/concurrency, telemetry and budgets. Autonomous event flow must never route its decision pass to the paid generation provider. No paid fallback when local gate is unavailable.
+- **Trigger contract:** Twitch chat messages and finalized timestamped transcript segments both create bounded decision opportunities; coalesce/fuse near-duplicate evidence and reject stale session/stream generations.
+- **Frame contract:** screenshot is fetched only after a positive local decision and is sent only to the paid vision-capable generation model with the same chat/transcript context; it is not input to local decision.
 - **Durable state:** Postgres as authority for settings, memory, rules, jobs, decisions and usage; Redis for coordination/short-lived queues only where designed; export/import/retention/delete semantics explicit.
 - **Delivery:** all manual/AI/Rules/Smart Reply sends use one existing Twitch durable sender lane; no separate browser Twitch transport.
 - **Feature rollout:** per-feature server/client parity, shadow comparison without sends, operator-approved active gate, kill switch and rollback; AI_APPLICATION_ENABLED remains default-off.
