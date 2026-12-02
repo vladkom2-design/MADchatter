@@ -6,6 +6,8 @@ Stage 5 перенёс Twitch OAuth, чтение чата и отправку �
 
 Stage 6 перенёс прикладной контур MADchatter на сервер. Runtime consumer собирает контекст канала, выполняет AI-решения и передаёт только разрешённые ответы в существующую Runtime Helix send queue. Slices 6.1–6.8 реализованы и приняты; браузер остаётся интерфейсом управления и отображения, а не владельцем AI pipeline или платформенных credentials.
 
+> **Архитектурное уточнение от 2026-12-02:** Stage 6 — принятый server foundation, но его decision/generation схема является промежуточной. В текущем ChannelDecisionGenerationPipeline два последовательных запроса — decision и generation — выполняются через один AIProviderGateway, то есть decision сейчас не является локальной моделью. Целевая схема требует отдельную небольшую local decision-модель на сервере и paid generation provider только после положительного local decision. Подробности и критерии: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md).
+
 ## 2. Архитектурные ограничения
 
 - EventSub/Helix credentials остаются в серверном Runtime и не передаются Dashboard.
@@ -245,7 +247,7 @@ This acceptance closes the context-assembly slice at that point in the roadmap. 
 
 ### Назначение и разделение ответственности
 
-§ChannelDecisionGenerationPipeline§ принимает уже собранный §ChannelContext§ и выполняет два независимых server-side model calls через §AIProviderGateway§:
+§ChannelDecisionGenerationPipeline§ принимает уже собранный §ChannelContext§ и выполняет два последовательных server-side model calls через один и тот же §AIProviderGateway§. Это разные prompts/outputs, но **не** две разные runtime/model роли:
 
 1. **Decision:** выбирает §deliberate_silence§, §short_reaction§, §emote_only§, §quick_followup§, §meta_observation§ или §full_forge§. Возвращает confidence, краткую причину, внутренний §responseIntent§, задержку до следующей оценки и ссылки на сообщения контекста.
 2. **Generation:** вызывается только для решения, отличного от silence. Получает контекст и внутреннее намерение, но не просит повторно принимать решение. Возвращает 1 готовый draft для обычного action либо до 3 candidates для §full_forge§.
@@ -273,7 +275,9 @@ Decision JSON строго валидируется (Zod strict schema):
 - §next_evaluation_ms§ 15,000..600,000;
 - до 5 уникальных evidence message IDs, каждый обязан присутствовать в собранном контексте.
 
-Generation JSON содержит от 1 до 3 уникальных непустых candidates, каждый до 500 символов. Для всех действий кроме §full_forge§ допускается ровно один candidate. Дополнительно отклоняются em dash и Unicode pictographic emoji в готовом тексте. Неизвестные/лишние JSON fields, пустой ответ, неверные action combinations и ссылки на внешние message IDs приводят к safe pipeline error без сохранения raw provider output.
+Generation JSON содержит от 1 до 3 уникальных непустых candidates, каждый до 500 символов.
+
+**Важно о целевой архитектуре:** описанный здесь Decision pass в текущей реализации также обращается к настроенному provider (возможна тарификация). Это не соответствует исходной целевой схеме, где Decision выполняет локальная модель внутри сервера, а этот paid Generation pass запускается только после её allow. Stage 11/14 должны заменить Decision gateway на отдельный local decision runtime. Нельзя считать текущие два вызова через один gateway уже реализованным двухмодельным разделением. Для всех действий кроме §full_forge§ допускается ровно один candidate. Дополнительно отклоняются em dash и Unicode pictographic emoji в готовом тексте. Неизвестные/лишние JSON fields, пустой ответ, неверные action combinations и ссылки на внешние message IDs приводят к safe pipeline error без сохранения raw provider output.
 
 Оба шага ограничивают output tokens и передают cancellation signal в gateway. Temperature для decision — 0.2, для generation — 0.7. Usage двух вызовов суммируется. Provider errors остаются ошибками gateway и не маскируются как успешное silence.
 
@@ -495,6 +499,8 @@ Live AI provider calls, production outbox consumption и реальные Twitch
 ### Цель и Runtime lifecycle
 
 Slice 6.7 подключает context assembler, decision/generation pipeline и response policy к durable PostgreSQL outbox. `ChannelDecisionOutboxConsumer` запускается для каждой успешно заявленной Runtime session; отдельный application process для MVP не нужен. Он опрашивает только `twitch.chat.message.received` текущего `channel_session` и generation.
+
+На этом этапе consumer не получает независимые transcript-finalized opportunities: речь стримера присоединяется к context при chat-triggered evaluation. Для исходной схемы Stage 14/17 должны добавить transcript-driven trigger, направляющий событие в тот же local decision gate. Пока такого trigger нет, тишина в чате может означать отсутствие новой оценки, даже если стример продолжает говорить.
 
 Consumer работает с batch size 1 и интервалом 1 секунду. Outbox claim использует PostgreSQL lease, `FOR UPDATE SKIP LOCKED`, ограниченные retries и dead-letter после 5 попыток. События старше 120 секунд не попадают в AI evaluation. Shutdown останавливает таймер, отменяет in-flight provider request, дожидается consumer idle и только затем закрывает send queue и Runtime transport.
 
