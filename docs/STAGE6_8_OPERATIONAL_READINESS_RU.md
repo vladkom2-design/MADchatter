@@ -6,6 +6,8 @@
 
 В Stage 6.7 есть цепочка outbox → context → decision/generation → response policy → durable send intent → Runtime Helix queue. Сейчас global AI off не вызывает provider, а enabled + channel opt-in допускает создание send intent по результату policy.
 
+> В текущем варианте Stage 6 decision и generation — два запроса через один configured paid/provider gateway. Это промежуточное поведение. Цель проекта — local server decision model для chat + streamer transcript и отдельный paid generation call только при allow; shadow telemetry в будущей реализации должна различать local decisions и paid generation usage.
+
 Перед полноценным live rollout нужен shadow mode: оценивать настоящие входящие события и policy без сообщений в Twitch. Оператору нужны реальные token totals и безопасные причины подавления, но не prompts, candidates и provider response bodies.
 
 ## 2. Mode contract
