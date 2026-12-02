@@ -61,6 +61,26 @@ export const webSessions = pgTable('web_sessions', {
   index('web_sessions_owner_expires_idx').on(table.ownerId, table.expiresAt),
 ]);
 
+export const ownerGenerationProviderConfigs = pgTable('owner_generation_provider_configs', {
+  ownerId: uuid('owner_id').primaryKey().references(() => appUsers.id, { onDelete: 'cascade' }),
+  provider: text('provider').$type<'openai' | 'openai-compatible' | 'gemini' | 'anthropic'>().notNull(),
+  model: text('model').notNull(),
+  baseUrl: text('base_url'),
+  apiKeyCiphertext: bytea('api_key_ciphertext').notNull(),
+  encryptionKeyVersion: text('encryption_key_version').notNull(),
+  visionEnabled: boolean('vision_enabled').notNull().default(false),
+  timeoutMs: integer('timeout_ms').notNull().default(45_000),
+  ...timestamps,
+}, (table) => [
+  index('owner_generation_provider_configs_updated_idx').on(table.updatedAt.desc()),
+  check('owner_generation_provider_configs_provider_check', sql`${table.provider} IN ('openai', 'openai-compatible', 'gemini', 'anthropic')`),
+  check('owner_generation_provider_configs_model_check', sql`length(btrim(${table.model})) BETWEEN 1 AND 200`),
+  check('owner_generation_provider_configs_key_version_check', sql`length(btrim(${table.encryptionKeyVersion})) BETWEEN 1 AND 64`),
+  check('owner_generation_provider_configs_secret_check', sql`octet_length(${table.apiKeyCiphertext}) BETWEEN 29 AND 4200`),
+  check('owner_generation_provider_configs_timeout_check', sql`${table.timeoutMs} BETWEEN 1000 AND 180000`),
+  check('owner_generation_provider_configs_base_url_check', sql`(${table.provider} = 'openai-compatible' AND ${table.baseUrl} IS NOT NULL AND length(btrim(${table.baseUrl})) BETWEEN 1 AND 2048) OR (${table.provider} <> 'openai-compatible' AND ${table.baseUrl} IS NULL)`),
+]);
+
 export const channels = pgTable('channels', {
   id: uuid('id').primaryKey().defaultRandom(),
   broadcasterId: text('broadcaster_id').notNull(),
@@ -381,4 +401,4 @@ export const runtimeWorkloadLeaseGrants = pgTable('runtime_workload_lease_grants
   check('runtime_workload_lease_revoked_check', sql.raw("(status = 'revoked' AND revoked_at IS NOT NULL) OR (status <> 'revoked' AND revoked_at IS NULL)")),
 ]);
 
-export const schema = { appUsers, twitchAccounts, webSessions, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+export const schema = { appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };

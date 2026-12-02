@@ -40,6 +40,9 @@ import { handleRuntimeControlRequest } from '../chat/runtime/runtimeControlServe
 import { PostgresTwitchChatSendDispatcher } from '../chat/runtime/postgresTwitchChatSendDispatcher.js';
 import type { TwitchChatSendInput } from '../chat/helixChatSender.js';
 import { AIProviderGateway } from '../application/providerGateway.js';
+import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
+import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
+import { decodeProviderSecretEncryptionKey } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
 import { ChannelStreamMediaCoordinator } from '../media/channelStreamMediaCoordinator.js';
@@ -181,14 +184,42 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
   );
 }
 
-function createApplicationGateway(): AIProviderGateway {
-  return new AIProviderGateway({
-    provider: env.AI_APPLICATION_ENABLED ? env.AI_PROVIDER : 'disabled',
-    model: env.AI_APPLICATION_ENABLED ? env.AI_MODEL : '',
-    ...(env.AI_APPLICATION_ENABLED && env.AI_API_KEY ? { apiKey: env.AI_API_KEY } : {}),
-    ...(env.AI_APPLICATION_ENABLED && env.AI_BASE_URL ? { baseUrl: env.AI_BASE_URL } : {}),
-    timeoutMs: env.AI_TIMEOUT_MS,
+const providerEncryptionKey = env.AI_PROVIDER_ENCRYPTION_KEY
+  ? decodeProviderSecretEncryptionKey(env.AI_PROVIDER_ENCRYPTION_KEY)
+  : null;
+const generationProviderRepository = providerEncryptionKey
+  ? new PostgresGenerationProviderRepository(
+      pool,
+      providerEncryptionKey,
+      env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
+      env.AI_PROVIDER_ALLOWED_HOST_LIST,
+    )
+  : null;
+
+function createDecisionModelGateway(): OllamaDecisionModelGateway {
+  return new OllamaDecisionModelGateway({
+    enabled: env.DECISION_RUNTIME_ENABLED,
+    baseUrl: env.DECISION_RUNTIME_URL,
+    model: env.DECISION_MODEL,
+    timeoutMs: env.DECISION_RUNTIME_TIMEOUT_MS,
   });
+}
+
+async function createApplicationGateway(twitchAccountId: string): Promise<{
+  gateway: AIProviderGateway;
+  visionEnabled: boolean;
+}> {
+  if (!env.AI_APPLICATION_ENABLED || !generationProviderRepository) {
+    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false };
+  }
+  const configured = await generationProviderRepository.loadForTwitchAccount(twitchAccountId);
+  if (!configured) {
+    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false };
+  }
+  return {
+    gateway: new AIProviderGateway(configured.configuration),
+    visionEnabled: env.AI_VISION_ENABLED && configured.visionEnabled,
+  };
 }
 
 function createStreamPublisher(): TwitchChatEventStreamPublisher {
@@ -491,17 +522,33 @@ async function startRuntimeSession(): Promise<void> {
             ),
           })
         : null;
+      const applicationDecisionModel = createDecisionModelGateway();
+      let applicationGeneration: { gateway: AIProviderGateway; visionEnabled: boolean };
+      try {
+        applicationGeneration = await createApplicationGateway(identity.twitchAccountId);
+      } catch (error) {
+        const errorCode = error instanceof Error && 'code' in error
+          ? String((error as { code: unknown }).code).replace(/[^a-z0-9_]/gi, '').slice(0, 80)
+          : 'generation_provider_configuration_unavailable';
+        logger.warn({ generation: identity.generation, errorCode }, 'Платный generation provider недоступен; автономные ответы заблокированы');
+        applicationGeneration = {
+          gateway: new AIProviderGateway({ provider: 'disabled', model: '' }),
+          visionEnabled: false,
+        };
+      }
       const applicationOutboxConsumer = new ChannelDecisionOutboxConsumer({
         pool,
         session: identity,
         workerId: 'application-' + workerId,
-        gateway: createApplicationGateway(),
+        decisionModel: applicationDecisionModel,
+        generationGateway: applicationGeneration.gateway,
         maxEventAgeMs: 120_000,
         batchSize: 1,
         leaseMs: 240_000,
         deliveryMode: env.AI_APPLICATION_MODE,
         ...(streamMediaCoordinator ? { streamMediaProvider: streamMediaCoordinator } : {}),
-        visionEnabled: env.AI_VISION_ENABLED,
+        visionEnabled: applicationGeneration.visionEnabled,
+        allowTextOnlyDegradedMode: env.AI_ALLOW_TEXT_ONLY_DEGRADED_MODE,
       });
       const streamMetadataPoller = new ChannelStreamMetadataPoller({
         intervalMs: STREAM_METADATA_POLL_MS,

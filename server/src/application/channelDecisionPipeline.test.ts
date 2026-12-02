@@ -257,15 +257,19 @@ test('manual quiet and direct-only require an explicit bot mention or a reply to
 });
 
 test('disabled paid generation and pre-cancelled work never make a model request', async () => {
-  const disabled = makeGateway([], false);
-  const disabledResult = await new ChannelDecisionGenerationPipeline(disabled.gateway).process(makeContext());
+  const disabled = makeGateway([], { generationConfigured: false });
+  const disabledResult = await new ChannelDecisionGenerationPipeline(
+    disabled.gateway.decisionModel, disabled.gateway.generationGateway,
+  ).process(makeContext());
   assert.equal(disabledResult.skipReason, 'provider_disabled');
   assert.equal(disabled.requests.length, 0);
 
   const cancelled = makeGateway([]);
   const controller = new AbortController();
   controller.abort();
-  const cancelledResult = await new ChannelDecisionGenerationPipeline(cancelled.gateway).process(
+  const cancelledResult = await new ChannelDecisionGenerationPipeline(
+    cancelled.gateway.decisionModel, cancelled.gateway.generationGateway,
+  ).process(
     makeContext(),
     controller.signal,
   );

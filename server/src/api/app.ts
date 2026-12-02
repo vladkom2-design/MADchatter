@@ -15,6 +15,10 @@ import { TwitchAccountRepository } from '../auth/twitchAccountRepository.js';
 import { createTwitchAuthRouter } from '../auth/router.js';
 import { createDashboardChatRouter } from '../chat/dashboardChatRouter.js';
 import { createDashboardApplicationRouter } from '../application/dashboardApplicationRouter.js';
+import { createGenerationProviderRouter } from '../application/generationProviderRouter.js';
+import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
+import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
+import { decodeProviderSecretEncryptionKey } from '../auth/providerSecretCrypto.js';
 
 export function createApiApp() {
   const app = express();
@@ -50,6 +54,24 @@ export function createApiApp() {
       return typeof result === 'number' || typeof result === 'string' ? result : 0;
     },
   };
+
+  const providerEncryptionKey = env.AI_PROVIDER_ENCRYPTION_KEY
+    ? decodeProviderSecretEncryptionKey(env.AI_PROVIDER_ENCRYPTION_KEY)
+    : null;
+  const generationProviderRepository = providerEncryptionKey
+    ? new PostgresGenerationProviderRepository(
+        pool,
+        providerEncryptionKey,
+        env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
+        env.AI_PROVIDER_ALLOWED_HOST_LIST,
+      )
+    : null;
+  const decisionModelGateway = new OllamaDecisionModelGateway({
+    enabled: env.DECISION_RUNTIME_ENABLED,
+    baseUrl: env.DECISION_RUNTIME_URL,
+    model: env.DECISION_MODEL,
+    timeoutMs: env.DECISION_RUNTIME_TIMEOUT_MS,
+  });
 
   const sessionRepository = new BrowserSessionRepository(db, { ttlDays: env.SESSION_TTL_DAYS });
   const authRouter = createTwitchAuthRouter({
@@ -96,6 +118,20 @@ export function createApiApp() {
     dashboardOrigin,
     runtimeInternalUrl: env.RUNTIME_INTERNAL_URL,
     runtimeControlToken: env.RUNTIME_CONTROL_TOKEN,
+  }));
+  app.use(createGenerationProviderRouter({
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
+    generationProviderRepository,
+    allowedHosts: env.AI_PROVIDER_ALLOWED_HOST_LIST,
+    checkDecisionRuntime: (signal) => decisionModelGateway.checkHealth(signal),
+    decisionRuntimeEnabled: env.DECISION_RUNTIME_ENABLED,
+    decisionModel: env.DECISION_MODEL,
   }));
   app.use(createDashboardApplicationRouter({
     pool,

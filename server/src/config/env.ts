@@ -27,6 +27,14 @@ const envSchema = z.object({
   MEDIA_WORKER_URL: z.string().url().default('http://media-worker:8090'),
   MEDIA_WORKER_CONTROL_TOKEN: z.string().default(''),
   AI_VISION_ENABLED: booleanFromEnv,
+  AI_ALLOW_TEXT_ONLY_DEGRADED_MODE: booleanFromEnv,
+  AI_PROVIDER_ENCRYPTION_KEY: z.string().default(''),
+  AI_PROVIDER_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).max(64).default('v1'),
+  AI_PROVIDER_ALLOWED_HOSTS: z.string().default(''),
+  DECISION_RUNTIME_ENABLED: booleanFromEnv,
+  DECISION_RUNTIME_URL: z.string().url().default('http://decision-model:11434'),
+  DECISION_MODEL: z.string().trim().min(1).max(200).default('qwen3:1.7b'),
+  DECISION_RUNTIME_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(12_000),
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
   TOKEN_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).default('v1'),
   SESSION_COOKIE_NAME: z.string().trim().min(1).default('madchatter_session'),
@@ -42,7 +50,7 @@ const envSchema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(180_000).default(45_000),
 });
 
-export type AppConfig = z.infer<typeof envSchema> & { CORS_ORIGIN_LIST: string[] };
+export type AppConfig = z.infer<typeof envSchema> & { CORS_ORIGIN_LIST: string[]; AI_PROVIDER_ALLOWED_HOST_LIST: string[] };
 
 export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const validation = envSchema.safeParse(source);
@@ -88,6 +96,22 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   )) {
     throw new Error('Для Twitch media нужны включённый EventSub, TWITCH_MEDIA_EXTRACTION_CONFIRMED=true и отдельный MEDIA_WORKER_CONTROL_TOKEN длиной не менее 32 символов.');
   }
+  if (parsed.DECISION_RUNTIME_ENABLED) {
+    if (!parsed.DECISION_MODEL.trim()) throw new Error('Для DECISION_RUNTIME_ENABLED=true требуется DECISION_MODEL.');
+  }
+  let decisionRuntimeUrl: URL;
+  try { decisionRuntimeUrl = new URL(parsed.DECISION_RUNTIME_URL); }
+  catch { throw new Error('DECISION_RUNTIME_URL должен быть корректным абсолютным URL.'); }
+  if (!['http:', 'https:'].includes(decisionRuntimeUrl.protocol) ||
+      decisionRuntimeUrl.username || decisionRuntimeUrl.password ||
+      decisionRuntimeUrl.search || decisionRuntimeUrl.hash ||
+      (decisionRuntimeUrl.protocol === 'http:' &&
+       !['decision-model', 'localhost', '127.0.0.1', '[::1]'].includes(decisionRuntimeUrl.hostname.toLowerCase()))) {
+    throw new Error('DECISION_RUNTIME_URL должен быть внутренним HTTP(S) URL без credentials, query и fragment.');
+  }
+  if (parsed.SERVICE_NAME === 'madchatter-runtime' && parsed.AI_APPLICATION_ENABLED && !parsed.DECISION_RUNTIME_ENABLED) {
+    throw new Error('Для AI_APPLICATION_ENABLED=true в Runtime требуется DECISION_RUNTIME_ENABLED=true.');
+  }
   if (parsed.AI_VISION_ENABLED && !parsed.TWITCH_MEDIA_ENABLED) {
     throw new Error('Для AI_VISION_ENABLED=true требуется TWITCH_MEDIA_ENABLED=true.');
   }
@@ -100,9 +124,6 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
       (mediaWorkerUrl.protocol === 'http:' &&
        !['media-worker', 'localhost', '127.0.0.1', '[::1]'].includes(mediaWorkerUrl.hostname.toLowerCase()))) {
     throw new Error('MEDIA_WORKER_URL должен быть внутренним HTTP(S) URL без credentials, query и fragment.');
-  }
-  if (parsed.SERVICE_NAME === 'madchatter-runtime' && parsed.AI_APPLICATION_ENABLED && parsed.AI_PROVIDER === 'disabled') {
-    throw new Error('Для AI_APPLICATION_ENABLED=true в Runtime требуется AI_PROVIDER.');
   }
   if (parsed.AI_PROVIDER !== 'disabled' && !parsed.AI_MODEL) {
     throw new Error('Для включённого AI_PROVIDER требуется AI_MODEL.');
@@ -130,13 +151,43 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
       (parsed.RUNTIME_CONTROL_TOKEN.trim().length < 32 || parsed.RUNTIME_CONTROL_TOKEN.startsWith('replace-'))) {
     throw new Error('В production API и Runtime нужен RUNTIME_CONTROL_TOKEN длиной не менее 32 символов.');
   }
+  let providerEncryptionKey: Buffer | null = null;
+  if (parsed.AI_PROVIDER_ENCRYPTION_KEY) {
+    providerEncryptionKey = Buffer.from(parsed.AI_PROVIDER_ENCRYPTION_KEY, 'base64');
+    if (providerEncryptionKey.length !== 32 ||
+        providerEncryptionKey.toString('base64') !== parsed.AI_PROVIDER_ENCRYPTION_KEY) {
+      throw new Error('AI_PROVIDER_ENCRYPTION_KEY должен быть Base64-кодированным ключом ровно из 32 байт.');
+    }
+  }
+  if (providerEncryptionKey && parsed.TOKEN_ENCRYPTION_KEY) {
+    const twitchEncryptionKey = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
+    if (twitchEncryptionKey.equals(providerEncryptionKey)) {
+      throw new Error('AI_PROVIDER_ENCRYPTION_KEY должен отличаться от TOKEN_ENCRYPTION_KEY.');
+    }
+  }
+  const providerAllowedHosts = parsed.AI_PROVIDER_ALLOWED_HOSTS.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
+  if (new Set(providerAllowedHosts).size !== providerAllowedHosts.length ||
+      providerAllowedHosts.some((host) => {
+        try {
+          const parsedHost = new URL('https://' + host);
+          return parsedHost.hostname !== host || parsedHost.host !== host || parsedHost.pathname !== '/' ||
+            parsedHost.search !== '' || parsedHost.hash !== '';
+        } catch { return true; }
+      })) {
+    throw new Error('AI_PROVIDER_ALLOWED_HOSTS должен содержать уникальные hostname без схемы, порта или пути.');
+  }
+  if (parsed.NODE_ENV === 'production' && parsed.AI_APPLICATION_ENABLED &&
+      ['madchatter-api', 'madchatter-runtime'].includes(parsed.SERVICE_NAME) &&
+      !providerEncryptionKey) {
+    throw new Error('Для включённого серверного AI в production обязателен отдельный AI_PROVIDER_ENCRYPTION_KEY.');
+  }
   if (parsed.TOKEN_ENCRYPTION_KEY) {
     const decoded = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
     if (decoded.length !== 32 || decoded.toString('base64') !== parsed.TOKEN_ENCRYPTION_KEY) {
       throw new Error('TOKEN_ENCRYPTION_KEY должен быть Base64-кодированным ключом ровно из 32 байт.');
     }
   }
-  return { ...parsed, CORS_ORIGIN_LIST: corsOrigins };
+  return { ...parsed, CORS_ORIGIN_LIST: corsOrigins, AI_PROVIDER_ALLOWED_HOST_LIST: providerAllowedHosts };
 }
 
 export const env = parseEnv();
