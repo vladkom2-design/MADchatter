@@ -213,11 +213,17 @@ test('Stage 11 owner generation provider migration and Drizzle schema protect en
   assert.ok(sql.includes('encryption_key_version TEXT NOT NULL'));
   assert.ok(sql.includes('vision_enabled BOOLEAN NOT NULL DEFAULT FALSE'));
   assert.ok(sql.includes('timeout_ms INTEGER NOT NULL DEFAULT 45000'));
+  assert.ok(sql.includes("health_state TEXT NOT NULL DEFAULT 'not_checked'"));
+  assert.ok(sql.includes('health_checked_at TIMESTAMPTZ'));
+  assert.ok(sql.includes('last_safe_error_code TEXT'));
+
   assert.ok(sql.includes('owner_generation_provider_configs_updated_idx'));
 
   assert.ok(drizzleSchema.includes("pgTable('owner_generation_provider_configs'"));
   assert.ok(drizzleSchema.includes("apiKeyCiphertext: bytea('api_key_ciphertext')"));
   assert.ok(drizzleSchema.includes("ownerId: uuid('owner_id').primaryKey()"));
   assert.ok(drizzleSchema.includes("check('owner_generation_provider_configs_secret_check'"));
+  assert.ok(drizzleSchema.includes("check('owner_generation_provider_configs_health_state_check'"));
+  assert.ok(drizzleSchema.includes("check('owner_generation_provider_configs_health_error_check'"));
   assert.ok(drizzleSchema.includes('ownerGenerationProviderConfigs'));
 });

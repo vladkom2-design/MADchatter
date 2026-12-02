@@ -18,18 +18,7 @@ CREATE TABLE owner_generation_provider_configs (
     CHECK (health_state IN ('not_checked', 'ready', 'unavailable')),
   health_checked_at TIMESTAMPTZ,
   last_safe_error_code TEXT
-    CHECK (last_safe_error_code IS NULL OR last_safe_error_code ~ '^[a-zA-Z0-9_]{1,80}
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CHECK (
-    (provider = 'openai-compatible' AND base_url IS NOT NULL AND length(btrim(base_url)) BETWEEN 1 AND 2048)
-    OR
-    (provider <> 'openai-compatible' AND base_url IS NULL)
-  )
-);
-
-CREATE INDEX owner_generation_provider_configs_updated_idx
-  ON owner_generation_provider_configs(updated_at DESC);
-),
+    CHECK (last_safe_error_code IS NULL OR length(last_safe_error_code) BETWEEN 1 AND 80),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CHECK (
