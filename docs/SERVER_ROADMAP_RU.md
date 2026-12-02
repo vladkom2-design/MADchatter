@@ -29,8 +29,8 @@ Stage 10.2 acceptance: [CI #46789176227 — success](https://github.com/vladkom2
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Streamlink остаётся ручным opt-in для собственного канала и на риск оператора, а не ожидает отдельного разрешения Twitch |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
-| 11 | Server AI model control plane | **Core implementation внесена; CI final HEAD и deployment smoke ещё проверяются** — private Ollama decision runtime, owner-scoped paid generation, encrypted provider keyring/rotation и health API |
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
+| 11 | Server AI model control plane | **Core implementation внесена; CI final HEAD и deployment smoke ещё проверяются** — private Ollama decision runtime, owner-scoped paid generation, encrypted provider keyring/rotation и health API |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 

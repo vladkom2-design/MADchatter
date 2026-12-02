@@ -304,7 +304,7 @@ Stage 9.3e adds a PostgreSQL durable sender lane shared by manual Dashboard and 
 
 Acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971) on code HEAD `13015d9182353d620c133760b5214e6224db6012`: 261/261 Server unit tests; 22/22 PostgreSQL/Redis integration tests; typecheck/build; Docker/Compose; migration 0009 apply and idempotent rerun; nine migrations and seventeen Foundation tables; API/Runtime readiness and aggregate validation. No real Twitch message or external AI provider request is made in CI. See [Stage 9.3e implementation record](../docs/STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md).
 
-Full Stage 9.4 acceptance is still open: no multi-container Runtime deployment or true network partition/blackhole test yet. Multiple sender owners and active-active Runtime remain disabled until the remaining multi-container/network chaos matrix is accepted.
+Stage 9.4 failover/chaos acceptance is complete and recorded in the Server Roadmap. Active-active Runtime and multiple production sender owners remain disabled by design; acceptance of process failover does not enable active-active production operation.
 
 
 ## Stage 11 — server-local decision model and paid generation
