@@ -7,7 +7,7 @@ import {
   OllamaDecisionModelGateway,
 } from './decisionModelGateway.js';
 
-function captureFetch(payload: unknown, capture: { url?: string; init?: RequestInit }, status = 200): typeof fetch {
+function captureFetch(payload: unknown, capture: { url?: string; init: RequestInit | undefined }, status = 200): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     capture.url = String(input);
     capture.init = init;
@@ -64,7 +64,7 @@ test('local decision adapter calls the private Ollama chat endpoint using a stri
 });
 
 test('local decision adapter never accepts a screenshot or other untyped media field', async () => {
-  const capture: { url?: string; init?: RequestInit } = {};
+  const capture: { url?: string; init: RequestInit | undefined } = {};
   const gateway = new OllamaDecisionModelGateway({
     enabled: true, baseUrl: 'http://decision-model:11434', model: 'qwen3:1.7b',
   }, { fetchImpl: captureFetch(validResponse, capture) });
