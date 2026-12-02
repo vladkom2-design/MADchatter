@@ -14,7 +14,8 @@ export type ResponsePolicyReason =
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
   | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost'
-  | 'channel_ai_disabled' | 'provider_disabled' | 'evaluation_rate_limit' | 'shadow_mode';
+  | 'channel_ai_disabled' | 'provider_disabled' | 'decision_runtime_disabled'
+  | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode';
 
 export type ResponsePolicyEvaluation =
   | { status: 'suppressed'; reasonCode: ResponsePolicyReason; action: string; confidence: number }

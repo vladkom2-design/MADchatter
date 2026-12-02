@@ -384,13 +384,13 @@ export class ChannelDecisionGenerationPipeline {
     }
 
     let image: AIProviderImage | undefined;
-    const visionExpected = this.visionEnabled && context.streamMetadata.availability !== 'offline';
+    const visionExpected = context.streamMetadata.availability !== 'offline';
     if (visionExpected) {
       if (signal?.aborted) return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
       const streamId = context.streamMetadata.availability === 'live'
         ? context.streamMetadata.streamId : null;
       try {
-        image = streamId && this.captureFrame
+        image = this.visionEnabled && streamId && this.captureFrame
           ? (await this.captureFrame(context, signal) ?? undefined)
           : undefined;
       } catch {

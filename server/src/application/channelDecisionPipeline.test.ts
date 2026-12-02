@@ -9,7 +9,6 @@ import {
   type ChannelGenerationGateway,
 } from './channelDecisionPipeline.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
-import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { AIProviderImage, AIProviderResult } from './providerGateway.js';
 
 function makeContext(overrides: {
@@ -475,9 +474,14 @@ test('vision capture is skipped for silence, offline metadata and disabled visio
   assert.equal(frameCalls, 0);
 
   const disabled = makeGateway([decision(), generation()]);
-  await new ChannelDecisionGenerationPipeline(disabled.gateway.decisionModel, disabled.gateway.generationGateway, {
-    visionEnabled: false, captureFrame,
-  }).process(makeContext({ liveStream: true }));
+  const noVisionResult = await new ChannelDecisionGenerationPipeline(
+    disabled.gateway.decisionModel,
+    disabled.gateway.generationGateway,
+    { visionEnabled: false, captureFrame },
+  ).process(makeContext({ liveStream: true }));
+  assert.equal(noVisionResult.status, 'skipped');
+  assert.equal(noVisionResult.skipReason, 'vision_frame_unavailable');
+  assert.equal(disabled.requests.length, 1, 'live generation must not continue as text-only when vision is disabled');
   assert.equal(frameCalls, 0);
 });
 
