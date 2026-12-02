@@ -4,9 +4,9 @@
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
-Stage 10.2 contract draft: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md); final documentation CI pending
+Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
 
-**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Stage 10.1 принят; Stage 10.2 contract document подготовлен, финальная документационная CI-проверка ещё ожидается.
+**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Stage 10.1 и Stage 10.2 (API/data contracts) приняты как документационные deliverables; runtime migration ещё не начиналась.
 
 ## Зафиксированные границы проекта
 
@@ -78,11 +78,11 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 ## 3. Целевой порядок работ
 
-Stage 10.1 inventory принят, Stage 10.2 contract specification подготовлен и ожидает финальный docs CI. Этапы 11–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
+Stage 10.1 inventory и Stage 10.2 contract specification приняты по документации/CI. Этапы 11–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
 
 | Этап | Результат | Зависимости | Приоритет |
 | --- | --- | --- | --- |
-| **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | P0 — Stage 10.1 принят; Stage 10.2 contract document подготовлен, финальный docs CI pending |
+| **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
 | **11 — Server AI model control plane** | Отдельный local decision runtime + paid generation provider configuration, encrypted key storage, provider health, capabilities, usage/budgets | 10 | P1 — следующий после Stage 10.2 acceptance |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | P1 |
 | **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
@@ -103,7 +103,7 @@ Stage 10.1 inventory принят, Stage 10.2 contract specification подго�
 
 Задачи:
 - **Stage 10.1 — Product AI Entry-Point Inventory (принят 2026-12-02):** зафиксировать все browser AI/product entry points, triggers, inputs/context, provider/model, storage, side effects, UI surfaces, cancellation/retry behavior, tests и владельцев source of truth. Результат: [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md).
-- **Stage 10.2 — Product API and data contracts (contract draft подготовлен):** [полная спецификация v1](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md) определяет owner/channel scope, API conventions, idempotency, operation lifecycle, local-decision/paid-generation model contracts, chat/transcript triggers, context snapshots, storage boundaries, migration/import/export, route-consumer map и feature dispositions. Runtime implementation и migrations не входят в этот deliverable; финальный docs CI ожидается.
+- **Stage 10.2 — Product API and Data Contracts (принят 2026-12-02):** [полная спецификация v1](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md) определяет owner/channel scope, API conventions, idempotency, operation lifecycle, local-decision/paid-generation model contracts, chat/transcript triggers, context snapshots, storage boundaries, migration/import/export, route-consumer map, historical backlog reconciliation и feature dispositions. [Documentation CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227). Runtime implementation и migrations не входят в этот deliverable.
 - Определить data migration strategy для IndexedDB/Zustand: versioning, export/import, retryable import, dedupe, backup, verification and rollback. Не удалять browser DB/keys до принятого server replacement и подтверждённого import.
 - Провести повторную проверку старых backlog-заметок 2026-09-15, чтобы не переносить уже закрытые проблемы и не пропустить действительно оставшиеся.
 
@@ -131,7 +131,7 @@ Acceptance:
 
 В ней зафиксированы public/private API conventions, HttpOnly owner scope, request IDs/idempotency, job/cancellation/indeterminate lifecycle, разделённые local-decision и paid-generation invocation contracts, chat/transcript/opportunity event schemas, server-authoritative context и limits, Postgres/Redis ownership, future persistence entities, secret/usage telemetry, resumable import/export/rollback, legacy root route-consumer map и decisions по multi-bot/Friend Trial/TTS/Local Bridge/manual image input.
 
-Документ намеренно не создаёт migrations/endpoints и не меняет runtime. Статус принятия Stage 10.2 будет обновлён после успешной документационной CI-проверки финального HEAD.
+Документ намеренно не создаёт migrations/endpoints и не меняет runtime. Stage 10.2 закрывает contract design; следующие этапы реализуют эти контракты в server runtime.
 
 ### Stage 11 — Server AI model control plane: local decision runtime + paid generation provider
 
@@ -380,9 +380,9 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Следующие этапы после acceptance Stage 10.2 — Stage 11 и Stage 12.**
+**Следующие рабочие этапы — Stage 11 и Stage 12.**
 
-Stage 10.1 inventory и Stage 10.2 contract specification подготовлены и связаны с roadmap. Финальная CI-проверка документационного checkpoint ещё ожидается. После неё Stage 11 реализует отдельный local decision runtime + paid generation provider control plane, а Stage 12 — durable memory foundation. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию feature cutover не начинать в обход согласованных contracts.
+Stage 10.1 inventory и Stage 10.2 contract specification приняты и связаны с roadmap. Stage 11 реализует отдельный local decision runtime + paid generation provider control plane, а Stage 12 — durable memory foundation. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию feature cutover выполнять строго по согласованным contracts.
 
 ## 8. Принципы выполнения миграции
 
