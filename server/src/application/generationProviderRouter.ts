@@ -7,6 +7,7 @@ import {
   parseGenerationProviderInput,
   type GenerationProviderInput,
   type GenerationProviderReadModel,
+  type GenerationProviderHealthResult,
   type PostgresGenerationProviderRepository,
 } from './generationProviderRepository.js';
 import type { DecisionRuntimeHealth } from './decisionModelGateway.js';
@@ -18,6 +19,7 @@ export interface GenerationProviderRouterOptions {
   sessionCookie: SessionCookieConfig;
   dashboardOrigin: string;
   generationProviderRepository: PostgresGenerationProviderRepository | null;
+  checkGenerationProvider: (ownerId: string) => Promise<GenerationProviderHealthResult>;
   allowedHosts: readonly string[];
   checkDecisionRuntime: (signal?: AbortSignal) => Promise<DecisionRuntimeHealth>;
   decisionRuntimeEnabled: boolean;
@@ -142,6 +144,32 @@ export function createGenerationProviderRouter(options: GenerationProviderRouter
       } satisfies GenerationProviderReadModel);
     } catch {
       sendError(res, 503, 'generation_provider_delete_unavailable', 'Не удалось удалить конфигурацию генерации.');
+    }
+  });
+
+  router.post('/api/v1/ai/generation-provider/check', async (req: Request, res: Response) => {
+    noStore(res);
+    if (req.header('origin') !== options.dashboardOrigin) {
+      sendError(res, 403, 'origin_not_allowed', 'Origin не разрешён.');
+      return;
+    }
+    try {
+      const owner = await resolveOwner(req, options);
+      if (!owner) {
+        sendError(res, 401, 'unauthenticated', 'Требуется авторизация.');
+        return;
+      }
+      if (!options.generationProviderRepository) {
+        sendError(res, 503, 'provider_encryption_unavailable', 'Серверное хранилище ключей платного провайдера не настроено.');
+        return;
+      }
+      const result = await options.checkGenerationProvider(owner.ownerId);
+      res.status(result.state === 'not_configured' ? 409 : 200).json({
+        schemaVersion: 1,
+        ...result,
+      });
+    } catch {
+      sendError(res, 503, 'generation_provider_check_unavailable', 'Не удалось выполнить проверку платного провайдера.');
     }
   });
 

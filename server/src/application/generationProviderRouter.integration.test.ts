@@ -75,6 +75,17 @@ test('generation provider API is owner-scoped, write-only and stores only authen
       dashboardOrigin: origin,
       generationProviderRepository: repository,
       allowedHosts: ['api.generation-provider.test'],
+      checkGenerationProvider: async (checkedOwnerId) => {
+        await repository.recordHealth(checkedOwnerId, 'ready', null);
+        return {
+          state: 'ready',
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          checkedAt: new Date().toISOString(),
+          lastSafeErrorCode: null,
+          usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+        };
+      },
       checkDecisionRuntime: async () => ({
         state: 'ready',
         model: 'qwen3:1.7b',
@@ -133,6 +144,7 @@ test('generation provider API is owner-scoped, write-only and stores only authen
     assert.equal(saved.capabilities.vision, true);
     assert.equal('apiKey' in saved, false);
     assert.equal('api_key_ciphertext' in saved, false);
+    assert.equal(saved.health.state, 'not_checked');
 
     const stored = await pool.query<{ api_key_ciphertext: Buffer }>(
       'SELECT api_key_ciphertext FROM owner_generation_provider_configs WHERE owner_id = $1',
@@ -167,6 +179,26 @@ test('generation provider API is owner-scoped, write-only and stores only authen
       }),
     });
     assert.equal(invalidCompatible.status, 400);
+
+    const providerCheck = await fetch(baseUrl + '/api/v1/ai/generation-provider/check', {
+      method: 'POST',
+      headers: { Origin: origin, Cookie: cookiePair(ownerSecret) },
+    });
+    assert.equal(providerCheck.status, 200);
+    const providerCheckState = await providerCheck.json() as Record<string, any>;
+    assert.equal(providerCheckState.state, 'ready');
+    assert.equal(providerCheckState.model, 'gpt-4.1-mini');
+    assert.deepEqual(providerCheckState.usage, { inputTokens: 4, outputTokens: 2, totalTokens: 6 });
+    assert.equal('apiKey' in providerCheckState, false);
+    assert.equal('url' in providerCheckState, false);
+
+    const refreshedState = await fetch(baseUrl + '/api/v1/ai/generation-provider', {
+      headers: { Origin: origin, Cookie: cookiePair(ownerSecret) },
+    });
+    const refreshedProvider = await refreshedState.json() as Record<string, any>;
+    assert.equal(refreshedProvider.health.state, 'ready');
+    assert.ok(refreshedProvider.health.checkedAt);
+    assert.equal(refreshedProvider.health.lastSafeErrorCode, null);
 
     const decisionRuntime = await fetch(baseUrl + '/api/v1/ai/decision-runtime', {
       headers: { Origin: origin, Cookie: cookiePair(ownerSecret) },

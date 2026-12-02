@@ -14,6 +14,22 @@ CREATE TABLE owner_generation_provider_configs (
   vision_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   timeout_ms INTEGER NOT NULL DEFAULT 45000
     CHECK (timeout_ms BETWEEN 1000 AND 180000),
+  health_state TEXT NOT NULL DEFAULT 'not_checked'
+    CHECK (health_state IN ('not_checked', 'ready', 'unavailable')),
+  health_checked_at TIMESTAMPTZ,
+  last_safe_error_code TEXT
+    CHECK (last_safe_error_code IS NULL OR last_safe_error_code ~ '^[a-zA-Z0-9_]{1,80}
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (
+    (provider = 'openai-compatible' AND base_url IS NOT NULL AND length(btrim(base_url)) BETWEEN 1 AND 2048)
+    OR
+    (provider <> 'openai-compatible' AND base_url IS NULL)
+  )
+);
+
+CREATE INDEX owner_generation_provider_configs_updated_idx
+  ON owner_generation_provider_configs(updated_at DESC);
+),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CHECK (

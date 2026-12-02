@@ -16,6 +16,8 @@ export interface GenerationProviderInput {
   timeoutMs: number;
 }
 
+export type GenerationProviderHealthState = 'unknown' | 'not_checked' | 'ready' | 'unavailable';
+
 export interface GenerationProviderReadModel {
   schemaVersion: 1;
   configured: boolean;
@@ -24,9 +26,22 @@ export interface GenerationProviderReadModel {
   baseUrl: string | null;
   capabilities: { json: boolean; vision: boolean };
   credentialVersion: string | null;
-  health: { state: 'unknown'; checkedAt: null; lastSafeErrorCode: null };
+  health: {
+    state: GenerationProviderHealthState;
+    checkedAt: string | null;
+    lastSafeErrorCode: string | null;
+  };
   timeoutMs: number | null;
   updatedAt: string | null;
+}
+
+export interface GenerationProviderHealthResult {
+  state: 'not_configured' | 'ready' | 'unavailable';
+  provider: GenerationProviderName | null;
+  model: string | null;
+  checkedAt: string;
+  lastSafeErrorCode: string | null;
+  usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null;
 }
 
 export interface LoadedGenerationProvider {
@@ -114,10 +129,14 @@ export class PostgresGenerationProviderRepository {
       encryption_key_version: string;
       vision_enabled: boolean;
       timeout_ms: number;
+      health_state: GenerationProviderHealthState;
+      health_checked_at: Date | string | null;
+      last_safe_error_code: string | null;
       updated_at: Date | string;
     }>(
       `SELECT provider, model, base_url, encryption_key_version,
-              vision_enabled, timeout_ms, updated_at
+              vision_enabled, timeout_ms, health_state, health_checked_at,
+              last_safe_error_code, updated_at
          FROM owner_generation_provider_configs
         WHERE owner_id = $1`,
       [ownerId],
@@ -131,7 +150,11 @@ export class PostgresGenerationProviderRepository {
       baseUrl: row?.base_url ?? null,
       capabilities: { json: true, vision: row?.vision_enabled ?? false },
       credentialVersion: row?.encryption_key_version ?? null,
-      health: { state: 'unknown', checkedAt: null, lastSafeErrorCode: null },
+      health: {
+        state: row ? row.health_state : 'unknown',
+        checkedAt: row?.health_checked_at ? new Date(row.health_checked_at).toISOString() : null,
+        lastSafeErrorCode: row?.last_safe_error_code ?? null,
+      },
       timeoutMs: row?.timeout_ms ?? null,
       updatedAt: row ? new Date(row.updated_at).toISOString() : null,
     };
@@ -174,24 +197,30 @@ export class PostgresGenerationProviderRepository {
     );
   }
 
+  async recordHealth(
+    ownerId: string,
+    state: Exclude<GenerationProviderHealthState, 'unknown' | 'not_checked'>,
+    safeErrorCode: string | null,
+  ): Promise<void> {
+    const code = safeErrorCode && /^[a-z0-9_]{1,80}$/i.test(safeErrorCode)
+      ? safeErrorCode.toLowerCase()
+      : null;
+    await this.pool.query(
+      `UPDATE owner_generation_provider_configs
+          SET health_state = $2,
+              health_checked_at = NOW(),
+              last_safe_error_code = $3,
+              updated_at = NOW()
+        WHERE owner_id = $1`,
+      [ownerId, state, code],
+    );
+  }
+
   async deleteForOwner(ownerId: string): Promise<void> {
     await this.pool.query('DELETE FROM owner_generation_provider_configs WHERE owner_id = $1', [ownerId]);
   }
 
-  async loadForTwitchAccount(twitchAccountId: string): Promise<LoadedGenerationProvider | null> {
-    const result = await this.pool.query<ProviderRow>(
-      `SELECT config.owner_id, config.provider, config.model, config.base_url,
-              config.api_key_ciphertext, config.encryption_key_version,
-              config.vision_enabled, config.timeout_ms, config.updated_at
-         FROM twitch_accounts AS account
-         JOIN app_users AS owner ON owner.id = account.owner_id
-         JOIN owner_generation_provider_configs AS config ON config.owner_id = owner.id
-        WHERE account.id = $1 AND account.revoked_at IS NULL
-          AND account.auth_status = 'active' AND owner.status = 'active'`,
-      [twitchAccountId],
-    );
-    const row = result.rows[0];
-    if (!row) return null;
+  private toLoadedProvider(row: ProviderRow): LoadedGenerationProvider {
     if (row.encryption_key_version !== this.encryptionKeyVersion) {
       throw new Error('generation_provider_key_version_unavailable');
     }
@@ -219,5 +248,35 @@ export class PostgresGenerationProviderRepository {
       },
       visionEnabled: parsed.vision,
     };
+  }
+
+  async loadForOwner(ownerId: string): Promise<LoadedGenerationProvider | null> {
+    const result = await this.pool.query<ProviderRow>(
+      `SELECT config.owner_id, config.provider, config.model, config.base_url,
+              config.api_key_ciphertext, config.encryption_key_version,
+              config.vision_enabled, config.timeout_ms, config.updated_at
+         FROM owner_generation_provider_configs AS config
+         JOIN app_users AS owner ON owner.id = config.owner_id
+        WHERE config.owner_id = $1 AND owner.status = 'active'`,
+      [ownerId],
+    );
+    const row = result.rows[0];
+    return row ? this.toLoadedProvider(row) : null;
+  }
+
+  async loadForTwitchAccount(twitchAccountId: string): Promise<LoadedGenerationProvider | null> {
+    const result = await this.pool.query<ProviderRow>(
+      `SELECT config.owner_id, config.provider, config.model, config.base_url,
+              config.api_key_ciphertext, config.encryption_key_version,
+              config.vision_enabled, config.timeout_ms, config.updated_at
+         FROM twitch_accounts AS account
+         JOIN app_users AS owner ON owner.id = account.owner_id
+         JOIN owner_generation_provider_configs AS config ON config.owner_id = owner.id
+        WHERE account.id = $1 AND account.revoked_at IS NULL
+          AND account.auth_status = 'active' AND owner.status = 'active'`,
+      [twitchAccountId],
+    );
+    const row = result.rows[0];
+    return row ? this.toLoadedProvider(row) : null;
   }
 }

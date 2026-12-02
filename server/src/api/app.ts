@@ -19,6 +19,7 @@ import { createGenerationProviderRouter } from '../application/generationProvide
 import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
 import { decodeProviderSecretEncryptionKey } from '../auth/providerSecretCrypto.js';
+import { AIProviderGateway, AIProviderGatewayError } from '../application/providerGateway.js';
 
 export function createApiApp() {
   const app = express();
@@ -129,6 +130,66 @@ export function createApiApp() {
     dashboardOrigin,
     generationProviderRepository,
     allowedHosts: env.AI_PROVIDER_ALLOWED_HOST_LIST,
+    checkGenerationProvider: async (ownerId) => {
+      const checkedAt = new Date().toISOString();
+      if (!generationProviderRepository) {
+        return {
+          state: 'not_configured',
+          provider: null,
+          model: null,
+          checkedAt,
+          lastSafeErrorCode: 'provider_encryption_unavailable',
+          usage: null,
+        };
+      }
+      const configured = await generationProviderRepository.loadForOwner(ownerId);
+      if (!configured) {
+        return {
+          state: 'not_configured',
+          provider: null,
+          model: null,
+          checkedAt,
+          lastSafeErrorCode: 'generation_provider_not_configured',
+          usage: null,
+        };
+      }
+      const gateway = new AIProviderGateway(configured.configuration);
+      try {
+        const result = await gateway.generate({
+          system: 'Return only a JSON object with the boolean property ok set to true.',
+          messages: [{ role: 'user', content: 'Provider connection check. Return {"ok":true}.' }],
+          responseFormat: 'json',
+          temperature: 0,
+          maxOutputTokens: 32,
+        });
+        if (!result.json || typeof result.json !== 'object' ||
+            (result.json as Record<string, unknown>).ok !== true) {
+          throw new Error('provider_check_invalid_response');
+        }
+        await generationProviderRepository.recordHealth(ownerId, 'ready', null);
+        return {
+          state: 'ready',
+          provider: configured.configuration.provider as Exclude<typeof configured.configuration.provider, 'disabled' | 'ollama'>,
+          model: configured.configuration.model,
+          checkedAt,
+          lastSafeErrorCode: null,
+          usage: result.usage,
+        };
+      } catch (error) {
+        const safeErrorCode = error instanceof AIProviderGatewayError
+          ? error.code
+          : 'provider_check_failed';
+        await generationProviderRepository.recordHealth(ownerId, 'unavailable', safeErrorCode);
+        return {
+          state: 'unavailable',
+          provider: configured.configuration.provider as Exclude<typeof configured.configuration.provider, 'disabled' | 'ollama'>,
+          model: configured.configuration.model,
+          checkedAt,
+          lastSafeErrorCode: safeErrorCode,
+          usage: null,
+        };
+      }
+    },
     checkDecisionRuntime: (signal) => decisionModelGateway.checkHealth(signal),
     decisionRuntimeEnabled: env.DECISION_RUNTIME_ENABLED,
     decisionModel: env.DECISION_MODEL,
