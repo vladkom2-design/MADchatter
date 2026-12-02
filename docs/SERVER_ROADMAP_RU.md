@@ -1,11 +1,10 @@
 # MADchatter Server — инфраструктурный roadmap
 
-Дата аудита: **2026-12-01**  
+Дата архитектурного уточнения: **2026-12-02**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b4d3e5a91  
-Последний принятый code checkpoint Stage 9.4: eba507beff2b26a116cfa9767d820b874bc277c2 — [CI #266, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
-Полный CI на текущем HEAD: [CI #268, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46562066320)
+HEAD до документационного уточнения: `0c09c2f12bdac8f5af7887db2fd893a7be52dcdb`  
+Последний Stage 10.1 documentation commit: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
 
 Этот документ отслеживает **серверную инфраструктуру и Runtime acceptance**. Полный перенос AI-функций продукта отслеживается отдельно в [Server Product Migration Roadmap](SERVER_PRODUCT_MIGRATION_RU.md). Старые разделы «Next stage» в документах Stage 3–5 — исторические записи на дату их приёмки.
 
@@ -13,7 +12,9 @@ Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b
 
 **Вся ИИ-логика MADchatter должна исполняться на сервере.** Текущая браузерная реализация — переходное состояние и источник функциональных требований, а не архитектурное ограничение. Frontend разрешено существенно, вплоть до полной переработки или замены, изменить ради корректной серверной архитектуры.
 
-В конечном состоянии сервер владеет AI provider credentials и вызовами, генерацией и принятием решений, правилами участия/подавления, памятью и обучением на обратной связи, Stream Companion и Twitch platform adapter для одной configured bot identity. Frontend становится клиентом серверной системы: интерфейсом настроек, управления, мониторинга и просмотра результатов. В браузере не остаются provider secrets, автономный AI decision loop или источник истины для AI memory/policy.
+В конечном realtime-контуре используются **две отдельные модельные роли**: небольшая local decision-модель, работающая на сервере, получает Twitch chat + timestamped transcript речи стримера и решает, нужно ли отвечать; только при положительном решении вызывается paid generation-модель, получающая тот же контекст диалога и один актуальный screenshot трансляции. При silence нет платного вызова, screenshot или send intent. Локальная модель не генерирует финальный текст, платная модель не переоценивает решение. Все модели, контекст, orchestration, secrets, policy, память и доставка принадлежат серверу. Frontend — UI настроек, управления, мониторинга и результатов; он не запускает модели на ПК пользователя.
+
+Каноническая схема: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md).
 
 Текущий Stage 4–9 Twitch Runtime — фундамент и первый серверный контур, а не завершённый перенос всего продукта. Полный инвентарь миграции и последовательность следующих работ: [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
@@ -24,7 +25,7 @@ Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b
 | 3 | Server Foundation, PostgreSQL, Redis, migration runner, API/Runtime bootstrap | **Принят** |
 | 4 | Server-owned Twitch OAuth, encrypted tokens, browser session, token refresh | **4.1–4.7 приняты** |
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
-| 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
+| 6 | Server-side application pipeline | **6.1–6.8 приняты как промежуточный server foundation**; current decision и generation используют один configured gateway, отдельной local decision-модели пока нет; shadow mode и usage telemetry implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Streamlink остаётся ручным opt-in для собственного канала и на риск оператора, а не ожидает отдельного разрешения Twitch |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
@@ -36,12 +37,12 @@ CI теперь выборочный по изменённым областям:
 
 **Infrastructure Stages 3–9 приняты. Stage 10.1 Product AI Entry-Point Inventory уже завершён; следующий этап — Stage 10.2 Product API and data contracts, а не новый инфраструктурный Stage 9.x.**
 
-Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. Сервер уже принимает Twitch chat, собирает bounded context, делает ограниченный server-side decision/generation, применяет response policy и отправляет через durable fenced sender. Но Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
+Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. На сервере есть ограниченный decision/generation pipeline, но оба model calls сейчас идут через один AIProviderGateway; это ещё не требуемое разделение на local decision и paid generation. Stage 7.4 локально транскрибирует речь через faster-whisper, но это STT, не decision-модель. Chat-only trigger также должен быть дополнен transcript-driven opportunities. Каноническая целевая схема описана в [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md). Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
 
 Краткий порядок:
 1. Stage 10.1 — inventory browser AI entry points и data owners — **завершён**.
 2. Stage 10.2 — Product API/job/data contracts — **следующий**.
-3. Stage 11–12 — server provider control plane и durable memory foundation.
+3. Stage 11–12 — local decision runtime + paid generation provider control plane и durable memory foundation.
 4. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
 5. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
 6. Stage 18–19 — browser AI removal и controlled production rollout.
@@ -51,6 +52,7 @@ Stage 10.1 inventory подтверждает смешанную архитек�
 **Не включать автоматически:** AI_APPLICATION_ENABLED остаётся false; Streamlink extraction остаётся default-off до ручного opt-in и принятия оператором риска использования только на собственном канале; active-active не входит в ближайший план и требует отдельного scale-out решения.
 
 Подробные технические записи:
+- [Целевая AI Runtime Architecture — local decision + paid generation](AI_RUNTIME_ARCHITECTURE_RU.md)
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
 - [Stage 4 — Twitch OAuth](STAGE4_TWITCH_OAUTH_RU.md)
 - [Stage 5 — Twitch Chat](STAGE5_TWITCH_CHAT_RU.md)
@@ -91,7 +93,7 @@ Stage 7.2 использует три EventSub WebSocket subscriptions без н
 
 [Stage 7.3 — Server-side stream transcription and on-demand frame capture](STAGE7_STREAM_AWARENESS_RU.md#73--server-side-stream-transcription-and-on-demand-frame-capture) пересмотрено и принято 2026-11-29 по уточнённой исходной задумке оператора.
 
-Целевая модель: сервер непрерывно получает аудио собственного настроенного live-канала через Streamlink/FFmpeg, отправляет bounded in-memory PCM в локальный Whisper worker и использует только timestamped transcript text. Исходный звук не записывается и не хранится. Отдельно, только после решения pipeline действительно вызвать vision-capable AI Provider, сервер извлекает один актуальный frame через Streamlink/FFmpeg pipe, прикладывает к одному provider request и сразу освобождает image buffer. Нет OBS/browser capture, PCM push от клиента, VOD, periodic screenshots или frame history.
+Целевая media/model sequence: сервер непрерывно получает аудио собственного настроенного live-канала через Streamlink/FFmpeg, отправляет bounded in-memory PCM в локальный Whisper worker и использует timestamped transcript text как evidence для **локальной decision-модели** вместе с Twitch chat. Если local gate разрешает ответ, сервер извлекает один актуальный frame через Streamlink/FFmpeg pipe и добавляет его к **платному generation request** вместе с chat + transcript context. Исходный звук не записывается и не хранится; screenshot не передаётся локальной decision-модели. Нет OBS/browser capture, PCM push от клиента, VOD, periodic screenshots или frame history. Текущая Stage 6 wiring ещё использует configured provider и для decision; это промежуточное состояние, не конечная схема.
 
 Audio design использует максимум 10 секунд PCM в RAM и bounded recent transcript context до 5 минут / 8 000 символов на текущую Runtime generation. Frame capture ограничен 1280x720, 1 MiB и 5 секундами. Media worker должен быть изолирован от EventSub/chat callbacks.
 
@@ -108,8 +110,8 @@ Documentation checkpoint `9dd8c2605dc71542a951449a7ad404da34a932ff` прошёл
 - API и Runtime — отдельные роли; Twitch OAuth client secret, access/refresh tokens и EventSub/Helix transport принадлежат серверу.
 - Twitch MVP — один owner channel и одна уже авторизованная bot identity. Stage 8 добавил общий Redis send-rate limiter по bot identity, но PostgreSQL lease по-прежнему допускает только один активный Runtime; сам по себе распределённый limiter не делает весь Runtime active-active безопасным.
 - PostgreSQL `outbox_events` — durable handoff от Twitch transport к application consumer. Доставка at-least-once; downstream side effects защищены собственной идемпотентностью.
-- Stage 6.7 запускает `ChannelDecisionOutboxConsumer` для активной Runtime session; отдельный application process для MVP не нужен.
-- AI provider credentials получает только Runtime. Dashboard/API и migration container не получают `AI_API_KEY`.
+- Stage 6.7 запускает `ChannelDecisionOutboxConsumer` для активной Runtime session; отдельный application process для MVP не нужен. Текущий consumer ориентирован на chat events; независимый transcript trigger и local decision runtime входят в будущие product stages.
+- Paid generation credentials получает только Runtime. Local decision model исполняется на сервере без передачи ключей в Dashboard/browser; её health/config отделены от paid provider.
 - `AI_APPLICATION_ENABLED=false` — глобальный default-off kill switch; требуется также явный per-channel `channel_settings.ai_config.enabled=true`.
 - CI использует mocked AI provider и временные PostgreSQL/Redis. CI не вызывает реальные AI APIs и не отправляет сообщения в Twitch.
 
