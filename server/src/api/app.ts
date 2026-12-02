@@ -18,7 +18,7 @@ import { createDashboardApplicationRouter } from '../application/dashboardApplic
 import { createGenerationProviderRouter } from '../application/generationProviderRouter.js';
 import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
-import { decodeProviderSecretEncryptionKey } from '../auth/providerSecretCrypto.js';
+import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { AIProviderGateway, AIProviderGatewayError } from '../application/providerGateway.js';
 
 export function createApiApp() {
@@ -56,16 +56,13 @@ export function createApiApp() {
     },
   };
 
-  const providerEncryptionKey = env.AI_PROVIDER_ENCRYPTION_KEY
-    ? decodeProviderSecretEncryptionKey(env.AI_PROVIDER_ENCRYPTION_KEY)
-    : null;
-  const generationProviderRepository = providerEncryptionKey
-    ? new PostgresGenerationProviderRepository(
-        pool,
-        providerEncryptionKey,
-        env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
-        env.AI_PROVIDER_ALLOWED_HOST_LIST,
-      )
+  const providerSecretKeyring = decodeProviderSecretKeyring(
+    env.AI_PROVIDER_ENCRYPTION_KEY,
+    env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
+    env.AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS,
+  );
+  const generationProviderRepository = providerSecretKeyring.keys.has(providerSecretKeyring.activeVersion)
+    ? new PostgresGenerationProviderRepository(pool, providerSecretKeyring, env.AI_PROVIDER_ALLOWED_HOST_LIST)
     : null;
   const decisionModelGateway = new OllamaDecisionModelGateway({
     enabled: env.DECISION_RUNTIME_ENABLED,

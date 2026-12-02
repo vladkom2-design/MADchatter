@@ -3,6 +3,7 @@ import type { AIProviderConfiguration } from './providerGateway.js';
 import {
   decryptProviderSecret,
   encryptProviderSecret,
+  type ProviderSecretKeyring,
 } from '../auth/providerSecretCrypto.js';
 
 export type GenerationProviderName = 'openai' | 'openai-compatible' | 'gemini' | 'anthropic';
@@ -105,19 +106,18 @@ export function parseGenerationProviderInput(
 
 export class PostgresGenerationProviderRepository {
   private readonly allowedHosts: string[];
+  private readonly activeEncryptionKey: Buffer;
 
   constructor(
     private readonly pool: Pool,
-    private readonly encryptionKey: Buffer,
-    private readonly encryptionKeyVersion: string,
+    private readonly keyring: ProviderSecretKeyring,
     allowedHosts: readonly string[] = [],
   ) {
-    if (!Buffer.isBuffer(encryptionKey) || encryptionKey.length !== 32) {
-      throw new Error('Generation provider encryption requires a 32-byte key');
+    const activeKey = keyring.keys.get(keyring.activeVersion);
+    if (!activeKey || activeKey.length !== 32) {
+      throw new Error('Generation provider keyring does not contain its active 32-byte key');
     }
-    if (!encryptionKeyVersion.trim() || encryptionKeyVersion.length > 64) {
-      throw new Error('Generation provider key version is invalid');
-    }
+    this.activeEncryptionKey = activeKey;
     this.allowedHosts = [...allowedHosts];
   }
 
@@ -166,9 +166,9 @@ export class PostgresGenerationProviderRepository {
       ...input,
     }, this.allowedHosts);
     if (!parsed) throw new Error('generation_provider_invalid_configuration');
-    const ciphertext = encryptProviderSecret(parsed.apiKey, this.encryptionKey, {
+    const ciphertext = encryptProviderSecret(parsed.apiKey, this.activeEncryptionKey, {
       ownerId,
-      keyVersion: this.encryptionKeyVersion,
+      keyVersion: this.keyring.activeVersion,
     });
     await this.pool.query(
       `INSERT INTO owner_generation_provider_configs (
@@ -190,7 +190,7 @@ export class PostgresGenerationProviderRepository {
         parsed.model,
         parsed.baseUrl ?? null,
         ciphertext,
-        this.encryptionKeyVersion,
+        this.keyring.activeVersion,
         parsed.vision,
         parsed.timeoutMs,
       ],
@@ -220,14 +220,27 @@ export class PostgresGenerationProviderRepository {
     await this.pool.query('DELETE FROM owner_generation_provider_configs WHERE owner_id = $1', [ownerId]);
   }
 
-  private toLoadedProvider(row: ProviderRow): LoadedGenerationProvider {
-    if (row.encryption_key_version !== this.encryptionKeyVersion) {
-      throw new Error('generation_provider_key_version_unavailable');
-    }
-    const apiKey = decryptProviderSecret(row.api_key_ciphertext, this.encryptionKey, {
+  private async toLoadedProvider(row: ProviderRow): Promise<LoadedGenerationProvider> {
+    const sourceKey = this.keyring.keys.get(row.encryption_key_version);
+    if (!sourceKey) throw new Error('generation_provider_key_version_unavailable');
+    const apiKey = decryptProviderSecret(row.api_key_ciphertext, sourceKey, {
       ownerId: row.owner_id,
       keyVersion: row.encryption_key_version,
     });
+    if (row.encryption_key_version !== this.keyring.activeVersion) {
+      const reEncrypted = encryptProviderSecret(apiKey, this.activeEncryptionKey, {
+        ownerId: row.owner_id,
+        keyVersion: this.keyring.activeVersion,
+      });
+      await this.pool.query(
+        `UPDATE owner_generation_provider_configs
+            SET api_key_ciphertext = $2,
+                encryption_key_version = $3,
+                updated_at = NOW()
+          WHERE owner_id = $1 AND encryption_key_version = $4`,
+        [row.owner_id, reEncrypted, this.keyring.activeVersion, row.encryption_key_version],
+      );
+    }
     const parsed = parseGenerationProviderInput({
       schemaVersion: 1,
       provider: row.provider,
@@ -261,7 +274,7 @@ export class PostgresGenerationProviderRepository {
       [ownerId],
     );
     const row = result.rows[0];
-    return row ? this.toLoadedProvider(row) : null;
+    return row ? await this.toLoadedProvider(row) : null;
   }
 
   async loadForTwitchAccount(twitchAccountId: string): Promise<LoadedGenerationProvider | null> {
@@ -277,6 +290,6 @@ export class PostgresGenerationProviderRepository {
       [twitchAccountId],
     );
     const row = result.rows[0];
-    return row ? this.toLoadedProvider(row) : null;
+    return row ? await this.toLoadedProvider(row) : null;
   }
 }

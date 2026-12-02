@@ -42,7 +42,7 @@ import type { TwitchChatSendInput } from '../chat/helixChatSender.js';
 import { AIProviderGateway } from '../application/providerGateway.js';
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
 import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
-import { decodeProviderSecretEncryptionKey } from '../auth/providerSecretCrypto.js';
+import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
 import { ChannelStreamMediaCoordinator } from '../media/channelStreamMediaCoordinator.js';
@@ -184,16 +184,13 @@ function createChatSendQueue(services: RuntimeTokenServices): TwitchChatSendQueu
   );
 }
 
-const providerEncryptionKey = env.AI_PROVIDER_ENCRYPTION_KEY
-  ? decodeProviderSecretEncryptionKey(env.AI_PROVIDER_ENCRYPTION_KEY)
-  : null;
-const generationProviderRepository = providerEncryptionKey
-  ? new PostgresGenerationProviderRepository(
-      pool,
-      providerEncryptionKey,
-      env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
-      env.AI_PROVIDER_ALLOWED_HOST_LIST,
-    )
+const providerSecretKeyring = decodeProviderSecretKeyring(
+  env.AI_PROVIDER_ENCRYPTION_KEY,
+  env.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
+  env.AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS,
+);
+const generationProviderRepository = providerSecretKeyring.keys.has(providerSecretKeyring.activeVersion)
+  ? new PostgresGenerationProviderRepository(pool, providerSecretKeyring, env.AI_PROVIDER_ALLOWED_HOST_LIST)
   : null;
 
 function createDecisionModelGateway(): OllamaDecisionModelGateway {
