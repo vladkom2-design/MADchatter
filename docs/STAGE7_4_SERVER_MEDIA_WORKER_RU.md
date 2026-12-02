@@ -117,7 +117,9 @@ Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpe
 
 Runtime client streams the response into a fixed 1 MiB buffer and rejects a body that exceeds it even when Content-Length is absent. JPEG signature/end marker and MIME type are validated. Frame extraction errors degrade to text-only generation and are counted with safe error codes.
 
-Supported image transport mappings:Supported image transport mappings apply to the **generation request only**; local decision input remains text-only (chat + transcript). 
+Supported image transport mappings apply to the **generation request only**; local decision input remains text-only (chat + transcript).
+
+Supported image transport mappings:
 - OpenAI/OpenAI-compatible: image_url with data:image/jpeg;base64,...
 - Gemini: inlineData;
 - Anthropic: base64 image content block;
