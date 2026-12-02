@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import test from 'node:test';
 import express from 'express';
 
-import { closeDatabase, pool } from '../db/client.js';
+import { closeDatabase, db, pool } from '../db/client.js';
 import { appUsers, twitchAccounts } from '../db/schema.js';
 import { BrowserSessionRepository } from '../auth/browserSessionRepository.js';
 import { PostgresGenerationProviderRepository } from './generationProviderRepository.js';
@@ -14,11 +14,7 @@ import { createGenerationProviderRouter } from './generationProviderRouter.js';
 const suffix = randomUUID().replaceAll('-', '');
 const origin = 'http://dashboard.generation-provider.test';
 const cookieName = '__Host-madchatter_session';
-const sessionRepository = new BrowserSessionRepository(
-  // API and integration code use the same PostgreSQL-backed Drizzle client.
-  (await import('../db/client.js')).db,
-  { ttlDays: 1 },
-);
+const sessionRepository = new BrowserSessionRepository(db, { ttlDays: 1 });
 
 function cookiePair(secret: string): string {
   return cookieName + '=' + secret;
@@ -40,7 +36,7 @@ test('generation provider API is owner-scoped, write-only and stores only authen
   );
 
   try {
-    await (await import('../db/client.js')).db.insert(appUsers).values({
+    await db.insert(appUsers).values({
       id: ownerId,
       twitchUserId: 'generation-owner-' + suffix,
       login: 'generation_owner_' + suffix.slice(0, 8),
@@ -48,7 +44,7 @@ test('generation provider API is owner-scoped, write-only and stores only authen
       role: 'owner',
       status: 'active',
     });
-    await (await import('../db/client.js')).db.insert(appUsers).values({
+    await db.insert(appUsers).values({
       id: otherOwnerId,
       twitchUserId: 'generation-other-' + suffix,
       login: 'generation_other_' + suffix.slice(0, 8),
@@ -56,7 +52,7 @@ test('generation provider API is owner-scoped, write-only and stores only authen
       role: 'owner',
       status: 'active',
     });
-    await (await import('../db/client.js')).db.insert(twitchAccounts).values({
+    await db.insert(twitchAccounts).values({
       id: accountId,
       ownerId,
       twitchUserId: 'generation-bot-' + suffix,

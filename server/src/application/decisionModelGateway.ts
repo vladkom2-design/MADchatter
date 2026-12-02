@@ -222,6 +222,7 @@ export class OllamaDecisionModelGateway implements LocalDecisionModelGateway {
         response = await this.fetchImpl(this.baseUrl + '/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          redirect: 'error',
           signal: controller.signal,
           body: JSON.stringify({
             model: this.config.model,
@@ -288,6 +289,7 @@ export class OllamaDecisionModelGateway implements LocalDecisionModelGateway {
     try {
       const response = await this.fetchImpl(this.baseUrl + '/api/tags', {
         method: 'GET',
+        redirect: 'error',
         signal: controller.signal,
       });
       if (!response.ok) return { state: 'unavailable', model: this.config.model, checkedAt, errorCode: 'decision_runtime_unavailable' };

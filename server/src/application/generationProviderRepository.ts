@@ -67,7 +67,7 @@ export function parseGenerationProviderInput(
 
   let baseUrl: string | undefined;
   if (input.provider === 'openai-compatible') {
-    if (typeof input.baseUrl !== 'string' || !input.baseUrl.trim()) return null;
+    if (typeof input.baseUrl !== 'string' || !input.baseUrl.trim() || input.baseUrl.length > 2_048) return null;
     let parsed: URL;
     try { parsed = new URL(input.baseUrl.trim()); } catch { return null; }
     const hosts = new Set(allowedHosts.map((host) => host.trim().toLowerCase()).filter(Boolean));
@@ -81,7 +81,7 @@ export function parseGenerationProviderInput(
   return {
     provider: input.provider as GenerationProviderName,
     model: input.model.trim(),
-    apiKey: input.apiKey,
+    apiKey: input.apiKey.trim(),
     ...(baseUrl ? { baseUrl } : {}),
     vision: input.vision,
     timeoutMs,

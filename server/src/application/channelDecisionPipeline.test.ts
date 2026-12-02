@@ -257,7 +257,14 @@ test('manual quiet and direct-only require an explicit bot mention or a reply to
   assert.equal(reply.requests.length, 2);
 });
 
-test('disabled paid generation and pre-cancelled work never make a model request', async () => {
+test('missing local decision runtime and disabled paid generation fail closed without calling a model', async () => {
+  const localDisabled = makeGateway([], { decisionConfigured: false });
+  const localDisabledResult = await new ChannelDecisionGenerationPipeline(
+    localDisabled.gateway.decisionModel, localDisabled.gateway.generationGateway,
+  ).process(makeContext());
+  assert.equal(localDisabledResult.skipReason, 'decision_runtime_disabled');
+  assert.equal(localDisabled.requests.length, 0);
+
   const disabled = makeGateway([], { generationConfigured: false });
   const disabledResult = await new ChannelDecisionGenerationPipeline(
     disabled.gateway.decisionModel, disabled.gateway.generationGateway,
@@ -460,9 +467,11 @@ test('vision capture is skipped for silence, offline metadata and disabled visio
   assert.equal(frameCalls, 0);
 
   const offline = makeGateway([decision(), generation()]);
+  const offlineContext = makeContext();
+  offlineContext.streamMetadata.availability = 'offline';
   await new ChannelDecisionGenerationPipeline(offline.gateway.decisionModel, offline.gateway.generationGateway, {
     visionEnabled: true, captureFrame,
-  }).process(makeContext());
+  }).process(offlineContext);
   assert.equal(frameCalls, 0);
 
   const disabled = makeGateway([decision(), generation()]);

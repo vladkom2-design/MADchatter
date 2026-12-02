@@ -5,6 +5,7 @@ import type {
   AIProviderImage,
   AIProviderMessage,
   AIProviderResult,
+  AIProviderUsage,
 } from './providerGateway.js';
 
 export type ChannelDecisionAction =
@@ -383,16 +384,19 @@ export class ChannelDecisionGenerationPipeline {
     }
 
     let image: AIProviderImage | undefined;
-    const liveVisionRequired = this.visionEnabled &&
-      context.streamMetadata.availability === 'live' && Boolean(context.streamMetadata.streamId);
-    if (liveVisionRequired) {
+    const visionExpected = this.visionEnabled && context.streamMetadata.availability !== 'offline';
+    if (visionExpected) {
+      if (signal?.aborted) return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
+      const streamId = context.streamMetadata.availability === 'live'
+        ? context.streamMetadata.streamId : null;
       try {
-        image = this.captureFrame && !signal?.aborted
+        image = streamId && this.captureFrame
           ? (await this.captureFrame(context, signal) ?? undefined)
           : undefined;
       } catch {
         image = undefined;
       }
+      if (signal?.aborted) return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
       if (!image && !this.allowTextOnlyDegradedMode) {
         return {
           eventId: context.event.id,
