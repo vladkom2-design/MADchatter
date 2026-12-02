@@ -7,7 +7,7 @@ import {
   OllamaDecisionModelGateway,
 } from './decisionModelGateway.js';
 
-function captureFetch(payload: unknown, capture: { url?: string; init: RequestInit | undefined }, status = 200): typeof fetch {
+function captureFetch(payload: unknown, capture: { url?: string; init?: RequestInit | undefined }, status = 200): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     capture.url = String(input);
     capture.init = init;
