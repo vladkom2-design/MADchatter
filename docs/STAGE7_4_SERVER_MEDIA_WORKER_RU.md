@@ -19,6 +19,8 @@ Stage 7.4 реализует уточнённую Stage 7.3 архитектур
 
 Реальные Twitch-запросы, Whisper model inference и AI provider calls не выполняются в CI. CI запускает worker с выключенными media flags и тестирует media pipeline через synthetic PCM/JPEG и fake subprocess.
 
+> **Важно о model roles (2026-12-02):** faster-whisper в этом worker — только локальная транскрибация речи. Он не является decision-моделью. Целевая последовательность — local server decision model получает chat + transcript; при allow извлекается один кадр и передаётся только платной generation-модели. Текущая Stage 6 wiring пока использует один configured AIProviderGateway и для decision, и для generation; frame capture сейчас привязан к этому промежуточному decision. Разделение будет реализовано в Stage 11/14. См. [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md).
+
 ## 2. Deployment topology
 
 ~~~
@@ -87,13 +89,19 @@ No audio bytes, HLS payload, raw Whisper input, or transcript text is written to
 
 ## 4. On-demand frame capture and provider request
 
-Frame capture is called from the generation pipeline only after:
-1. current event/context passed deterministic pre-policy gates;
-2. model decision is not deliberate_silence;
-3. decision confidence is at least 0.65 (same default as final ResponsePolicy);
+### Target trigger after the local decision gate
+
+In the final architecture frame capture is called only after:
+1. chat + transcript context passed deterministic pre-model gates;
+2. the **local server decision model** returned a non-silence action and confidence at least 0.65 (same default as final ResponsePolicy);
+3. final deterministic pre-generation checks still allow the action;
 4. AI_VISION_ENABLED=true;
 5. metadata snapshot is fresh and identifies the current live streamId;
-6. selected provider/model is configured by the operator to accept image input.
+6. the **paid generation provider/model** is configured to accept image input.
+
+### Current Stage 7.4 wiring (transitional)
+
+The accepted code currently receives its non-silence/confidence decision from the Stage 6 ChannelDecisionGenerationPipeline, which calls the same configured AIProviderGateway used for generation. Therefore the current frame trigger is not yet a local-decision-model trigger. Do not describe the separate local gate as implemented until Stage 11/14 replace this call path.
 
 Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpeg extracts exactly one frame with -frames:v 1. JPEG is returned through stdout; no file is created.
 
@@ -109,13 +117,13 @@ Then Streamlink creates a short-lived source for 160p,360p,480p,worst, and FFmpe
 
 Runtime client streams the response into a fixed 1 MiB buffer and rejects a body that exceeds it even when Content-Length is absent. JPEG signature/end marker and MIME type are validated. Frame extraction errors degrade to text-only generation and are counted with safe error codes.
 
-Supported image transport mappings:
+Supported image transport mappings:Supported image transport mappings apply to the **generation request only**; local decision input remains text-only (chat + transcript). 
 - OpenAI/OpenAI-compatible: image_url with data:image/jpeg;base64,...
 - Gemini: inlineData;
 - Anthropic: base64 image content block;
 - Ollama: native images array.
 
-The actual model's vision capability is operator-selected: keep AI_VISION_ENABLED=false unless the configured AI_PROVIDER + AI_MODEL supports image input. Media enable alone does not turn on AI response generation or Twitch chat sending; AI_APPLICATION_ENABLED remains an independent global kill switch.
+The **paid generation model's** vision capability is operator-selected: keep AI_VISION_ENABLED=false unless the configured generation provider/model supports image input. The local decision model never receives the frame. Media enable alone does not turn on AI response generation or Twitch chat sending; AI_APPLICATION_ENABLED remains an independent global kill switch.
 
 ## 5. Runtime lifecycle and fencing
 
@@ -197,7 +205,7 @@ All CI media tests use synthetic fixtures:
 - duplicate start, Runtime heartbeat, lease expiration, generation/stream identity fencing;
 - audio rendition fallback, FFmpeg audio-only output flags, one-shot frame limit and subprocess cleanup;
 - Runtime media coordinator start/stop/degraded recovery;
-- vision call ordering, low confidence/silence/no-live/no-vision gates;
+- current implementation vision call ordering, low confidence/silence/no-live/no-vision gates; target local-gate → frame → paid-generation ordering will receive separate Stage 11/14 coverage;
 - OpenAI-compatible, Gemini, Anthropic and Ollama image payload mapping;
 - Compose assertions: worker exists by default, receives no published port, media flags are false, API does not receive worker secret, Runtime depends on worker health, worker readiness reports disabled.
 
