@@ -1,11 +1,10 @@
 # MADchatter — полная миграция AI-продукта на сервер
 
-Дата аудита: **2026-12-01**  
+Дата архитектурного уточнения: **2026-12-02**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-Проверенный repository HEAD: ca280ea54292417fef1ce1760859d33b4d3e5a91  
-Последний code acceptance Stage 9.4: eba507beff2b26a116cfa9767d820b874bc277c2 — [CI #266, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
-Полный CI на аудируемом HEAD: [CI #268, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46562066320)
+HEAD до документационного уточнения: `0c09c2f12bdac8f5af7887db2fd893a7be52dcdb`  
+Последний Stage 10.1 documentation commit: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
 
 **Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Следующий этап — Stage 10: инвентаризация продуктовых потоков и фиксация миграционных контрактов.
 
@@ -22,7 +21,9 @@
 
 **Вся AI-логика MADchatter исполняется на сервере.** Frontend может быть существенно перестроен или заменён. Он становится клиентом серверной системы и отвечает за настройки аккаунтов, каналов, ботов, provider/model, персон, правил и режимов; ручной ввод и подтверждение действий; отображение чата, Forge-результатов, AutoForge decisions, memory и usage; управление Runtime, просмотр health/diagnostics и получение данных через API/SSE/WebSocket.
 
-Сервер является единственным источником истины для provider credentials и всех AI provider requests; генерации, refinement, ranking, decision/policy и autonomous loops; правил, Smart Replies, action sequences, pacing и anti-repetition; durable memory, profiles, Golden Memory, episodic context и R34L learning; Stream Companion opportunities; Twitch authentication, send queues, retries, audit, usage budgets и kill switches для одной bot identity.
+Для realtime-участия в эфире закреплена двухмодельная схема: **локальная небольшая decision-модель на сервере** получает Twitch chat + текст локальной транскрибации речи стримера и решает, нужно ли отвечать; **платная generation-модель** вызывается только после положительного решения и получает тот же контекст диалога плюс один актуальный screenshot трансляции. При silence нет paid API call, screenshot или send intent. Локальная модель не генерирует финальный текст, платная модель не переоценивает решение. Каноническая схема и текущий implementation gap: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md).
+
+Сервер является единственным источником истины для local decision runtime, paid generation provider credentials/requests, generation/refinement/ranking, decision/policy и autonomous loops; правил, Smart Replies, action sequences, pacing и anti-repetition; durable memory, profiles, Golden Memory, episodic context и R34L learning; Stream Companion opportunities; Twitch authentication, send queues, retries, audit, usage budgets и kill switches для одной bot identity.
 
 Browser-side AI execution, browser provider SDK calls, provider keys in localStorage, browser-authoritative memory и автономные React hooks — переходные реализации. Их внутреннюю структуру сохранять не требуется. Сохраняются проверенные пользовательские сценарии и данные, а не старое место исполнения.
 
@@ -118,7 +119,7 @@ Acceptance:
 
 Инвентаризация выполнена на HEAD `38abd8e488452bb528d726f3ec05f5c65dc3969f`; baseline CI [#273 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46776655877). Отдельный документ: [Stage 10.1 inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md).
 
-Ключевой результат: текущая архитектура — server Twitch ingress + browser intelligence + server Twitch delivery. Manual Forge/Refine/Vision, большая часть AutoForge, Smart Replies, AutoMemory, sparse Moment/Episode synthesis и provider settings пока browser-owned. Twitch sender, EventSub/Helix session, bounded server decision pipeline и Stage7.4 media worker уже существуют, но не закрывают полный product parity.
+Ключевой результат: текущая продуктовая архитектура всё ещё server Twitch ingress + browser intelligence + server Twitch delivery. На сервере также есть промежуточный bounded decision/generation pipeline, но он использует один настроенный AIProviderGateway и для decision, и для generation — это **не** требуемая локальная decision-модель. Stage 7.4 выполняет local faster-whisper STT, но не local AI decision. Manual Forge/Refine/Vision, большая часть AutoForge, Smart Replies, AutoMemory, sparse Moment/Episode synthesis и provider settings пока browser-owned.
 
 Инвентарь также фиксирует authoritative browser stores (Zustand/localStorage, madchatter-memory и madchatter-channels IndexedDB), legacy browser screen/Deepgram/Whisper capture, optional Local Bridge, ElevenLabs TTS, Friend Trial external Worker, legacy root server.ts and Vite proxy surface, плюс deterministic subsystems (Rules, sequences, Room Model, R34L, Stream Companion policy). Multi-bot и Kick/Joystick не входят в target scope.
 
@@ -129,7 +130,10 @@ Acceptance:
 Перед реализацией Provider Control Plane и Memory Foundation нужно зафиксировать:
 
 - owner + единственный configured Twitch channel + одна bot identity как базовую область изоляции;
-- versioned API contracts для provider settings/secrets, Forge/Refine/Vision, AutoForge operations, Smart Replies, memory and deterministic automation;
+- отдельные versioned contracts для **local server decision runtime** (модель, endpoint/runtime, health, timeout, concurrency, structured output, fail-closed) и **paid generation provider** (provider/model, encrypted credentials, vision capability, usage/pricing/budget); не объединять их в один AI_PROVIDER role;
+- versioned API contracts для Forge/Refine/Vision, AutoForge operations, Smart Replies, memory and deterministic automation;
+- входные event contracts для обоих источников: Twitch chat и finalized streamer transcript; transcript opportunity должна запускать local decision без обязательного chat event;
+- правило маршрутизации: autonomous flow — local decision first, paid generation only after allow; explicit manual Forge/Refine — direct paid generation; local decision failure не должен делать paid decision fallback;
 - request/job lifecycle, operation IDs, idempotency, retry/indeterminate semantics, cancellation and result retention;
 - server-authoritative context snapshots, trigger/event schemas, freshness/provenance and bounded input budgets;
 - Postgres ownership for provider settings, memory, rules, jobs, decisions and usage; Redis только для координации/short-lived structures;
@@ -139,12 +143,15 @@ Acceptance:
 
 Stage 10.2 завершает contracts portion Stage10. После его acceptance можно начинать Stage11 provider control plane и Stage12 memory foundation по согласованным boundaries.
 
-### Stage 11 — Server provider control plane
+### Stage 11 — Server AI model control plane: local decision runtime + paid generation provider
 
 **Цель:** заменить выбор provider/model и хранение ключей в browser Settings серверной конфигурацией.
 
 Задачи:
 - Owner-scoped provider settings API с channel override при необходимости; отдельная bot-roster/per-bot конфигурация не требуется.
+- Развернуть отдельный server-only runtime/adapter для небольшой local decision-модели; не считать generic gateway provider selection автоматическим разделением ролей.
+- Хранить имя/версию decision model и её operational settings отдельно от paid generation provider. Local model не требует пользовательского cloud API key и не должна запускаться на ПК пользователя.
+- Отдельно хранить paid generation provider/model и зашифрованные credentials; поддержать vision capability и тестовый generation request.
 - Хранить ключи зашифрованными на сервере с отдельным versioned keyring/rotation policy. Не переиспользовать автоматически Twitch token encryption key без отдельного design review.
 - Возвращать в frontend только provider/model metadata, configured/health state и safe error codes — никогда не API key.
 - Поддержать доступные gateway providers, capability metadata (vision/JSON/streaming) и тестовый запрос с безопасным отображением результата.
@@ -154,6 +161,10 @@ Stage 10.2 завершает contracts portion Stage10. После его accep
 
 Acceptance:
 - Browser bundle/network/localStorage не получает provider key;
+- autonomous decision requests маршрутизируются только в local server decision runtime;
+- при local model silence/ошибке нет paid provider call; при недоступности decision runtime — fail-closed без платного fallback;
+- paid generation вызывается только после positive local decision и принимает chat + timestamped transcript + optional one-shot frame;
+- manual Forge/Refine explicitly initiated by operator may bypass autonomous gate but still runs server-side;
 - credentials шифруются at rest и проверены на key rotation/re-encryption;
 - owner isolation и channel/bot config precedence проверены;
 - provider health не подменяется простым фактом наличия ключа;
@@ -201,6 +212,8 @@ Acceptance:
 Задачи:
 - Owner-scoped request API с idempotency key и durable request/job state для долгих операций.
 - Frontend отправляет параметры/снимок контекста; сервер сам собирает авторитетный context, вызывает provider и сохраняет safe result.
+- Для явного ручного Forge/Refine запроса локальный AutoForge gate не вызывается: решение уже принято оператором. Сервер напрямую создаёт paid generation job после auth/budget checks.
+- Для автономного участия Stage 14 использует отдельную local decision model; этот interactive stage не должен вводить браузерный AI runtime.
 - Cancellation должна останавливать queued/in-flight work, где это возможно. Не допускать fallback/retry после неопределённого внешнего side effect.
 - Результаты можно загрузить после refresh/reconnect; UI показывает состояние queued/running/completed/failed/cancelled.
 - Ручная отправка выбранного варианта идёт через существующий durable sender lane и единый accounting path.
@@ -217,7 +230,10 @@ Acceptance:
 **Цель:** перенести текущие browser AutoForge loops в server-owned application runtime для одного Twitch bot/channel.
 
 Перенести и проверить:
-- Decision → generation → response policy → durable sender;
+- **Local decision model → (только при allow) paid generation model → response policy → durable sender**;
+- два источника evidence: Twitch chat messages и timestamped transcript речи стримера;
+- local decision model не получает screenshot и не пишет готовое сообщение; paid generation получает chat + transcript + один текущий screenshot;
+- silence/local model unavailable/invalid decision не вызывает paid generation и frame capture;
 - direct mention/reply semantics, confidence, silence, anti-repeat и duplicate protection;
 - participation profiles, manual quiet/direct-only, STOP, cooldown/pacing и event floors;
 - thread context, sentiment, room/perception context, platform events и stream metadata;
@@ -227,6 +243,8 @@ Acceptance:
 Задачи:
 - Сопоставить текущий browser single-bot loop behavior с server pipeline; multi-bot/per-bot orchestration не входит в целевой scope и не переносится.
 - Добавить missing context types и decision triggers через durable event contracts.
+- Заменить текущий Stage 6 provider-based decision pass отдельным server-local decision runtime; не оставлять cloud decision call перед cloud generation.
+- Trigger/cadence должен учитывать и новые chat messages, и новые finalized transcript segments; `twitch.chat.message.received` не может быть единственным источником оценок.
 - Сначала shadow на авторизованном test channel: сравнить решение/причины и token use, но не отправлять.
 - Измерить различия decision distribution, provider latency, suppressions, stale evidence и costs.
 - Затем отдельный controlled active pilot после явного operator approval. Не менять глобальный kill switch автоматически.
@@ -286,17 +304,19 @@ Acceptance:
 
 **Цель:** серверная Stream Companion должна оценивать свежую речь и значимые visual changes даже тогда, когда human chat молчит.
 
-Текущая граница: ChannelDecisionOutboxConsumer получает Twitch chat events; media transcript/frame подключаются при обработке такого события. Нужен отдельный driver:
+Текущая граница: ChannelDecisionOutboxConsumer получает только Twitch chat events; transcript пока присоединяется к chat-triggered context. Нужен отдельный driver, который передаёт новые transcript opportunities в **тот же local decision gate Stage 14**, а не в платный генератор напрямую:
 - transcript-finalized и semantic visual-change events становятся bounded, timestamped durable opportunities;
 - fusion с chat/platform events исключает дубли одного момента;
 - freshness, source confidence, attribution uncertainty, event floor, STOP и shared budgets сохраняются;
-- при новой evidence запускается обычный server decision/policy pipeline, а не второй независимый AI loop;
+- при новой evidence запускается общий local decision/policy pipeline Stage 14; только положительное решение вызывает paid generation. Второй независимый AI loop не создаётся;
 - raw PCM/JPEG не сохраняются; используются только bounded transient buffers и разрешённые текстовые/semantic observations.
 
 **Media operational boundary:** Streamlink extraction выполняется только для собственного настроенного Twitch-канала и на собственный риск оператора, согласно переданному им разъяснению Twitch Support. Отдельное предварительное разрешение/legal clearance не является условием запуска. Флаги media остаются default-off как opt-in и включаются оператором после осознанного принятия риска, проверки одно-канального source binding и готовности worker. Не обходить access controls, subscriber restrictions, browser cookies или token protections.
 
 Acceptance:
 - synthetic audio/visual events запускают server decision без chat event;
+- transcript-only event проходит local decision model без paid API call, если результат — silence;
+- положительное решение по transcript/chat вызывает ровно один paid generation request с bounded transcript + chat + one-shot frame;
 - freshness/fusion/duplicate/uncertain speaker/no-diarization semantics покрыты;
 - отключение media lane не нарушает EventSub/chat;
 - resource/network bounds и cleanup проверены;
@@ -308,6 +328,7 @@ Acceptance:
 
 Задачи:
 - заменить browser Zustand/IndexedDB как source of truth для AI memory, provider config, bot settings и Rules на server read models/commands;
+- browser не запускает ни local decision model, ни paid generation provider; все autonomous decisions and provider calls принадлежат server;
 - удалить provider SDK calls из browser bundle: GoogleGenAI/OpenAI/Anthropic и их direct fetch paths;
 - удалить provider keys из localStorage и миграций/exports; ключи остаются только на сервере;
 - удалить browser AutoForge/AutoMemory/R34L/Rule/Smart Reply execution hooks после переключения всех пользователей;
