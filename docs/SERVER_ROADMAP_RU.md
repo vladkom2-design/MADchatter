@@ -34,16 +34,17 @@ CI теперь выборочный по изменённым областям:
 
 ## Что осталось после Stage 9
 
-**Infrastructure Stages 3–9 приняты. Следующий этап — Stage 10 продуктовой миграции, а не новый инфраструктурный Stage 9.x.**
+**Infrastructure Stages 3–9 приняты. Stage 10.1 Product AI Entry-Point Inventory уже завершён; следующий этап — Stage 10.2 Product API and data contracts, а не новый инфраструктурный Stage 9.x.**
 
-На текущем HEAD сервер уже умеет принимать Twitch chat, собирать bounded context, делать server-side decision/generation, применять response policy и отправлять через durable fenced sender. Но Forge/Refine, большая часть AutoForge, Rules/Smart Replies, Memory/R34L, часть Stream Companion и browser UI cutover ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
+Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. Сервер уже принимает Twitch chat, собирает bounded context, делает ограниченный server-side decision/generation, применяет response policy и отправляет через durable fenced sender. Но Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
 
 Краткий порядок:
-1. Stage 10 — inventory browser AI entry points и contracts.
-2. Stage 11–12 — server provider control plane и durable memory foundation.
-3. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
-4. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
-5. Stage 18–19 — browser AI removal и controlled production rollout.
+1. Stage 10.1 — inventory browser AI entry points и data owners — **завершён**.
+2. Stage 10.2 — Product API/job/data contracts — **следующий**.
+3. Stage 11–12 — server provider control plane и durable memory foundation.
+4. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
+5. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
+6. Stage 18–19 — browser AI removal и controlled production rollout.
 
 Подробные deliverables, acceptance criteria, внешние gates и исторический backlog: [полный продуктовый roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
@@ -68,6 +69,7 @@ CI теперь выборочный по изменённым областям:
 - [Stage 9.3e — Durable ordered Twitch sender queue](STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md)
 - [Stage 9.4 — Multi-container Runtime failover and network chaos](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
+- [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
 
 ## Принятая часть — Stage 7.1
 

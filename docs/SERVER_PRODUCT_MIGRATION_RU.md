@@ -101,20 +101,43 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 **Цель:** превратить текущий общий список «перенести AI на сервер» в проверяемый список функций, данных и side effects.
 
 Задачи:
-- Инвентаризировать все browser AI entry points: Forge, Refine, Vision, Briefing, AutoForge single-bot, Smart Replies, Rule Engine, action sequences, AutoMemory, episodic memory, Golden Memory, profiles/jokes, R34L и Stream Companion.
-- Для каждой операции записать: trigger, inputs, provider/model, durable state, data scope, side effects, cancellation/retry semantics, UI surface, tests и текущий владелец источника истины.
-- Разделить server-backed, browser-only, partial и deprecated paths. Отдельно отметить дублирующие legacy реализации в root server.ts и platform proxies.
-- Утвердить API contracts, request IDs/idempotency, async job lifecycle, server read models, event types и требования к audit/usage.
-- Определить data migration strategy для IndexedDB/Zustand: versioning, export/import, retryable import, dedupe, backup и rollback.
+- **Stage 10.1 — Product AI Entry-Point Inventory (принят 2026-12-02):** зафиксировать все browser AI/product entry points, triggers, inputs/context, provider/model, storage, side effects, UI surfaces, cancellation/retry behavior, tests и владельцев source of truth. Результат: [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md).
+- **Stage 10.2 — Product API and data contracts (следующий):** определить owner/channel API contracts, request IDs/idempotency, async job lifecycle, cancellation, server read models, event types, audit/usage и unified delivery commands.
+- Определить data migration strategy для IndexedDB/Zustand: versioning, export/import, retryable import, dedupe, backup, verification and rollback. Не удалять browser DB/keys до принятого server replacement и подтверждённого import.
 - Провести повторную проверку старых backlog-заметок 2026-09-15, чтобы не переносить уже закрытые проблемы и не пропустить действительно оставшиеся.
 
 Acceptance:
-- Коммитнутый inventory с владельцем каждого AI entry point;
-- матрица parity/acceptance для каждого feature slice;
-- согласованные source-of-truth и API/data contracts;
-- список данных, которые нужно мигрировать и удалить из browser storage;
-- явные security, privacy, cost, cancellation и rollback requirements;
-- не меняется production behavior и не включается AI activation.
+- Stage 10.1 inventory committed and linked; each in-scope feature has a named current implementation/source-of-truth owner and a parity status;
+- Stage 10.2 publishes versioned API/data contracts and per-feature acceptance criteria;
+- browser storage export/import/verification/rollback strategy is documented;
+- security, privacy, cost, cancellation, retention/delete and rollback requirements are explicit;
+- no production behavior changes and no AI activation is performed as part of Stage10 audit/contracts.
+
+
+### Stage 10.1 — Product AI Entry-Point Inventory (принят 2026-12-02)
+
+Инвентаризация выполнена на HEAD `38abd8e488452bb528d726f3ec05f5c65dc3969f`; baseline CI [#273 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46776655877). Отдельный документ: [Stage 10.1 inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md).
+
+Ключевой результат: текущая архитектура — server Twitch ingress + browser intelligence + server Twitch delivery. Manual Forge/Refine/Vision, большая часть AutoForge, Smart Replies, AutoMemory, sparse Moment/Episode synthesis и provider settings пока browser-owned. Twitch sender, EventSub/Helix session, bounded server decision pipeline и Stage7.4 media worker уже существуют, но не закрывают полный product parity.
+
+Инвентарь также фиксирует authoritative browser stores (Zustand/localStorage, madchatter-memory и madchatter-channels IndexedDB), legacy browser screen/Deepgram/Whisper capture, optional Local Bridge, ElevenLabs TTS, Friend Trial external Worker, legacy root server.ts and Vite proxy surface, плюс deterministic subsystems (Rules, sequences, Room Model, R34L, Stream Companion policy). Multi-bot и Kick/Joystick не входят в target scope.
+
+**Stage 10.1 принят как documentation/audit deliverable; Stage 10 в целом остаётся in progress.** Production behavior не менялся, AI flags не включались, browser storage не удалялся.
+
+### Stage 10.2 — Product API and data contracts (следующий этап)
+
+Перед реализацией Provider Control Plane и Memory Foundation нужно зафиксировать:
+
+- owner + единственный configured Twitch channel + одна bot identity как базовую область изоляции;
+- versioned API contracts для provider settings/secrets, Forge/Refine/Vision, AutoForge operations, Smart Replies, memory and deterministic automation;
+- request/job lifecycle, operation IDs, idempotency, retry/indeterminate semantics, cancellation and result retention;
+- server-authoritative context snapshots, trigger/event schemas, freshness/provenance and bounded input budgets;
+- Postgres ownership for provider settings, memory, rules, jobs, decisions and usage; Redis только для координации/short-lived structures;
+- resumable/idempotent browser data import, verification, export, backup and rollback;
+- common delivery commands over the existing durable Twitch sender and explicit feature-level shadow/active gates;
+- legacy root server.ts route-consumer map: migrate any remaining required /api consumers to new server contracts before removing its Vite proxy or runtime entrypoint.
+
+Stage 10.2 завершает contracts portion Stage10. После его acceptance можно начинать Stage11 provider control plane и Stage12 memory foundation по согласованным boundaries.
 
 ### Stage 11 — Server provider control plane
 
@@ -346,11 +369,9 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Следующий рабочий этап — Stage 10.1: Product AI entry-point inventory.**
+**Следующий рабочий этап — Stage 10.2: Product API and data contracts.**
 
-В нём не переписываем интерфейс и не включаем AI. Сначала фиксируем все browser entry points, calls, state stores, user flows, data scopes, policy controls и tests в единой parity matrix. На основании этой матрицы утверждаем точные contracts Stage 11–21. Это предотвратит перенос только части AutoForge или памяти с потерей работающих возможностей.
-
-Параллельно можно проектировать provider control plane и memory schema, но реализации не должны расходиться с утверждёнными Stage10 contracts.
+Stage10.1 inventory уже зафиксировал текущие browser/server границы и источники истины. Теперь нужно утвердить API/job lifecycle, context/event contracts, memory/provider ownership, import/export/rollback и единый sender contract. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию Stage11–12 не начинать в обход этих contracts.
 
 ## 8. Принципы выполнения миграции
 
@@ -385,3 +406,4 @@ Acceptance:
 - [Stage 9.4 — Multi-container chaos acceptance](STAGE9_4_FAILOVER_CHAOS_RU.md)
 - [Stream Companion operator guide](STREAM_COMPANION.md)
 - [CI Policy](CI_POLICY_RU.md)
+- [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
