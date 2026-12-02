@@ -260,6 +260,113 @@ Request:
 - Успешная постановка в очередь не равна confirmed Twitch delivery. Read model должен различать queued/sent/dropped/unknown/cancelled.
 - Любой uncertain network handoff — unknown/indeterminate, без автоматического повторного send.
 
+### 4.5 Internal model invocation contracts
+
+Эти интерфейсы являются private application contracts. Они могут быть реализованы in-process adapter или отдельными контейнерами, но их JSON/schema semantics должны оставаться одинаковыми. Browser не вызывает их напрямую.
+
+**Local decision request v1** (схематично):
+
+~~~json
+{
+  "schemaVersion": 1,
+  "opportunityId": "uuid",
+  "session": {
+    "id": "uuid",
+    "generation": 12,
+    "streamId": "twitch-stream-id"
+  },
+  "context": {
+    "chatMessages": [],
+    "transcriptSegments": [],
+    "streamMetadata": {},
+    "persona": {},
+    "participation": {},
+    "memory": []
+  }
+}
+~~~
+
+Local decision response v1:
+
+~~~json
+{
+  "schemaVersion": 1,
+  "action": "short_reaction",
+  "confidence": 0.82,
+  "reasonCode": "contextual_reaction",
+  "reason": "The last exchange invites a short reaction.",
+  "responseIntent": "React briefly to the joke.",
+  "nextEvaluationMs": 90000,
+  "evidence": {
+    "chatMessageIds": ["twitch-message-id"],
+    "transcriptSegmentIds": ["segment-id"]
+  }
+}
+~~~
+
+- Допустимые action сохраняют текущую семантику Stage 6: deliberate_silence, short_reaction, emote_only, quick_followup, meta_observation, full_forge.
+- При deliberate_silence responseIntent должен быть null; при любом speak action — bounded non-empty semantic intent, не готовый текст.
+- Confidence — число 0..1; nextEvaluationMs — bounded server setting; reason/reasonCode ограничены длиной/allowlist.
+- Evidence refs обязаны принадлежать текущему context snapshot. Model не может изобрести message/segment ID.
+- Decision request содержит текст chat/transcript, но **не** image/frame bytes, provider credentials, raw PCM или произвольные client prompt instructions.
+- Timeout, unavailable runtime или invalid JSON/schema дают fail-closed outcome. Никакого paid provider fallback.
+
+**Paid generation request v1** (live autonomous):
+
+~~~json
+{
+  "schemaVersion": 1,
+  "operationId": "uuid",
+  "opportunityId": "uuid",
+  "decision": {
+    "action": "short_reaction",
+    "confidence": 0.82,
+    "responseIntent": "React briefly to the joke.",
+    "evidence": {
+      "chatMessageIds": ["twitch-message-id"],
+      "transcriptSegmentIds": ["segment-id"]
+    }
+  },
+  "context": {
+    "chatMessages": [],
+    "transcriptSegments": [],
+    "streamMetadata": {},
+    "persona": {},
+    "participation": {},
+    "memory": []
+  },
+  "image": {
+    "mimeType": "image/jpeg",
+    "transport": "request-scoped-binary-part"
+  }
+}
+~~~
+
+- Image передаётся как отдельный request-scoped multimodal payload, не как публичный URL и не как строка, сохранённая в job/context JSON.
+- Для autonomous live flow image part обязателен: ровно один актуальный JPEG от текущего streamId/generation. Нет vision-capable paid model/frame — generation не стартует, если оператор отдельно не включил degraded text-only mode.
+- Generation request получает immutable decision projection. В ответе generation модели нет поля action/confidence/reason; generation не может менять решение.
+- Для short_reaction/emote_only/quick_followup/meta_observation ожидается ровно один candidate; для full_forge допускается 1–3 candidates. Каждый candidate валидируется до 500 символов и проходит final ResponsePolicy.
+- Manual Forge/Refine request — отдельный operation type: local autonomous decision не вызывается, и live frame прикладывается только при contextMode=live_stream. Upload image, если добавлен, имеет отдельную временную upload ref и не меняет правила автоматического live-потока.
+- Paid provider usage/cost относится только к paid_generation invocation. Local decision usage/CPU telemetry учитывается отдельно.
+
+**Implementation interface split (conceptual):**
+
+~~~text
+LocalDecisionModel.evaluate(DecisionInputV1, AbortSignal)
+    -> DecisionOutputV1
+
+PaidGenerationGateway.generate(GenerationInputV1, AbortSignal)
+    -> GenerationOutputV1
+
+ResponsePolicy.evaluate(DecisionOutputV1, GenerationOutputV1, CurrentServerState)
+    -> approved | suppressed
+
+DurableSender.enqueue(ApprovedSendCommand)
+    -> queued send result
+~~~
+
+Одна implementation class не должна незаметно использовать один и тот же paid AIProviderGateway для обеих ролей. В Stage 14 это проверяется тестом: local allow/silence/unavailable routes to separate fake adapters; paid provider call count равен нулю для silence/unavailable.
+
 ## 5. Durable operation/job lifecycle
 
 ### 5.1 Статусы
