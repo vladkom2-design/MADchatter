@@ -1,6 +1,6 @@
 # Stage 7 — Server-side Stream Awareness and Media Context
 
-Статус: **Stage 7.1, 7.2 и реализация Stage 7.4 приняты; Stage 7.3 принят как уточнённый server-side media design.** Реализация Streamlink/FFmpeg/Whisper и on-demand frame provider присутствует в ветке, но production Twitch extraction остаётся выключенным до отдельного подтверждения platform extraction method. Последний успешный полный code CI до документационного checkpoint: [run #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). Принятый baseline — Stage 6.8. Metadata polling/EventSub и media capture работают раздельно; media worker изолирован от chat/EventSub обработки.
+Статус: **Stage 7.1, 7.2 и реализация Stage 7.4 приняты; Stage 7.3 принят как уточнённый server-side media design.** Реализация Streamlink/FFmpeg/Whisper и on-demand frame provider присутствует в ветке. Production extraction остаётся default-off до ручного opt-in оператора для собственного канала; отдельное предварительное разрешение Twitch не требуется. Последний успешный полный code CI до документационного checkpoint: [run #46244978254](https://github.com/vladkom2-design/MADchatter/actions/runs/46244978254). Принятый baseline — Stage 6.8. Metadata polling/EventSub и media capture работают раздельно; media worker изолирован от chat/EventSub обработки.
 
 ## 7.1 — Twitch channel and live stream metadata snapshot
 
@@ -235,22 +235,22 @@ Frame capture repeats the same checks immediately before starting and verifies t
 - A critical transport detail must be tested: many live HLS variants multiplex audio and video. FFmpeg `-vn` prevents video output/decoding, but it does not necessarily mean Streamlink downloads audio-only network payload. Implementation must measure actual selected rendition/network rate and prefer a supported audio-only rendition if one is exposed; otherwise select the lowest acceptable bounded rendition for continuous transcription and document that video bytes may traverse the network even though no frames are extracted or stored. On-demand frame capture is a separate short-lived operation.
 - Health contains counters and timestamps only: audio worker state, Whisper queue/latency, transcript segments accepted/dropped, last successful transcription time, frame capture count/failures, last error code and restart count.
 
-### Twitch media extraction — separate pre-implementation compliance gate
+### Twitch Support guidance and owner-channel operating boundary
 
-**Operator rights assumption:** the operator states that this deployment processes only the operator's own channel/content and that they control the rights needed for transcription and frame-based analysis. This addresses copyright/authorization to the underlying creator content to the extent represented by the operator; it is not an independent legal verification by MADchatter.
+Оператор сообщил, что Twitch Support разъяснил для данного сценария: использование Streamlink выполняется на собственный риск и только на собственном канале. Предварительное разрешение Twitch или отдельное legal clearance не требуется как условие разработки/активации этого private owner-channel сценария. Это изложение ответа поддержки со слов оператора, а не юридическое заключение MADchatter и не гарантия отсутствия возможных мер платформы.
 
-**Platform terms are a separate question.** The current Twitch Terms of Service reviewed on 2026-11-29 distinguish User Content (Section 8, including creator rights representations) from the license/limitations for use of Twitch Services and Materials (Section 7). Section 7(d) restricts data-mining/robots/similar extraction methods; Section 7(e) restricts downloading portions of Twitch Services/Materials or information except as expressly permitted. Ownership of the stream content does not, by itself, settle whether a particular method of extracting playback data from Twitch complies with those platform terms.
+Жёсткие границы реализации:
+- единственный источник — один заранее настроенный broadcaster/channel, принадлежащий оператору;
+- не поддерживать захват чужих каналов, произвольных URL или многоканальный media harvesting;
+- не обходить subscriber-only/access restrictions, client-integrity checks, authentication controls, cookies или token protections;
+- TWITCH_MEDIA_EXTRACTION_CONFIRMED=true означает, что оператор осознанно принимает риск и подтверждает owner-channel scope. Это не означает наличие отдельного разрешения Twitch.
 
-Official references reviewed:
-- Twitch Terms of Service (Sections 7 and 8): https://legal.twitch.com/en/legal/terms-of-service/
+Официальные страницы Twitch и Streamlink могут использоваться для технического/операционного контекста, но больше не являются блокирующим checklist получения permission:
+- Twitch Terms of Service: https://legal.twitch.com/en/legal/terms-of-service/
 - Twitch Developer Services Agreement: https://legal.twitch.com/en/legal/developer-agreement/
-- Streamlink Twitch plugin documentation (technical behavior, not Twitch authorization): https://streamlink.github.io/latest/cli/plugins/twitch.html
+- Streamlink Twitch plugin documentation: https://streamlink.github.io/latest/cli/plugins/twitch.html
 
-Before enabling Streamlink against Twitch in production, separately document one of the following:
-- the selected extraction method is expressly permitted by Twitch terms / applicable developer terms or written Twitch authorization; or
-- the operator has reviewed the terms and obtained appropriate legal clearance for this exact private, owner-channel use.
-
-This gate is about platform access/extraction method, not about whether the operator owns the creator content. Streamlink documentation only explains how the software technically resolves and reads Twitch streams; it is not permission from Twitch. This design records the intended technical architecture, but does not claim that public playback extraction is automatically authorized. No bypass of access controls, client-integrity checks or subscription restrictions is in scope.
+Контент третьих лиц, включённый в эфир (например, музыка, игровые материалы и голоса участников), остаётся отдельным вопросом прав на сам контент.
 
 ### Explicitly out of scope
 
@@ -266,7 +266,7 @@ This gate is about platform access/extraction method, not about whether the oper
 
 ### Реализация и приёмка — Stage 7.4
 
-**Статус: реализация завершена; production Twitch extraction выключен по умолчанию.** Реальный запуск against Twitch не является частью CI и ожидает отдельного подтверждения extraction method/operator action. Подробности реализации, config и operational runbook: [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md).
+**Статус: реализация завершена; production Twitch extraction выключен по умолчанию как безопасный opt-in.** Реальный запуск against Twitch не является частью CI и ожидает отдельного ручного operator opt-in для собственного канала, а не разрешения Twitch. Подробности реализации, config и operational runbook: [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md).
 
 Выполнено:
 - отдельный Python/FastAPI media-worker контейнер на непубликуемом backend network; Streamlink, FFmpeg и faster-whisper работают вне EventSub/chat callbacks;
@@ -303,14 +303,14 @@ Code checkpoint: d9e75013b62c11517ad15451334746227e6fc077.
 
 CI использовал только synthetic PCM/JPEG и fake subprocess; не делал реальных Twitch запросов, Whisper inference, AI provider calls или отправки Twitch chat. Финальный документационный HEAD будет проверен отдельным полным workflow.
 
-### Production activation gate
+### Production activation — explicit owner opt-in
 
-Реализация Streamlink присутствует, но не активируется автоматически. До отдельного подтверждения Twitch extraction method оставлять:
+Реализация Streamlink присутствует, но не активируется автоматически. Default-off — защитный opt-in, а не ожидание разрешения Twitch. До осознанного решения оператора оставить:
 ~~~
 TWITCH_MEDIA_ENABLED=false
 TWITCH_MEDIA_EXTRACTION_CONFIRMED=false
 AI_VISION_ENABLED=false
 ~~~
 
-После закрытия gate оператор вручную выставляет оба TWITCH_MEDIA_* флага в true, задаёт отдельный случайный MEDIA_WORKER_CONTROL_TOKEN длиной не менее 32 символов и включает AI_VISION_ENABLED=true только если выбранная модель поддерживает image input. Включение media не включает AI application или отправку сообщений: AI_APPLICATION_ENABLED остаётся отдельным kill switch.
+Когда оператор принимает риск и подтверждает, что будет использовать только собственный настроенный канал, он вручную выставляет оба TWITCH_MEDIA_* флага в true, задаёт отдельный случайный MEDIA_WORKER_CONTROL_TOKEN длиной не менее 32 символов и включает AI_VISION_ENABLED=true только если выбранная модель поддерживает image input. Включение media не включает AI application или отправку сообщений: AI_APPLICATION_ENABLED остаётся отдельным kill switch.
 

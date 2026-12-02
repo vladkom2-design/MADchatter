@@ -1,5 +1,13 @@
 # AGENTS.md — Contributor Guide
 
+## Current product/server migration scope
+
+- The target runtime is one owner-operated Twitch channel with one configured bot identity. Keep the server product and operational design single-channel/single-bot unless the operator explicitly changes this requirement.
+- Multi-bot/ensemble coordination is not required and must not be built as a server feature. Existing multi-bot browser code and its detailed notes are legacy context, not a migration requirement; retire the unsupported path during frontend cutover rather than porting it.
+- Kick and Joystick adapters are out of scope. Do not build server OAuth/ingestion/sender adapters for them. Existing browser-only paths are legacy integrations to de-scope/retire, not platform parity targets.
+- Streamlink media acquisition is limited to the operator's own configured Twitch channel and is used at the operator's own risk, according to the Twitch Support guidance relayed by the operator. Do not add a separate Twitch permission/legal-clearance gate to the roadmap. Keep media environment flags default-off as explicit operator opt-in; TWITCH_MEDIA_EXTRACTION_CONFIRMED is risk/scope acknowledgement, not platform authorization.
+- Never bypass subscriber/access restrictions, authentication controls, client-integrity checks, cookies or token protections. Do not generalize the owner-channel source binding to third-party streams.
+
 ## Build & Verify
 
 ```bash

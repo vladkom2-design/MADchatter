@@ -3,7 +3,7 @@
 Дата реализации: 2026-11-29  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-Статус: **реализация принята на code checkpoint; Twitch production extraction остаётся default-off до отдельного подтверждения платформенного способа извлечения.**
+Статус: **реализация принята на code checkpoint; Twitch production extraction остаётся default-off до ручного opt-in оператора для собственного канала и принятия риска, без отдельного permission gate.**
 
 ## 1. Scope и границы
 
@@ -175,10 +175,10 @@ MEDIA_WORKER_MEMORY_LIMIT=4g
 MEDIA_WORKER_CPUS=2.0
 ~~~
 
-The operator leaves these values unchanged until the separate Twitch extraction-method gate is confirmed. After confirmation, activation is an explicit manual deployment change:
+The values remain default-off until the operator explicitly chooses to accept the own-risk owner-channel use. TWITCH_MEDIA_EXTRACTION_CONFIRMED records that operator acknowledgement; it is not a Twitch permission/approval token. Activation is an explicit manual deployment change:
 1. Set MEDIA_WORKER_CONTROL_TOKEN to an independent random value (for example openssl rand -hex 32). This private service credential authenticates Runtime↔Worker calls; do not reuse RUNTIME_CONTROL_TOKEN.
 2. Keep RUNTIME_LEASE_VALIDATOR_URL pointed at the private Runtime endpoint and the validation timeout within its 1–10 second bound. The Worker has no PostgreSQL credentials; it asks Runtime to validate every grant operation.
-3. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record operator confirmation of the exact extraction method.
+3. Set TWITCH_MEDIA_EXTRACTION_CONFIRMED=true to record that the operator accepts the risk and confirms the source is only the configured owner channel.
 4. Set TWITCH_MEDIA_ENABLED=true.
 5. Keep AI_VISION_ENABLED=false until the configured provider/model has been verified as vision-capable; enable it separately when appropriate.
 6. Deploy and verify the worker's safe rendition/throughput counters on the configured owner channel, within the approved usage scope.
@@ -203,9 +203,13 @@ All CI media tests use synthetic fixtures:
 
 No live Twitch requests, actual Whisper model download/inference, paid AI API, Twitch chat sends or live media extraction run in CI.
 
-## 9. Platform extraction gate and implementation acceptance
+## 9. Owner-channel operating boundary and implementation acceptance
 
-The operator confirms this MVP processes only the configured owner channel and that he controls the necessary rights in his own creator content. That content-rights assumption is distinct from the Twitch platform's terms governing the method of data acquisition. Stage 7.3 records the separate review gate and official references:
+По переданному оператором разъяснению Twitch Support, Streamlink в этом сценарии используется на собственном канале и на собственный риск; отдельное предварительное разрешение не является условием. Это не гарантия отсутствия возможных мер Twitch и не распространяет использование на чужие каналы. TWITCH_MEDIA_EXTRACTION_CONFIRMED=true — только acknowledgement риска и owner-channel scope.
+
+Сохраняются технические ограничения: только configured broadcaster, без произвольных URL, обхода subscriber/access restrictions, cookies, tokens или client-integrity controls. Права на сторонний контент внутри трансляции рассматриваются отдельно.
+
+Справочные страницы:
 - https://legal.twitch.com/en/legal/terms-of-service/
 - https://legal.twitch.com/en/legal/developer-agreement/
 - https://streamlink.github.io/latest/cli/plugins/twitch.html
@@ -233,6 +237,6 @@ CI intentionally does not perform real Twitch extraction, download/load a Whispe
 
 ### Separate Twitch production extraction gate
 
-The media implementation is complete and covered by synthetic CI, but Twitch extraction remains disabled until the exact extraction method is confirmed under the separate platform-terms gate and explicitly enabled by the operator. A live owner-channel smoke test is a separate operator action, not something CI or this implementation claims to have performed.
+The media implementation is complete and covered by synthetic CI. Twitch extraction remains default-off as an explicit operational opt-in, not because a separate permission/legal-clearance gate is pending. The operator may enable it after accepting own-risk use limited to the configured owner channel. A live owner-channel smoke test remains a separate operator action and has not been performed by CI or this implementation.
 
-The platform-terms gate is independent of Stage 7.4 code acceptance: do not enable Streamlink against Twitch until the exact acquisition method is confirmed to be permitted or suitable written permission/legal clearance has been obtained. Do not bypass subscriber/access restrictions, scrape browser cookies or tokens, or route around Twitch client-integrity/access controls. If the agreed method is not available, leave media disabled.
+Never use this path for third-party channels or to bypass subscriber/access restrictions, browser cookies/tokens protections, authentication controls or Twitch client-integrity checks.

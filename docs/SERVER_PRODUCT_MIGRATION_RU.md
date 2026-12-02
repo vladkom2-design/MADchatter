@@ -7,7 +7,14 @@
 Последний code acceptance Stage 9.4: eba507beff2b26a116cfa9767d820b874bc277c2 — [CI #266, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468)  
 Полный CI на аудируемом HEAD: [CI #268, success](https://github.com/vladkom2-design/MADchatter/actions/runs/46562066320)
 
-**Это roadmap полного переноса продукта, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Следующий этап — Stage 10: инвентаризация продуктовых потоков и фиксация миграционных контрактов.
+**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Следующий этап — Stage 10: инвентаризация продуктовых потоков и фиксация миграционных контрактов.
+
+## Зафиксированные границы проекта
+
+- Целевой runtime — **один собственный Twitch-канал и одна настроенная bot identity**. Multi-bot/ensemble coordination не требуется и не переносится на сервер.
+- Kick и Joystick не входят в целевой server MVP. Существующие browser-only интеграции рассматриваются как legacy/out of scope; при frontend cutover их нужно вывести из целевого интерфейса/потока, а не строить для них server adapters.
+- Streamlink используется только для собственного настроенного Twitch-канала и на собственный риск оператора, согласно переданному оператором разъяснению Twitch Support. Предварительное Twitch-разрешение или отдельное legal clearance не являются roadmap gate. Это не гарантия от возможных мер платформы и не разрешение на извлечение чужих каналов.
+- TWITCH_MEDIA_ENABLED и TWITCH_MEDIA_EXTRACTION_CONFIRMED остаются явными opt-in switches с безопасными default-off значениями. Второй флаг фиксирует осознанное решение оператора и соблюдение owner-channel scope, а не наличие разрешения Twitch.
 
 ---
 
@@ -15,7 +22,7 @@
 
 **Вся AI-логика MADchatter исполняется на сервере.** Frontend может быть существенно перестроен или заменён. Он становится клиентом серверной системы и отвечает за настройки аккаунтов, каналов, ботов, provider/model, персон, правил и режимов; ручной ввод и подтверждение действий; отображение чата, Forge-результатов, AutoForge decisions, memory и usage; управление Runtime, просмотр health/diagnostics и получение данных через API/SSE/WebSocket.
 
-Сервер является единственным источником истины для provider credentials и всех AI provider requests; генерации, refinement, ranking, decision/policy и autonomous loops; правил, Smart Replies, action sequences, pacing и anti-repetition; durable memory, profiles, Golden Memory, episodic context и R34L learning; Stream Companion opportunities и multi-bot coordination; platform-specific authentication, send queues, retries, audit, usage budgets и kill switches.
+Сервер является единственным источником истины для provider credentials и всех AI provider requests; генерации, refinement, ranking, decision/policy и autonomous loops; правил, Smart Replies, action sequences, pacing и anti-repetition; durable memory, profiles, Golden Memory, episodic context и R34L learning; Stream Companion opportunities; Twitch authentication, send queues, retries, audit, usage budgets и kill switches для одной bot identity.
 
 Browser-side AI execution, browser provider SDK calls, provider keys in localStorage, browser-authoritative memory и автономные React hooks — переходные реализации. Их внутреннюю структуру сохранять не требуется. Сохраняются проверенные пользовательские сценарии и данные, а не старое место исполнения.
 
@@ -29,7 +36,7 @@ Browser-side AI execution, browser provider SDK calls, provider keys in localSto
 | Twitch OAuth, server-side token encryption/refresh, browser session | Stage 4.1–4.7 приняты |
 | Twitch EventSub, Helix sender, Runtime session, Dashboard Twitch chat cutover | Stage 5.1–5.5 приняты; live one-channel operation подтверждён оператором |
 | Server application pipeline | Stage 6.1–6.8 приняты: provider gateway, bounded Twitch context, decision/generation, response policy, durable send intents, Runtime consumer, shadow mode и usage telemetry |
-| Stream metadata и media worker | Stage 7.1–7.4 приняты; production Streamlink extraction остаётся отдельным default-off gate |
+| Stream metadata и media worker | Stage 7.1–7.4 приняты; production Streamlink extraction остаётся ручным opt-in для собственного канала, не ожидает отдельного Twitch-разрешения |
 | Общий Twitch send-rate limiter | Stage 8 принят |
 | Runtime workload leases, application claims, durable sender, failover/chaos | Stage 9.1–9.4 приняты; production Runtime остаётся single-owner |
 
@@ -42,17 +49,16 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 | Provider gateway | server/src/application/providerGateway.ts поддерживает OpenAI, OpenAI-compatible, Gemini, Anthropic и Ollama | Server-owned пользовательская конфигурация provider/model, защищённое хранение ключей, per-owner/per-channel настройки, capability/health и budgets |
 | Server decision/generation | ChannelDecisionGenerationPipeline и ChannelDecisionOutboxConsumer обрабатывают Twitch chat events; consumer получает один configured Runtime provider | Полный parity с браузерными Forge/AutoForge flows, больше типов событий, thread/perception/memory context, интерактивные API и единая policy |
 | Server context | ChannelContextAssembler собирает persona, participation, настройки, stream metadata и до 25 последних chat messages; может добавить transcript/frame из media worker | Durable memory/profile/joke/episodic retrieval, полноценный server-side context assembly и единая модель bot/channel identity |
-| Dashboard server controls | dashboardApplicationRouter предоставляет owner-scoped state, decisions/usage read model и patch persona/participation/AI enabled | API для provider config, Forge, memory, Rules, Smart Replies, R34L, bot management и полные control/read models |
+| Dashboard server controls | dashboardApplicationRouter предоставляет owner-scoped state, decisions/usage read model и patch persona/participation/AI enabled | API для provider config, Forge, memory, Rules, Smart Replies, R34L и полные control/read models для одного Twitch bot/channel |
 | Forge / refinement | Основные операции находятся в browser src/lib/ai.ts: generateChat, refineSuggestion, vision и другие вызовы | Перенести генерацию, refinement, ranking, briefings и vision на server; frontend только создаёт запрос и показывает результат |
-| AutoForge | src/hooks/useAutoForge.ts и useAutoForgeBot.ts запускают browser decision loops, provider selection, context gathering, memory retrieval, Rule Engine, R34L и speaker coordination | Server-owned single-bot Runtime loop с проверенной parity, durable inputs, cancellation, pacing, shadow comparison и единственным sender path |
+| AutoForge | src/hooks/useAutoForge.ts и useAutoForgeBot.ts запускают browser decision loop, provider selection, context gathering, memory retrieval, Rule Engine и R34L; рядом существует legacy multi-bot orchestration | Server-owned Runtime loop для одной configured Twitch bot identity с проверенной parity, durable inputs, cancellation, pacing, shadow comparison и единственным sender path; multi-bot orchestration не переносится |
 | Rules / action sequences | Browser src/lib/ruleEngine.ts оценивает и исполняет правила, включая задержки и platform send | Server-owned evaluation/execution, durable delayed jobs, идемпотентность, отмена при изменении rule/session/identity и общий delivery/audit path |
 | Smart Replies | Browser UI/logic, включая MobileSmartReplyShelf; доставка идёт через клиентский send path | Server mention/reply detection, generation, retention, prioritization и owner controls |
-| Memory / profiles / jokes | memoryEngine.ts, memoryRetrieval.ts, memoryStore.ts; IndexedDB database madchatter-memory; browser AutoMemory hook выполняет extraction/decay/personality evolution | PostgreSQL memory schema/repositories/services, owner/channel/bot scopes, retrieval, lifecycle, retention, export/import и миграция данных из IndexedDB |
+| Memory / profiles / jokes | memoryEngine.ts, memoryRetrieval.ts, memoryStore.ts; IndexedDB database madchatter-memory; browser AutoMemory hook выполняет extraction/decay/personality evolution | PostgreSQL memory schema/repositories/services, owner/channel/user scopes для одной configured bot identity, retrieval, lifecycle, retention, export/import и миграция данных из IndexedDB |
 | Episodic / Golden Memory | Browser modules/store; часть episodic synthesis использует browser provider | Durable server ownership, synthesis/retrieval, bounded context и безопасное редактирование |
 | R34L | src/lib/r34lLearning.ts, lifecycle/adaptation/copy modules находятся в browser | Server observation ingestion, bounded/provenance-aware learning, persistent profiles, feedback и rollback controls |
 | Stream Companion | Browser policy/runtime и UI; server умеет получать transcript/frame, но application consumer запускается от Twitch chat event | Independent server opportunity driver: свежая речь и значимые visual changes должны иметь возможность запустить evaluation без обязательного chat event |
-| Multi-bot | Browser useMultiBotOrchestrator/bot coordinator; server Runtime пока работает с одной configured bot identity | Server-owned bot identities, отдельные personas/configuration, shared budgets, fair speaker selection и fencing на каждый bot ID |
-| Kick / Joystick | Существующие browser auth/transport paths и внешние token proxies | Server-side adapters, credentials, lifecycle, event ingestion, rate limits и sender contracts |
+| Legacy scope exclusions | В browser code остаются multi-bot orchestration и Kick/Joystick auth/transport paths | Не переносить эти возможности на сервер. При финальной зачистке исключить их из целевого UI/runtime вместо создания новых server adapters |
 | Provider secrets | Browser src/lib/keys.ts читает/пишет provider keys в localStorage; src/lib/ai.ts импортирует provider SDKs | Удалить browser secrets и прямые provider calls только после безопасного server cutover |
 | Frontend | Смешивает server-backed Twitch chat UI и legacy browser AI/runtime | Поэтапно перейти к server-backed control/dashboard UI; свободно менять интерфейс, не ломая UX и данные |
 
@@ -82,11 +88,9 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
 | **15 — Rules, actions & Smart Replies** | Server rule evaluation/execution, durable delayed actions, Smart Reply lifecycle и unified delivery | 12–14 | P3 |
 | **16 — R34L & adaptive learning** | Server-side chat observation, bounded learning, profile lifecycle, feedback provenance, decay и rollback | 12, 14 | P3 |
-| **17 — Independent Stream Companion driver** | Audio/visual opportunities могут запускать server evaluation без chat-event trigger | 14, 16; media compliance gate для production extraction | P3 |
-| **18 — Server multi-bot coordination** | Несколько bot identities, personas, fair speaker selection, per-bot ownership и shared budgets | 14–17 | P4 |
-| **19 — Kick & Joystick server adapters** | OAuth, ingestion, send, rate limits и lifecycle через server contracts | 11, 15, 18 | P4 |
-| **20 — Frontend cutover & browser AI removal** | Frontend — server client; provider SDK, keys, AI loops и authoritative browser memory удалены | 13–19 | P4, выполняется вертикально |
-| **21 — Production rollout & hardening** | Проверенный shadow → controlled active rollout, budgets, alerts, rollback и operational acceptance | 11–20 | P5 |
+| **17 — Independent Stream Companion driver** | Audio/visual opportunities могут запускать server evaluation без chat-event trigger | 14, 16 | P3 |
+| **18 — Frontend cutover & browser AI removal** | Frontend — server client; provider SDK, keys, AI loops и authoritative browser memory удалены; legacy multi-bot/Kick/Joystick paths retired, not ported | 13–17 | P4, выполняется вертикально |
+| **19 — Production rollout & hardening** | Проверенный shadow → controlled active rollout на одном owner-channel, budgets, alerts, rollback и operational acceptance | 11–18 | P5 |
 
 Параллельная работа допустима, когда у этапов определены стабильные contracts. Например, memory schema и provider configuration могут проектироваться параллельно, но перенос feature нельзя считать принятым без их готовых API и persistence boundaries.
 
@@ -97,7 +101,7 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 **Цель:** превратить текущий общий список «перенести AI на сервер» в проверяемый список функций, данных и side effects.
 
 Задачи:
-- Инвентаризировать все browser AI entry points: Forge, Refine, Vision, Briefing, AutoForge single/multi-bot, Smart Replies, Rule Engine, action sequences, AutoMemory, episodic memory, Golden Memory, profiles/jokes, R34L и Stream Companion.
+- Инвентаризировать все browser AI entry points: Forge, Refine, Vision, Briefing, AutoForge single-bot, Smart Replies, Rule Engine, action sequences, AutoMemory, episodic memory, Golden Memory, profiles/jokes, R34L и Stream Companion.
 - Для каждой операции записать: trigger, inputs, provider/model, durable state, data scope, side effects, cancellation/retry semantics, UI surface, tests и текущий владелец источника истины.
 - Разделить server-backed, browser-only, partial и deprecated paths. Отдельно отметить дублирующие legacy реализации в root server.ts и platform proxies.
 - Утвердить API contracts, request IDs/idempotency, async job lifecycle, server read models, event types и требования к audit/usage.
@@ -117,7 +121,7 @@ Acceptance:
 **Цель:** заменить выбор provider/model и хранение ключей в browser Settings серверной конфигурацией.
 
 Задачи:
-- Owner-scoped provider settings API; затем channel/bot override, если это нужно продуктовой модели.
+- Owner-scoped provider settings API с channel override при необходимости; отдельная bot-roster/per-bot конфигурация не требуется.
 - Хранить ключи зашифрованными на сервере с отдельным versioned keyring/rotation policy. Не переиспользовать автоматически Twitch token encryption key без отдельного design review.
 - Возвращать в frontend только provider/model metadata, configured/health state и safe error codes — никогда не API key.
 - Поддержать доступные gateway providers, capability metadata (vision/JSON/streaming) и тестовый запрос с безопасным отображением результата.
@@ -146,7 +150,7 @@ Acceptance:
 
 Задачи:
 - PostgreSQL schema/migrations, repositories и server services для CRUD/retrieval/boost/decay/prune.
-- Scope isolation: чужие владельцы, каналы, платформы и bot identities не могут читать или изменять memory.
+- Scope isolation: чужие владельцы, каналы и пользователи не могут читать или изменять memory; модель рассчитана на одну configured bot identity.
 - Ограничения объёма, дедупликация, decay, expiration, deletion, manual pin/priority, data export/import.
 - Использовать server provider gateway для extraction/synthesis; все model outputs валидировать и ограничивать до persistence.
 - Перенести существующие IndexedDB records с resumable/idempotent import. До подтверждения импорта не удалять browser database.
@@ -198,7 +202,7 @@ Acceptance:
 - единый server source of truth для mode/controls и reason codes.
 
 Задачи:
-- Сопоставить браузерные single-bot и per-bot loop behavior с server pipeline; не переносить их буквально, если server deterministic gate надёжнее.
+- Сопоставить текущий browser single-bot loop behavior с server pipeline; multi-bot/per-bot orchestration не входит в целевой scope и не переносится.
 - Добавить missing context types и decision triggers через durable event contracts.
 - Сначала shadow на авторизованном test channel: сравнить решение/причины и token use, но не отправлять.
 - Измерить различия decision distribution, provider latency, suppressions, stale evidence и costs.
@@ -266,60 +270,25 @@ Acceptance:
 - при новой evidence запускается обычный server decision/policy pipeline, а не второй независимый AI loop;
 - raw PCM/JPEG не сохраняются; используются только bounded transient buffers и разрешённые текстовые/semantic observations.
 
-**Внешний Twitch gate:** Stage 7.3/7.4 implementation не означает разрешение Streamlink extraction. До документального подтверждения, что точный способ извлечения разрешён Twitch, либо подходящего письменного permission/legal clearance, оставлять TWITCH_MEDIA_ENABLED=false, TWITCH_MEDIA_EXTRACTION_CONFIRMED=false, AI_VISION_ENABLED=false. После закрытия gate потребуется отдельный controlled owner-channel smoke test. Не обходить access controls, subscriber restrictions, browser cookies или token protections.
+**Media operational boundary:** Streamlink extraction выполняется только для собственного настроенного Twitch-канала и на собственный риск оператора, согласно переданному им разъяснению Twitch Support. Отдельное предварительное разрешение/legal clearance не является условием запуска. Флаги media остаются default-off как opt-in и включаются оператором после осознанного принятия риска, проверки одно-канального source binding и готовности worker. Не обходить access controls, subscriber restrictions, browser cookies или token protections.
 
 Acceptance:
 - synthetic audio/visual events запускают server decision без chat event;
 - freshness/fusion/duplicate/uncertain speaker/no-diarization semantics покрыты;
 - отключение media lane не нарушает EventSub/chat;
 - resource/network bounds и cleanup проверены;
-- platform terms gate и operator activation фиксируются отдельно от code CI.
+- owner-channel restriction, operator risk acknowledgement и ручная активация фиксируются отдельно от code CI; дополнительное разрешение Twitch не требуется.
 
-### Stage 18 — Server multi-bot coordination
+### Stage 18 — Frontend cutover & browser AI removal
 
-**Цель:** перейти от одной configured Twitch bot identity к server-owned roster с независимыми personas и общим ансамблевым pace.
-
-Задачи:
-- data model для bot identity, owner, channel access и provider/persona overrides;
-- отдельные parent session/child workload/send lane claims по bot ID;
-- deterministic speaker coordinator и fairness across bots;
-- общий channel-level budget/cooldown; никакого умножения разрешённого pace из-за количества ботов;
-- bot-level auth/revocation, restart, reconnect и cleanup;
-- ручная отправка и AutoForge используют те же server controls.
-
-Acceptance:
-- несколько bot identities не отправляют одновременно сверх общих limits;
-- одна identity не может присвоить данные или queue другой;
-- failover per bot ID, duplicate prevention и auth revocation проверены;
-- active-active в рамках одного bot ID не включается автоматически. Stage 9 lease остаётся обязательным.
-
-### Stage 19 — Kick & Joystick server adapters
-
-**Цель:** перенести платформенную часть оставшихся browser-managed integrations на сервер после стабилизации Twitch contracts.
-
-Для каждой платформы отдельно:
-- OAuth/callback/token lifecycle and encryption;
-- inbound event/chat adapter and reconnection;
-- sender and reply threading;
-- platform-specific pacing, rate limits, permission/capability discovery;
-- account readiness and revocation semantics;
-- owner-scoped channel/bot mapping.
-
-Acceptance:
-- provider secrets/tokens отсутствуют в browser;
-- all inbound/outbound side effects имеют idempotency/fencing;
-- feature coverage documented per platform; unsupported features are reported honestly;
-- existing external token proxies отключены только после deployed server path и live smoke verification.
-
-### Stage 20 — Frontend cutover & browser AI removal
-
-Этот этап начинается не только в конце: каждый Stage 13–19 переносит свою UI surface на серверный API. В Stage 20 выполняется финальная зачистка.
+Этот этап начинается не только в конце: каждый Stage 13–17 переносит свою UI surface на серверный API. Здесь выполняется финальная зачистка.
 
 Задачи:
 - заменить browser Zustand/IndexedDB как source of truth для AI memory, provider config, bot settings и Rules на server read models/commands;
 - удалить provider SDK calls из browser bundle: GoogleGenAI/OpenAI/Anthropic и их direct fetch paths;
 - удалить provider keys из localStorage и миграций/exports; ключи остаются только на сервере;
 - удалить browser AutoForge/AutoMemory/R34L/Rule/Smart Reply execution hooks после переключения всех пользователей;
+- вывести из целевого UI и удалить/архивировать legacy multi-bot orchestration и browser-only Kick/Joystick auth/transport paths вместо их серверного переноса;
 - удалить/архивировать legacy root server.ts, callback/proxy paths и старые browser integrations только после подтверждения, что они больше не используются;
 - redesign UI свободно, сохраняя user workflows, accessibility, mobile and keyboard operation;
 - провести data compatibility/import checks и безопасный rollback window.
@@ -330,7 +299,7 @@ Acceptance:
 - every product feature has server contract + regression tests;
 - old paths deleted only after a successful rollout and data migration; no hidden browser fallback.
 
-### Stage 21 — Production rollout & hardening
+### Stage 19 — Production rollout & hardening
 
 Задачи:
 - controlled live shadow on one owner channel with a server provider, real token usage and safe decision telemetry;
@@ -338,14 +307,14 @@ Acceptance:
 - staged active rollout on one channel, explicit operator approval and immediate kill switch;
 - alerting for OAuth, EventSub, provider, queue, media, sender unknowns, reconnects and dead letters;
 - PostgreSQL/Redis backup/restore drills, key rotation, schema rollback/forward compatibility, operational runbook;
-- authorized live tests for each platform and message visibility acknowledgements; separate evidence from synthetic CI.
+- controlled live tests только на собственном Twitch-канале и проверка message visibility acknowledgements; separate evidence from synthetic CI.
 
 Acceptance:
 - measurable shadow quality, latency, suppressions, token usage and cost;
 - configured budgets and alerts tested;
 - rollback to shadow/off verified without reviving pending intents;
-- live sends verified only in explicitly authorized channels;
-- no unverified exactly-once claim for external Twitch/Kick/Joystick delivery.
+- live sends verified only in собственном настроенном Twitch-канале;
+- no unverified exactly-once claim for external Twitch delivery.
 
 ---
 
@@ -354,9 +323,9 @@ Acceptance:
 | Gate | Текущая позиция | Что разблокирует |
 | --- | --- | --- |
 | Global AI activation | AI_APPLICATION_ENABLED=false; Stage6 shadow code есть, production provider/shadow run отдельно не принят | Controlled live shadow, затем separate active approval |
-| Twitch media extraction terms | Stage7.4 code есть, exact extraction method permission/legal clearance не подтверждено; flags остаются false | Live Streamlink audio/vision extraction после документирования gate и operator approval |
+| Streamlink owner-channel opt-in | Отдельное предварительное разрешение не является условием; использование — на собственный риск и только на своём канале по разъяснению Twitch Support, переданному оператором | Ручная активация media worker после проверки owner-channel binding и осознанного принятия риска |
 | Active-active Runtime | Не включён; single-owner acceptance действительна | Только отдельный future scale-out project, если появится реальная необходимость |
-| Live platform delivery | CI использует mocks; live Twitch one-channel chat operational acceptance есть, другие platform/AI paths требуют отдельных smoke tests | Platform-specific production acceptance |
+| Live Twitch delivery | CI использует mocks; live Twitch one-channel chat operational acceptance есть, AI/media paths требуют отдельных owner-channel smoke tests | Production acceptance в рамках Twitch MVP |
 | Provider cost | Usage tokens есть; no versioned pricing catalog | Reliable currency cost and hard financial budgets |
 
 Эти gates нельзя закрывать одним зелёным CI или переименованием этапа.
@@ -391,7 +360,7 @@ Acceptance:
 4. Все дорогостоящие операции — с idempotency, budgets, token usage, bounded context и explicit cancellation.
 5. Любые outbound side effects используют существующий durable sender/ownership/fencing; не создавать отдельный незадокументированный send path.
 6. Shadow не отправляет сообщения; active только после измеримого shadow и явного operator approval.
-7. Production Streamlink и active-active не включать как побочный эффект продуктовой миграции.
+7. Streamlink не включать автоматически как побочный эффект продуктовой миграции: это отдельный opt-in на собственном канале и на риск оператора. Не требовать для этого предварительного разрешения Twitch. Active-active также не включать автоматически.
 8. Каждый этап заканчивается code checkpoint, CI acceptance, документацией и проверенным rollout/rollback status.
 
 ## 9. Критерии завершения полной серверной миграции
@@ -399,8 +368,7 @@ Acceptance:
 - Browser bundle/storage/network traces не содержат provider keys или direct AI provider requests.
 - Forge, Refine, Vision, AutoForge, Smart Replies, Rules/actions, Memory, Golden Memory, profiles, episodic context, R34L и Stream Companion имеют server-owned implementation и tests.
 - Все authoritative AI settings/decisions/memory/learning находятся на сервере.
-- Twitch, Kick и Joystick используют server platform adapters; platform limitations отражены явно.
-- Multi-bot decisions, identities, budgets и sends координируются сервером.
+- Одна bot identity работает через server-owned Twitch adapters; другие платформы и multi-bot coordination не входят в целевой scope.
 - UI — server-backed client; manual user controls остаются доступны.
 - Data import/export, retention/delete, security, budgets, monitoring, rollout и rollback приняты.
 - Browser AI code/keys/storage removed after the verified feature cutovers, не заранее.

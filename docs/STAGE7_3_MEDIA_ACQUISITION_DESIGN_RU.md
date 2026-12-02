@@ -117,29 +117,22 @@ Frame extraction revalidates the live snapshot and stream id immediately before 
 - Technical caveat for bandwidth: many Twitch HLS variants multiplex audio and video. FFmpeg -vn prevents video output/decoding, but it does not guarantee that the upstream HLS bytes are audio-only. Stage 7.4 must measure the actual selected rendition and bandwidth, prefer an available supported audio-only track, and otherwise document the low-resolution/bandwidth cap used for continuous transcription. Frame acquisition remains a separate short-lived request.
 - Health contains safe counters/timestamps only: worker state, reconnect count, Whisper queue/latency, transcript segment accepted/dropped counts, last transcript timestamp, frame capture success/failure counters and safe error codes.
 
-## 7. Twitch media extraction — platform compliance gate
+## 7. Twitch Support guidance and owner-channel operating boundary
 
-### Creator-content rights assumption
+Оператор сообщил, что Twitch Support разъяснил для этого сценария: Streamlink используется на собственный риск и только на собственном канале. Предварительное разрешение Twitch или отдельное legal clearance не требуется как условие использования описанного private owner-channel сценария. Это зафиксированная со слов оператора трактовка ответа поддержки, а не юридическое заключение MADchatter и не гарантия отсутствия возможных мер платформы.
 
-The operator confirms that Stage 7 processes only his own configured channel/content and that he controls the rights necessary for processing that content. Third-party music, game publisher content, participant voices and other embedded materials still require the appropriate rights/permissions where applicable.
+Операционные границы:
+- обрабатывается только один заранее настроенный Twitch-канал самого оператора;
+- чужие каналы, произвольные URL и многоканальный media harvesting не входят в scope;
+- запрещено обходить subscriber-only/access restrictions, client-integrity checks, authentication controls, cookies или token protections;
+- TWITCH_MEDIA_EXTRACTION_CONFIRMED=true — это acknowledgement риска и owner-channel scope, а не разрешение Twitch.
 
-### Platform terms are distinct from content ownership
-
-The Twitch Terms of Service reviewed on 2026-11-29 contain separate provisions:
-- Section 7(d) restricts data mining, robots and similar data gathering/extraction methods.
-- Section 7(e) restricts downloading portions of Twitch Services/Materials or information, except as expressly permitted.
-- Section 8 treats creator-submitted content as User Content and contains creator rights representations/licensing provisions.
-
-Therefore, the operator's ownership of his User Content addresses the rights in the content to the extent represented, but it does not automatically settle whether a specific method of obtaining Twitch playback data is allowed by the separate platform contract. This is not a legal opinion.
-
-Official references reviewed:
-- Twitch Terms of Service, Sections 7 and 8: https://legal.twitch.com/en/legal/terms-of-service/
+Официальные страницы Twitch/Streamlink остаются полезными для контекста и технической информации, но не являются блокирующим checklist получения разрешения:
+- Twitch Terms of Service: https://legal.twitch.com/en/legal/terms-of-service/
 - Twitch Developer Services Agreement: https://legal.twitch.com/en/legal/developer-agreement/
-- Streamlink Twitch plugin docs (technical behavior only; not Twitch authorization): https://streamlink.github.io/latest/cli/plugins/twitch.html
+- Streamlink Twitch plugin documentation: https://streamlink.github.io/latest/cli/plugins/twitch.html
 
-**Pre-production gate:** before enabling Streamlink against Twitch on the production server, document that the exact extraction method is expressly allowed by Twitch terms/applicable developer terms, or that suitable written Twitch permission/legal clearance has been obtained for this owner-channel use. Streamlink is a third-party technical tool; its documentation is not permission from Twitch. No bypass of access controls, client-integrity checks, subscriber-only restrictions or token/cookie harvesting is in scope. Prefer public stream access that works without extracting browser credentials. If not available, fail closed and do not invent an authentication workaround.
-
-The gate does not block the architectural design or synthetic CI implementation, but it blocks production activation of Twitch extraction until its outcome is recorded.
+Права на сторонний контент, попавший в эфир (музыка, игровые материалы, голоса участников), остаются отдельным вопросом прав на сам контент.
 
 ## 8. Acceptance boundary — Stage 7.3 design
 
@@ -149,7 +142,7 @@ This design now matches the operator's intended data path:
 - bounded timestamped transcript text in current Runtime context;
 - server-side one-shot frame extraction only immediately before an eligible AI generation;
 - no OBS/browser capture, VOD, frame history or continuous screenshot capture;
-- independent lifecycle/fault boundaries and explicit Twitch platform-terms gate.
+- independent lifecycle/fault boundaries and explicit operator opt-in limited to the configured owner channel.
 
 No media worker or production extraction is claimed to be implemented by this documentation checkpoint.
 
@@ -178,4 +171,4 @@ See [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md) for:
 - .env defaults and controlled activation procedure;
 - synthetic test coverage and full CI acceptance evidence.
 
-The design's platform-terms gate remains in force: implementation is present, but live production Streamlink extraction must remain disabled until the exact Twitch extraction method is separately confirmed and the operator explicitly enables both media environment flags. No new Twitch OAuth scopes or database migrations were required.
+The prior platform-terms permission gate is removed. Implementation is present; live production Streamlink extraction remains default-off only as a fail-closed operator opt-in. The operator may enable both media flags after accepting own-risk use restricted to the configured owner channel. No new Twitch OAuth scopes or database migrations were required.

@@ -13,7 +13,7 @@ Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b
 
 **Вся ИИ-логика MADchatter должна исполняться на сервере.** Текущая браузерная реализация — переходное состояние и источник функциональных требований, а не архитектурное ограничение. Frontend разрешено существенно, вплоть до полной переработки или замены, изменить ради корректной серверной архитектуры.
 
-В конечном состоянии сервер владеет AI provider credentials и вызовами, генерацией и принятием решений, правилами участия/подавления, памятью и обучением на обратной связи, Stream Companion, координацией ботов и серверными платформенными адаптерами. Frontend становится клиентом серверной системы: интерфейсом настроек, управления, мониторинга и просмотра результатов. В браузере не остаются provider secrets, автономный AI decision loop или источник истины для AI memory/policy.
+В конечном состоянии сервер владеет AI provider credentials и вызовами, генерацией и принятием решений, правилами участия/подавления, памятью и обучением на обратной связи, Stream Companion и Twitch platform adapter для одной configured bot identity. Frontend становится клиентом серверной системы: интерфейсом настроек, управления, мониторинга и просмотра результатов. В браузере не остаются provider secrets, автономный AI decision loop или источник истины для AI memory/policy.
 
 Текущий Stage 4–9 Twitch Runtime — фундамент и первый серверный контур, а не завершённый перенос всего продукта. Полный инвентарь миграции и последовательность следующих работ: [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
@@ -26,7 +26,7 @@ Repository HEAD на момент аудита: ca280ea54292417fef1ce1760859d33b
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
 | 6 | Server-side application pipeline | **6.1–6.8 приняты**; shadow mode, usage telemetry and Runtime observability implemented |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
-| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Twitch production extraction default-off до отдельного подтверждения |
+| 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Streamlink остаётся ручным opt-in для собственного канала и на риск оператора, а не ожидает отдельного разрешения Twitch |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 
@@ -36,18 +36,18 @@ CI теперь выборочный по изменённым областям:
 
 **Infrastructure Stages 3–9 приняты. Следующий этап — Stage 10 продуктовой миграции, а не новый инфраструктурный Stage 9.x.**
 
-На текущем HEAD сервер уже умеет принимать Twitch chat, собирать bounded context, делать server-side decision/generation, применять response policy и отправлять через durable fenced sender. Но Forge/Refine, большая часть AutoForge, Rules/Smart Replies, Memory/R34L, часть Stream Companion, Kick/Joystick и browser UI cutover ещё не имеют полного server parity.
+На текущем HEAD сервер уже умеет принимать Twitch chat, собирать bounded context, делать server-side decision/generation, применять response policy и отправлять через durable fenced sender. Но Forge/Refine, большая часть AutoForge, Rules/Smart Replies, Memory/R34L, часть Stream Companion и browser UI cutover ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
 
 Краткий порядок:
 1. Stage 10 — inventory browser AI entry points и contracts.
 2. Stage 11–12 — server provider control plane и durable memory foundation.
 3. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
-4. Stage 17–19 — независимый Stream Companion driver, server multi-bot и Kick/Joystick adapters.
-5. Stage 20–21 — browser AI removal и controlled production rollout.
+4. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
+5. Stage 18–19 — browser AI removal и controlled production rollout.
 
 Подробные deliverables, acceptance criteria, внешние gates и исторический backlog: [полный продуктовый roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
-**Не включать автоматически:** AI_APPLICATION_ENABLED остаётся false; Streamlink extraction остаётся default-off до закрытия Twitch platform-terms gate; active-active не входит в ближайший план и требует отдельного scale-out решения.
+**Не включать автоматически:** AI_APPLICATION_ENABLED остаётся false; Streamlink extraction остаётся default-off до ручного opt-in и принятия оператором риска использования только на собственном канале; active-active не входит в ближайший план и требует отдельного scale-out решения.
 
 Подробные технические записи:
 - [Stage 3 — Foundation](STAGE3_FOUNDATION_RU.md)
@@ -93,9 +93,9 @@ Stage 7.2 использует три EventSub WebSocket subscriptions без н
 
 Audio design использует максимум 10 секунд PCM в RAM и bounded recent transcript context до 5 минут / 8 000 символов на текущую Runtime generation. Frame capture ограничен 1280x720, 1 MiB и 5 секундами. Media worker должен быть изолирован от EventSub/chat callbacks.
 
-Оператор подтвердил, что обработка ограничена его собственным настроенным каналом и контентом, на который он имеет необходимые права. Ранее оператор получил неформальную поддержку по узкому вопросу использования Streamlink на собственном канале, однако это нельзя трактовать как разрешение Twitch или официальное заключение о соответствии Terms of Service. В письменном ответе по обращению #10714787 Twitch Support отказался заранее определять, допустима ли описанная активность: ответ не дал ни предварительного разрешения, ни конкретного запрета и напомнил об ответственности вещателя и возможности применения мер. Поэтому применимость ограничений automated extraction (в частности Sections 7(d), 7(e) и 10(xi)) остаётся неразрешённой. До отдельного документированного подтверждения точного метода извлечения либо подходящего legal clearance production Streamlink остаётся default-off. Streamlink docs описывают только технический механизм и не являются Twitch authorization.
+Оператор уточнил трактовку ответа Twitch Support: Streamlink для этого сценария используется на собственный риск и только на собственном канале; отдельное предварительное разрешение Twitch не требуется. Это не гарантия отсутствия возможных мер платформы и не распространяет использование на чужие каналы или обход ограничений доступа. Поэтому production Streamlink не блокируется ожиданием permission/legal clearance. Безопасный default-off сохраняется как opt-in: оператор сам решает, когда принять риск и включить media worker для своего канала.
 
-Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до закрытия отдельного Twitch platform-terms gate и ручного подтверждения оператора.
+Реализация Stage 7.4 завершена: isolated server media worker, continuous audio→local Whisper, bounded transcript context и on-demand single-frame provider integration реализованы. CI использует mocked subprocess/synthetic media; реальные Twitch extraction/Whisper/AI calls не тестируются. Production Streamlink остаётся default-off до ручного opt-in оператора; отдельный Twitch permission gate отсутствует.
 
 Финальный code checkpoint: `639debf9b09c7b612b88a944636ebc9aa28373dc`; [GitHub Actions #198](https://github.com/vladkom2-design/MADchatter/actions/runs/46251470839) завершился успешно. Подтверждены media-worker 24/24, Dashboard 77/77, server unit tests 236/236 и PostgreSQL/Redis integration tests 13/13, а также typecheck, production builds, обе Docker-сборки, Compose/security assertions, шесть идемпотентных миграций, API/Runtime readiness и тринадцать Foundation tables. Дополнительный reconnect regression очищает transcript/PCM и отклоняет поздний Whisper result от отключившегося source. Подробности — в [Stage 7.4 — Server Media Worker](STAGE7_4_SERVER_MEDIA_WORKER_RU.md).
 
