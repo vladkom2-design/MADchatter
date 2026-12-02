@@ -25,27 +25,29 @@ Stage 10.2 acceptance: [CI #46789176227 — success](https://github.com/vladkom2
 | 3 | Server Foundation, PostgreSQL, Redis, migration runner, API/Runtime bootstrap | **Принят** |
 | 4 | Server-owned Twitch OAuth, encrypted tokens, browser session, token refresh | **4.1–4.7 приняты** |
 | 5 | Twitch EventSub, Helix send, Runtime session, Dashboard server-chat cutover | **5.1–5.5 приняты**; live single-channel operation подтверждён оператором 2026-11-28 |
-| 6 | Server-side application pipeline | **6.1–6.8 приняты как промежуточный server foundation**; current decision и generation используют один configured gateway, отдельной local decision-модели пока нет; shadow mode и usage telemetry implemented |
+| 6 | Server-side application pipeline | **6.1–6.8 приняты как промежуточный foundation**; первоначальная реализация использовала один gateway для двух вызовов. Разделение ролей и отдельная local decision-модель внесены в Stage 11 |
 | 6.8 | Operational readiness, shadow mode and usage observability | **Принят**; global AI activation remains default-off |
 | 7 | Server-side Stream Awareness and Media Context | **7.1–7.2 приняты; 7.3 design принят; 7.4 реализация принята**; Streamlink остаётся ручным opt-in для собственного канала и на риск оператора, а не ожидает отдельного разрешения Twitch |
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
+| 11 | Server AI model control plane | **Core implementation внесена; CI final HEAD и deployment smoke ещё проверяются** — private Ollama decision runtime, owner-scoped paid generation, encrypted provider keyring/rotation и health API |
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
 ## Что осталось после Stage 9
 
-**Infrastructure Stages 3–9 приняты. Stage 10.1 Product AI Entry-Point Inventory и Stage 10.2 Product API and Data Contracts приняты как документационные deliverables. Следующие продуктовые этапы — Stage 11/12, а не новый инфраструктурный Stage 9.x.**
+**Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 core implementation теперь внесена в branch: отдельный server-local decision runtime и paid generation control plane. Следующий продуктовый этап после проверки CI/операционного smoke — Stage 12, а не новый инфраструктурный Stage 9.x.**
 
-Stage 10.1 inventory подтверждает смешанную архитектуру: server ingress + browser intelligence + server delivery. На сервере есть ограниченный decision/generation pipeline, но оба model calls сейчас идут через один AIProviderGateway; это ещё не требуемое разделение на local decision и paid generation. Stage 7.4 локально транскрибирует речь через faster-whisper, но это STT, не decision-модель. Chat-only trigger также должен быть дополнен transcript-driven opportunities. Каноническая целевая схема описана в [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md). Stage 10.2 закрепил versioned API/job/event/context contracts, storage ownership, import/export/rollback и legacy route-consumer map: [Stage 10.2 contract specification](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). Runtime implementation ещё не начиналась. Forge/Refine/Vision, AutoForge, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; соответствующие browser paths не следует переносить.
+Stage 10.1 inventory подтвердил смешанную архитектуру: server ingress + browser intelligence + server delivery. Stage 11 core slice разделил Twitch-chat pipeline: local Ollama decision adapter получает только bounded text, отдельный owner-configured paid generation provider получает финальный запрос после positive decision. Provider secrets теперь хранятся как owner-bound AES-256-GCM ciphertext с versioned keyring; read/write API не возвращает key. Stage 7.4 faster-whisper остаётся только STT. Consumer всё ещё запускает evaluation только по Twitch chat event; transcript-only opportunities остаются Stage 14/17. Каноническая схема и gaps: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md), [Stage 11 implementation record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md). Stage 10.2 закрепил versioned API/job/event/context contracts: [Stage 10.2 contract specification](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). Forge/Refine/Vision, AutoForge parity, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; browser paths не следует переносить.
 
 Краткий порядок:
 1. Stage 10.1 — inventory browser AI entry points и data owners — **завершён**.
 2. Stage 10.2 — Product API/job/data contracts — **принят по documentation CI #46789176227**.
-3. Stage 11–12 — local decision runtime + paid generation provider control plane и durable memory foundation — **следующие**.
-4. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
-5. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
-6. Stage 18–19 — browser AI removal и controlled production rollout.
+3. Stage 11 — local decision runtime + paid generation provider control plane — **core implementation внесена; CI/deployment verification в работе**. Подробности: [Stage 11](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md).
+4. Stage 12 — durable memory foundation — следующий продуктовый этап после Stage 11 acceptance.
+5. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
+6. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
+7. Stage 18–19 — browser AI removal и controlled production rollout.
 
 Подробные deliverables, acceptance criteria, внешние gates и исторический backlog: [полный продуктовый roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
@@ -73,6 +75,7 @@ Stage 10.1 inventory подтверждает смешанную архитек�
 - [Server-side AI and product migration roadmap](SERVER_PRODUCT_MIGRATION_RU.md)
 - [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
 - [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md)
+- [Stage 11 — Server AI Model Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)
 
 ## Принятая часть — Stage 7.1
 

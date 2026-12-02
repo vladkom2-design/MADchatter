@@ -3,7 +3,7 @@
 Дата фиксации архитектурного решения: **2026-12-02**  
 Scope: один собственный Twitch-канал, одна настроенная bot identity, весь AI runtime выполняется в server deployment.
 
-Этот документ — каноническое описание разделения ролей моделей и потока обработки live-эфира. Он уточняет Stage 6–7 foundation и обязателен для Stage 10.2, 11, 14 и 17. Целевая схема ещё не реализована полностью; текущие расхождения перечислены ниже.
+Этот документ — каноническое описание разделения ролей моделей и потока обработки live-эфира. Он уточняет Stage 6–7 foundation и обязателен для Stage 10.2, 11, 14 и 17. Stage 11 реализовал первый code slice разделения ролей для chat-triggered path; transcript opportunities и остальные browser product flows остаются в дальнейших этапах.
 
 Контракты API, jobs, events, context, persistence и migration: [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md).
 
@@ -95,25 +95,34 @@ Generation-модель возвращает готовое сообщение �
 
 ## 4. Реализованные основы и текущие расхождения
 
-Уже есть server-owned Twitch ingress/outbox, context assembly, response policy, durable send intent, Runtime sender, Stage 7.4 Streamlink/FFmpeg/local faster-whisper, bounded timestamped transcript, one-shot frame capture и server provider gateway.
+Stage 11 code slice теперь реализует следующее:
 
-Но целевое разделение ещё не реализовано:
-- server/src/application/channelDecisionPipeline.ts вызывает один и тот же ChannelDecisionModelGateway / AIProviderGateway и для decision, и для generation. Это два отдельных prompt/request, но не две разные runtime/model роли; текущий decision также расходует usage настроенного provider. Отдельного server-local decision model adapter/runtime пока нет.
-- ChannelDecisionOutboxConsumer ориентирован на twitch.chat.message.received. Transcript присоединяется к chat-triggered context; независимый transcript-only trigger ещё требуется.
-- Stage 7.4 frame capture выполняется после текущего provider-based non-silence decision, а не отдельной local LLM.
-- faster-whisper — локальный **speech-to-text**, а не локальная decision LLM.
+- server/src/application/decisionModelGateway.ts — отдельный Ollama-backed LocalDecisionModelGateway. Он использует строгую JSON Schema и bounded text request; интерфейс не принимает screenshot/JPEG или raw audio.
+- server/src/application/channelDecisionPipeline.ts — сначала local decision, затем (только при positive decision) отдельный ChannelGenerationGateway. Paid generation usage учитывается независимо; local decision больше не расходует платные provider tokens.
+- Local decision runtime health/readiness читает приватный Ollama /api/tags endpoint. Compose service находится только в backend network, запускается через optional profile ai и не имеет опубликованного порта.
+- Owner-scoped paid provider config API и Postgres repository хранят внешний ключ как AES-256-GCM ciphertext с AAD owner ID + key version. Versioned keyring позволяет лениво перевыпустить ciphertext под новым active key.
+- API read model не раскрывает key. Explicit provider check сохраняет safe health status; проверка вызывает короткий платный JSON request только по POST действию оператора.
+- Live/unknown stream context без актуального frame закрывает paid generation fail-closed по умолчанию. Text-only degraded mode требует отдельного operator opt-in.
 
-До реализации Stage 11/14 нельзя описывать двухмодельную схему как уже принятую в runtime-коде. Текущий pipeline — промежуточный server foundation.
+Оставшиеся границы:
+
+1. ChannelDecisionOutboxConsumer пока получает opportunity только от twitch.chat.message.received. Transcript добавляется к chat context, но самостоятельный finalized-transcript trigger и независимый Stream Companion opportunity driver остаются Stage 14/17.
+2. faster-whisper — локальный speech-to-text, а не decision LLM.
+3. Paid provider config загружается при создании active Runtime application consumer; hot reload во время существующей session пока отсутствует. Изменение применится при следующем Runtime session/reconnect.
+4. Vision capability provider пока задаётся оператором; connection check не отправляет image и не доказывает vision support.
+5. Versioned pricing catalog и monetary spend caps не реализованы. Есть bounded evaluation count/output limits и generation token usage, но cost without trusted price remains unknown; pricing-aware hard limits обязательны перед controlled active rollout.
+6. Dashboard UI, Forge/Refine/Vision jobs, memory, Rules, Smart Replies, R34L и browser key removal не реализованы Stage 11; они остаются в Stage 12–18.
+7. CI использует mocked providers/decision model и synthetic media. Реальный Ollama model pull/latency/RAM, реальные платные provider calls и live Twitch delivery проверяются только отдельным операторским smoke.
 
 ## 5. Обязательные этапы roadmap
 
 | Этап | Что должно быть закреплено/реализовано |
 | --- | --- |
 | Stage 10.2 | Отдельные contracts/config/health/usage/cancellation для local decision runtime и paid generation provider; fail-closed routing; event/context trigger contracts |
-| Stage 11 | Server-only deployment/health/runtime небольшой локальной decision-модели + owner-scoped paid generation provider credentials/settings |
+| Stage 11 | Core code slice реализован: private Ollama deployment/health + local decision adapter, owner-scoped paid generation API, AES-GCM keyring/rotation; CI/operational acceptance фиксируется отдельной записью Stage 11 |
 | Stage 12 | Durable memory и server context retrieval; context budgets и provenance для обеих модельных ролей |
 | Stage 13 | Server Forge/Refine/Vision; явные ручные запросы напрямую вызывают paid generation без автономного gate |
-| Stage 14 | Заменить provider-based decision pass локальной моделью; после positive decision вызывать paid generation, затем common policy/sender; покрыть chat + transcript triggers |
+| Stage 14 | Расширить local decision gate до полного AutoForge parity, добавить transcript-driven opportunities и остальные context/policy gates; текущий chat-triggered путь уже использует Stage 11 local decision + paid generation |
 | Stage 15–16 | Rules/Smart Replies/R34L и learning используют общую server policy/context; автономные ответы не обходят local gate |
 | Stage 17 | Independent transcript/visual opportunity driver, чтобы новая речь стримера запускала оценку без нового chat message |
 | Stage 18–19 | Frontend остаётся server client; никаких model calls, model credentials, autonomous loops или authoritative AI state в браузере |
@@ -124,7 +133,7 @@ Generation-модель возвращает готовое сообщение �
 2. При local allow ровно один paid generation request получает chat + transcript context и один актуальный frame; отсутствие кадра/vision capability блокирует live generation по умолчанию.
 3. Decision-ответ локальной модели строго валидируется; generation-модель не может изменить decision/action.
 4. При local runtime unavailable/timeout/invalid output pipeline закрывается fail-closed без paid decision fallback.
-5. Новая речь стримера инициирует оценку без нового Twitch chat message; дублирующие/устаревшие сегменты не вызывают лишних запросов.
+5. (Stage 14/17, ещё не реализовано) Новая речь стримера инициирует оценку без нового Twitch chat message; дублирующие/устаревшие сегменты не вызывают лишних запросов.
 6. Screenshot не передаётся локальной модели и не сохраняется в истории кадров; для каждого paid live-generation request кадр обязателен. Raw audio не передаётся ни одной LLM.
 7. Все очереди, provider requests, контекст, secrets, policy, usage, jobs и delivery управляются сервером; UI лишь показывает и управляет ими.
 8. Сообщения отправляются только через существующий durable Runtime sender с повторной проверкой STOP/auth/session/pacing/idempotency.
