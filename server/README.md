@@ -102,7 +102,7 @@ Stage 4.7 was accepted by GitHub Actions run 46090762132 (success), including re
 
 ## Current status and roadmap
 
-Stages 3–6.8 are implemented and accepted. Stage 6.8 adds Runtime shadow/active mode, safe token-usage telemetry, owner-scoped Dashboard aggregates, consumer health and pending-intent transition safety. Stage 6.7's durable consumer remains connected to the active Runtime session; production AI activation stays behind the default-off global switch and explicit channel opt-in. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md) and [docs/STAGE6_8_OPERATIONAL_READINESS_RU.md](../docs/STAGE6_8_OPERATIONAL_READINESS_RU.md) for current status and rollout limits.
+Stages 3–9 are implemented and accepted. Stage 11 core code now separates the server-local decision runtime from the owner-configured paid generation provider for the current Twitch-chat evaluation path. Full product parity is not complete: memory, manual Forge/Refine, transcript-only triggers, Dashboard provider UI and browser AI removal remain in later stages. AI activation remains default-off. See [docs/SERVER_ROADMAP_RU.md](../docs/SERVER_ROADMAP_RU.md), [docs/SERVER_PRODUCT_MIGRATION_RU.md](../docs/SERVER_PRODUCT_MIGRATION_RU.md) and [docs/STAGE11_SERVER_AI_CONTROL_PLANE_RU.md](../docs/STAGE11_SERVER_AI_CONTROL_PLANE_RU.md).
 
 ## EventSub receiver — Stage 5.1
 
@@ -247,7 +247,7 @@ const result = await gateway.generate({
 }, abortSignal);
 \`\`\`
 
-Provider configuration remains disabled by default. When Stage 6.7 application evaluation is deliberately enabled, provider settings are consumed only by Runtime: cloud providers require `AI_MODEL` and `AI_API_KEY`; OpenAI-compatible endpoints require `AI_BASE_URL` and may omit a key for trusted local services; Ollama uses `OLLAMA_BASE_URL` by default. Never pass AI credentials to Dashboard/API or migration containers. `AI_APPLICATION_ENABLED=false` remains the global kill switch; the channel owner must also explicitly enable the channel. See `docs/STAGE6_APPLICATION_PIPELINE_RU.md` for the exact gate and credential boundary.
+Historical Stage 6.7 env-based provider configuration is superseded for the new autonomous pipeline by Stage 11 owner-scoped generation provider configuration. `AI_APPLICATION_ENABLED=false` remains the global kill switch; the channel owner must also explicitly enable the channel. The server API accepts a provider key only via the authenticated write endpoint and stores only AES-256-GCM ciphertext; GET responses never return it. API and Runtime receive the separate provider-encryption keyring, while migration and chaos-worker containers do not. See `docs/STAGE11_SERVER_AI_CONTROL_PLANE_RU.md` for the current boundary.
 
 
 Historical Stage 6.2 acceptance: GitHub Actions run [46179329541](https://github.com/vladkom2-design/MADchatter/actions/runs/46179329541) verified the provider gateway before it was connected to Runtime. Slice 6.7 later attached it to the Runtime application consumer. Current safety rule: the global application switch defaults off; when deliberately configured, AI credentials go only to Runtime, never API or migration containers. Full history and current evidence are in `docs/STAGE6_APPLICATION_PIPELINE_RU.md`.
@@ -305,3 +305,32 @@ Stage 9.3e adds a PostgreSQL durable sender lane shared by manual Dashboard and 
 Acceptance: [GitHub Actions #254 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46554170971) on code HEAD `13015d9182353d620c133760b5214e6224db6012`: 261/261 Server unit tests; 22/22 PostgreSQL/Redis integration tests; typecheck/build; Docker/Compose; migration 0009 apply and idempotent rerun; nine migrations and seventeen Foundation tables; API/Runtime readiness and aggregate validation. No real Twitch message or external AI provider request is made in CI. See [Stage 9.3e implementation record](../docs/STAGE9_3E_DURABLE_SENDER_QUEUE_RU.md).
 
 Full Stage 9.4 acceptance is still open: no multi-container Runtime deployment or true network partition/blackhole test yet. Multiple sender owners and active-active Runtime remain disabled until the remaining multi-container/network chaos matrix is accepted.
+
+
+## Stage 11 — server-local decision model and paid generation
+
+The autonomous chat pipeline now uses two different server-side roles: Ollama local decision model and owner-configured paid generation provider. The local decision adapter receives text-only bounded context and cannot accept image/audio fields. Paid generation runs only after a positive local decision. Live/unknown stream generation requires the current frame unless the operator explicitly enables the text-only degraded mode.
+
+Generate an encryption key independently from the Twitch token key and store it only in the deployment secret file:
+
+~~~bash
+openssl rand -base64 32
+~~~
+
+Configure the result as AI_PROVIDER_ENCRYPTION_KEY, use a unique AI_PROVIDER_ENCRYPTION_KEY_VERSION, and never commit the real value. For Compose, keep DECISION_RUNTIME_URL=http://decision-model:11434. The optional model service is private to the backend network and has no published port.
+
+Start Ollama only when the server operator is ready to deploy the decision model:
+
+~~~bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml --profile ai up -d decision-model
+docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec decision-model ollama pull qwen3:1.7b
+~~~
+
+Then explicitly set DECISION_RUNTIME_ENABLED=true for API/Runtime and verify GET /api/v1/ai/decision-runtime. Keep AI_APPLICATION_ENABLED=false and channel AI opt-in disabled until separate shadow verification and operator approval. Pulling the model or enabling the decision runtime alone does not activate generation or Twitch sends.
+
+Paid generation configuration endpoints:
+- GET/PUT/DELETE /api/v1/ai/generation-provider
+- POST /api/v1/ai/generation-provider/check — explicit small paid JSON connectivity request; it may consume provider credits.
+- GET /api/v1/ai/decision-runtime — local decision model status.
+
+Changing the provider configuration takes effect on the next active Runtime session/reconnect. Provider key rotation is described in the Stage 11 implementation record.

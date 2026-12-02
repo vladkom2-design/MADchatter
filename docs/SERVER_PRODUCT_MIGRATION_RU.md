@@ -7,7 +7,7 @@ Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/
 Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
 Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); final CI acceptance is pending
 
-**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Stage 10.1 и Stage 10.2 (API/data contracts) приняты как документационные deliverables; runtime migration ещё не начиналась.
+**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 реализовал первый runtime slice: server-local decision model, отдельный paid generation provider и owner-scoped encrypted provider control plane. Product parity не завершён: browser Forge/AutoForge, legacy provider keys, память, Rules и другие продуктовые flows ещё мигрируют.
 
 ## Зафиксированные границы проекта
 
