@@ -5,7 +5,7 @@
 HEAD до архитектурного уточнения: **0c09c2f12bdac8f5af7887db2fd893a7be52dcdb**  
 CI для HEAD до уточнения: [GitHub Actions #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
 
-Статус: **инвентаризация исходных AI/product flows завершена; runtime-код не менялся.** Stage 10.1 принят; Stage 10.2 contract specification подготовлен в [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md), его документационный CI ещё ожидается.
+Статус: **Stage 10.1 inventory принят; runtime-код не менялся.** Stage 10.2 API/data contracts также принят как documentation deliverable: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md), [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227).
 
 ---
 
@@ -264,7 +264,7 @@ This inventory does not claim that real external providers, Twitch live delivery
 
 **Stage 10.1 inventory is complete.** The product entry points, triggers, provider paths, context inputs, state stores, send side effects, current ownership boundaries and known exclusions are now documented.
 
-Stage 10.2 contract document is prepared: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). It fixes owner/channel scope, two-model invocation contracts, chat/transcript triggers, context budgets, job/idempotency/cancellation semantics, PostgreSQL/Redis ownership, data migration and legacy route-consumer map. Final docs CI remains pending; after acceptance the next work is Stage 11 local decision + paid generation control plane and Stage 12 durable memory. Do not begin a broad frontend rewrite or remove browser storage before contracts and migration/rollback rules are accepted.
+Stage 10.2 contract document is accepted: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). It fixes owner/channel scope, two-model invocation contracts, chat/transcript triggers, context budgets, job/idempotency/cancellation semantics, PostgreSQL/Redis ownership, data migration and legacy route-consumer map. Documentation CI [#46789176227](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) passed. Next are Stage 11 local decision + paid generation control plane and Stage 12 durable memory. Do not begin a broad frontend rewrite or remove browser storage before the relevant feature cutovers are accepted.
 
 Related:
 - Product migration roadmap: docs/SERVER_PRODUCT_MIGRATION_RU.md
