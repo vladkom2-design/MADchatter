@@ -1,12 +1,12 @@
 # MADchatter — полная миграция AI-продукта на сервер
 
-Дата архитектурного уточнения: **2026-12-02**  
+Дата архитектурного/contract уточнения: **2026-12-02**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-HEAD до документационного уточнения: `0c09c2f12bdac8f5af7887db2fd893a7be52dcdb`  
-Последний Stage 10.1 documentation commit: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)
+Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
+Stage 10.2 contract draft: [STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md); final documentation CI pending
 
-**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Следующий этап — Stage 10: инвентаризация продуктовых потоков и фиксация миграционных контрактов.
+**Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 приняты. Product parity не завершён: браузер по-прежнему исполняет значительную часть AI-логики и хранит provider keys/память. Stage 10.1 принят; Stage 10.2 contract document подготовлен, финальная документационная CI-проверка ещё ожидается.
 
 ## Зафиксированные границы проекта
 
@@ -103,7 +103,7 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 Задачи:
 - **Stage 10.1 — Product AI Entry-Point Inventory (принят 2026-12-02):** зафиксировать все browser AI/product entry points, triggers, inputs/context, provider/model, storage, side effects, UI surfaces, cancellation/retry behavior, tests и владельцев source of truth. Результат: [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md).
-- **Stage 10.2 — Product API and data contracts (следующий):** определить owner/channel API contracts, request IDs/idempotency, async job lifecycle, cancellation, server read models, event types, audit/usage и unified delivery commands.
+- **Stage 10.2 — Product API and data contracts (contract draft подготовлен):** [полная спецификация v1](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md) определяет owner/channel scope, API conventions, idempotency, operation lifecycle, local-decision/paid-generation model contracts, chat/transcript triggers, context snapshots, storage boundaries, migration/import/export, route-consumer map и feature dispositions. Runtime implementation и migrations не входят в этот deliverable; финальный docs CI ожидается.
 - Определить data migration strategy для IndexedDB/Zustand: versioning, export/import, retryable import, dedupe, backup, verification and rollback. Не удалять browser DB/keys до принятого server replacement и подтверждённого import.
 - Провести повторную проверку старых backlog-заметок 2026-09-15, чтобы не переносить уже закрытые проблемы и не пропустить действительно оставшиеся.
 
@@ -125,23 +125,13 @@ Acceptance:
 
 **Stage 10.1 принят как documentation/audit deliverable; Stage 10 в целом остаётся in progress.** Production behavior не менялся, AI flags не включались, browser storage не удалялся.
 
-### Stage 10.2 — Product API and data contracts (следующий этап)
+### Stage 10.2 — Product API and data contracts (contract document подготовлен)
 
-Перед реализацией Provider Control Plane и Memory Foundation нужно зафиксировать:
+Полная спецификация: [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md).
 
-- owner + единственный configured Twitch channel + одна bot identity как базовую область изоляции;
-- отдельные versioned contracts для **local server decision runtime** (модель, endpoint/runtime, health, timeout, concurrency, structured output, fail-closed) и **paid generation provider** (provider/model, encrypted credentials, vision capability, usage/pricing/budget); не объединять их в один AI_PROVIDER role;
-- versioned API contracts для Forge/Refine/Vision, AutoForge operations, Smart Replies, memory and deterministic automation;
-- входные event contracts для обоих источников: Twitch chat и finalized streamer transcript; transcript opportunity должна запускать local decision без обязательного chat event;
-- правило маршрутизации: autonomous flow — local decision first, paid generation only after allow; explicit manual Forge/Refine — direct paid generation; local decision failure не должен делать paid decision fallback;
-- request/job lifecycle, operation IDs, idempotency, retry/indeterminate semantics, cancellation and result retention;
-- server-authoritative context snapshots, trigger/event schemas, freshness/provenance and bounded input budgets;
-- Postgres ownership for provider settings, memory, rules, jobs, decisions and usage; Redis только для координации/short-lived structures;
-- resumable/idempotent browser data import, verification, export, backup and rollback;
-- common delivery commands over the existing durable Twitch sender and explicit feature-level shadow/active gates;
-- legacy root server.ts route-consumer map: migrate any remaining required /api consumers to new server contracts before removing its Vite proxy or runtime entrypoint.
+В ней зафиксированы public/private API conventions, HttpOnly owner scope, request IDs/idempotency, job/cancellation/indeterminate lifecycle, разделённые local-decision и paid-generation invocation contracts, chat/transcript/opportunity event schemas, server-authoritative context и limits, Postgres/Redis ownership, future persistence entities, secret/usage telemetry, resumable import/export/rollback, legacy root route-consumer map и decisions по multi-bot/Friend Trial/TTS/Local Bridge/manual image input.
 
-Stage 10.2 завершает contracts portion Stage10. После его acceptance можно начинать Stage11 provider control plane и Stage12 memory foundation по согласованным boundaries.
+Документ намеренно не создаёт migrations/endpoints и не меняет runtime. Статус принятия Stage 10.2 будет обновлён после успешной документационной CI-проверки финального HEAD.
 
 ### Stage 11 — Server AI model control plane: local decision runtime + paid generation provider
 
@@ -390,9 +380,9 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Следующий рабочий этап — Stage 10.2: Product API and data contracts.**
+**Следующий рабочий этап после acceptance Stage 10.2 — Stage 11 и Stage 12.**
 
-Stage10.1 inventory уже зафиксировал текущие browser/server границы и источники истины. Теперь нужно утвердить API/job lifecycle, context/event contracts, memory/provider ownership, import/export/rollback и единый sender contract. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию Stage11–12 не начинать в обход этих contracts.
+Stage 10.1 inventory и Stage 10.2 contract specification подготовлены и связаны с roadmap. Финальная CI-проверка документационного checkpoint ещё ожидается. После неё Stage 11 реализует отдельный local decision runtime + paid generation provider control plane, а Stage 12 — durable memory foundation. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию feature cutover не начинать в обход согласованных contracts.
 
 ## 8. Принципы выполнения миграции
 
