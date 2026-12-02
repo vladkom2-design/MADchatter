@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { ChannelContext } from './channelContextAssembler.js';
+import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type {
   AIProviderImage,
   AIProviderMessage,
   AIProviderResult,
-  AIProviderUsage,
 } from './providerGateway.js';
 
 export type ChannelDecisionAction =
@@ -12,7 +12,8 @@ export type ChannelDecisionAction =
   | 'quick_followup' | 'meta_observation' | 'full_forge';
 
 export type ChannelDecisionSkipReason =
-  | 'provider_disabled' | 'cancelled' | 'global_stop'
+  | 'provider_disabled' | 'decision_runtime_disabled' | 'vision_frame_unavailable'
+  | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
   | 'self_message' | 'manual_quiet' | 'manual_direct_only'
   | 'channel_ai_disabled';
@@ -37,7 +38,7 @@ export interface ChannelDecisionPipelineResult {
   usage: AIProviderUsage | null;
 }
 
-export interface ChannelDecisionModelGateway {
+export interface ChannelGenerationGateway {
   readonly isConfigured: boolean;
   generate(
     request: {
@@ -59,6 +60,7 @@ export interface ChannelDecisionPipelineConfig {
   generationMaxOutputTokens?: number;
   minimumConfidence?: number;
   visionEnabled?: boolean;
+  allowTextOnlyDegradedMode?: boolean;
   captureFrame?: (context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>;
 }
 
@@ -180,17 +182,6 @@ function safeJson(value: unknown): string {
   }
 }
 
-function combineUsage(first: AIProviderUsage | null, second: AIProviderUsage | null): AIProviderUsage | null {
-  if (!first && !second) return null;
-  const sum = (a: number | null, b: number | null): number | null =>
-    a === null && b === null ? null : (a ?? 0) + (b ?? 0);
-  return {
-    inputTokens: sum(first?.inputTokens ?? null, second?.inputTokens ?? null),
-    outputTokens: sum(first?.outputTokens ?? null, second?.outputTokens ?? null),
-    totalTokens: sum(first?.totalTokens ?? null, second?.totalTokens ?? null),
-  };
-}
-
 function isBotDirectlyAddressed(context: ChannelContext): boolean {
   const botLogin = context.bot.login.trim();
   if (!botLogin) return false;
@@ -226,7 +217,7 @@ function policyResult(
 
 function nonModelResult(
   context: ChannelContext,
-  reason: 'provider_disabled' | 'cancelled' | 'channel_ai_disabled',
+  reason: 'provider_disabled' | 'decision_runtime_disabled' | 'cancelled' | 'channel_ai_disabled',
   explanation: string,
 ): ChannelDecisionPipelineResult {
   return {
@@ -293,16 +284,19 @@ export class ChannelDecisionGenerationPipeline {
   private readonly generationMaxOutputTokens: number;
   private readonly minimumConfidence: number;
   private readonly visionEnabled: boolean;
+  private readonly allowTextOnlyDegradedMode: boolean;
   private readonly captureFrame: ((context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>) | undefined;
 
   constructor(
-    private readonly gateway: ChannelDecisionModelGateway,
+    private readonly decisionModel: LocalDecisionModelGateway,
+    private readonly generationGateway: ChannelGenerationGateway,
     config: ChannelDecisionPipelineConfig = {},
   ) {
     this.decisionMaxOutputTokens = config.decisionMaxOutputTokens ?? DEFAULT_DECISION_TOKENS;
     this.generationMaxOutputTokens = config.generationMaxOutputTokens ?? DEFAULT_GENERATION_TOKENS;
     this.minimumConfidence = config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE;
     this.visionEnabled = config.visionEnabled === true;
+    this.allowTextOnlyDegradedMode = config.allowTextOnlyDegradedMode === true;
     this.captureFrame = config.captureFrame;
     if (
       !Number.isSafeInteger(this.decisionMaxOutputTokens) ||
@@ -343,13 +337,17 @@ export class ChannelDecisionGenerationPipeline {
     }
 
     if (!context.ai.enabled) return nonModelResult(context, 'channel_ai_disabled', 'AI participation is disabled for this channel.');
-    if (!this.gateway.isConfigured) return nonModelResult(context, 'provider_disabled', 'Server-side AI provider is disabled.');
+    if (!this.decisionModel.isConfigured) {
+      return nonModelResult(context, 'decision_runtime_disabled', 'The server-local decision runtime is disabled or not configured.');
+    }
+    if (!this.generationGateway.isConfigured) {
+      return nonModelResult(context, 'provider_disabled', 'The owner-scoped paid generation provider is not configured.');
+    }
     if (signal?.aborted) return nonModelResult(context, 'cancelled', 'The decision request was cancelled before it started.');
 
-    const decisionResponse = await this.gateway.generate({
+    const decisionResponse = await this.decisionModel.evaluate({
       system: DECISION_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: safeJson(decisionInput(context)) }],
-      responseFormat: 'json',
       temperature: 0.2,
       maxOutputTokens: this.decisionMaxOutputTokens,
     }, signal);
@@ -379,22 +377,37 @@ export class ChannelDecisionGenerationPipeline {
         skipReason: null,
         decision,
         generation: { status: 'not_requested', candidates: [] },
-        provider: { name: decisionResponse.provider, model: decisionResponse.model },
-        usage: decisionResponse.usage,
+        provider: null,
+        usage: null,
       };
     }
 
     let image: AIProviderImage | undefined;
-    if (this.visionEnabled && this.captureFrame && context.streamMetadata.availability === 'live' &&
-        context.streamMetadata.streamId && !signal?.aborted) {
+    const liveVisionRequired = this.visionEnabled &&
+      context.streamMetadata.availability === 'live' && Boolean(context.streamMetadata.streamId);
+    if (liveVisionRequired) {
       try {
-        image = await this.captureFrame(context, signal) ?? undefined;
+        image = this.captureFrame && !signal?.aborted
+          ? (await this.captureFrame(context, signal) ?? undefined)
+          : undefined;
       } catch {
-        // A missing frame degrades to text-only generation; media must never block chat.
+        image = undefined;
+      }
+      if (!image && !this.allowTextOnlyDegradedMode) {
+        return {
+          eventId: context.event.id,
+          status: 'skipped',
+          source: 'model',
+          skipReason: 'vision_frame_unavailable',
+          decision,
+          generation: { status: 'not_requested', candidates: [] },
+          provider: null,
+          usage: null,
+        };
       }
     }
 
-    const generationResponse = await this.gateway.generate({
+    const generationResponse = await this.generationGateway.generate({
       system: GENERATION_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: safeJson(generationInput(context, decision)) }],
       responseFormat: 'json',
@@ -417,7 +430,7 @@ export class ChannelDecisionGenerationPipeline {
       decision,
       generation: { status: 'generated', candidates: parsedGeneration.data.candidates },
       provider: { name: generationResponse.provider, model: generationResponse.model },
-      usage: combineUsage(decisionResponse.usage, generationResponse.usage),
+      usage: generationResponse.usage,
     };
   }
 }

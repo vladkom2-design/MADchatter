@@ -3,7 +3,8 @@ import type { AIProviderImage } from './providerGateway.js';
 import type { MediaTranscriptSegment } from '../media/mediaWorkerClient.js';
 
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
-import type { ChannelDecisionModelGateway } from './channelDecisionPipeline.js';
+import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
+import type { ChannelGenerationGateway } from './channelDecisionPipeline.js';
 import {
   ChannelDecisionGenerationPipeline,
   DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
@@ -25,13 +26,15 @@ export interface ChannelDecisionOutboxConsumerOptions {
   pool: Pool;
   session: RuntimeSessionIdentity;
   workerId: string;
-  gateway: ChannelDecisionModelGateway;
+  decisionModel: LocalDecisionModelGateway;
+  generationGateway: ChannelGenerationGateway;
   maxEventAgeMs?: number;
   batchSize?: number;
   leaseMs?: number;
   deliveryMode?: 'shadow' | 'active';
   streamMediaProvider?: ChannelDecisionOutboxConsumerMediaProvider;
   visionEnabled?: boolean;
+  allowTextOnlyDegradedMode?: boolean;
 }
 
 export interface ChannelDecisionOutboxConsumerSnapshot {
@@ -106,18 +109,19 @@ export class ChannelDecisionOutboxConsumer {
     this.assembler = new ChannelContextAssembler(options.pool);
     const decisions = new ResponseDecisionRepository(options.pool, {
       workerId,
-      // The pipeline performs up to two sequential provider calls, each bounded by AI_TIMEOUT_MS (max 180s).
-      // Keep the durable decision lease above that combined ceiling; expired evaluations remain indeterminate.
+      // Local decision and paid generation run sequentially under separate bounded timeouts.
+      // Keep the durable decision lease above their combined ceiling; expired evaluations remain indeterminate.
       evaluationLeaseMs: 600_000,
       evaluationsPerTenMinutes: 20,
       evaluationsPerHour: 60,
       deliveryMode: options.deliveryMode ?? 'active',
     });
-    const pipeline = new ChannelDecisionGenerationPipeline(options.gateway, {
+    const pipeline = new ChannelDecisionGenerationPipeline(options.decisionModel, options.generationGateway, {
       decisionMaxOutputTokens: 512,
       generationMaxOutputTokens: 768,
       minimumConfidence: DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
       visionEnabled: options.visionEnabled === true,
+      allowTextOnlyDegradedMode: options.allowTextOnlyDegradedMode === true,
       ...(options.streamMediaProvider ? {
         captureFrame: (context, signal) => {
           const streamId = context.streamMetadata.availability === 'live'

@@ -155,6 +155,8 @@ export function evaluateResponsePolicy(
   if (context.participation.manualMode !== 'auto' && !addressed) return suppressed('manual_mode', result);
   if (result.status === 'skipped' && result.skipReason === 'channel_ai_disabled') return suppressed('channel_ai_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
+  if (result.status === 'skipped' && result.skipReason === 'decision_runtime_disabled') return suppressed('decision_runtime_disabled', result);
+  if (result.status === 'skipped' && result.skipReason === 'vision_frame_unavailable') return suppressed('vision_frame_unavailable', result);
   if (result.status !== 'completed' || result.source !== 'model') return suppressed('pipeline_skipped', result);
   if (result.decision.action === 'deliberate_silence') return suppressed('deliberate_silence', result);
   if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE)) {
