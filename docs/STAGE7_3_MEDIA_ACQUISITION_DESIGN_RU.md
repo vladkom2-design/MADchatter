@@ -3,7 +3,7 @@
 Дата пересмотра: 2026-11-29  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
-Статус: **server media design принят; реализация media workers ещё не входит в этот checkpoint.**
+Статус: **server media design принят; Stage 7.4 media worker реализован и принят. Целевой AI model routing дополнительно уточнён 2026-12-02.**
 
 ## 1. Исходное требование оператора
 
@@ -12,8 +12,8 @@
 Обработка выполняется на сервере:
 - аудио live stream захватывается непрерывно во время эфира и транскрибируется локальным Whisper;
 - исходный звук не записывается и не сохраняется;
-- транскрипция остаётся текстом с временными отметками и используется в контексте генерации;
-- изображение захватывается только по запросу, когда application pipeline уже решил выполнить реальный vision-capable AI provider call;
+- транскрипция остаётся bounded text с временными отметками и используется сначала локальной decision-моделью вместе с chat, а после positive decision — платной generation-моделью;
+- изображение захватывается только после положительного решения локальной server-side decision-модели, непосредственно перед платным vision-capable generation call; local decision model screenshot не получает;
 - для одного запроса извлекается ровно один актуальный кадр; после request он удаляется из памяти;
 - нет OBS/browser capture, локального producer, постоянной записи, VOD или истории кадров.
 
@@ -36,7 +36,7 @@ Audio capture and transcription operate independently of AI generation. The work
 ### On-demand video frame path
 
 ```text
-Application decision + final response policy allow provider invocation
+Local server decision model returns a positive respond/action decision + deterministic pre-generation checks allow generation
     -> verify vision-capable provider + current live stream identity
     -> Streamlink resolves current stream
     -> FFmpeg decodes exactly one frame (-frames:v 1)
@@ -45,14 +45,14 @@ Application decision + final response policy allow provider invocation
     -> release image bytes on completion/error/cancel
 ```
 
-No image is captured for suppressed/no-provider-call decisions, non-vision models or when stream-image context is disabled. Capture is not periodic and no frame history is maintained.
+No image is captured for local silence, local decision failure, suppressed/no-provider-call decisions, non-vision paid generation models or when stream-image context is disabled. Capture is not periodic and no frame history is maintained.
 
 ### Coordinator
 
 A Runtime-owned Media Context Coordinator combines:
 - current Stage 7.1 metadata snapshot;
-- bounded recent transcript text from the current Runtime generation;
-- one optional frame produced for this exact AI generation request;
+- bounded recent transcript text from the current Runtime generation, available to the local decision model and to paid generation;
+- one optional frame produced only after local allow and attached only to this exact paid AI generation request;
 - existing chat/application context.
 
 The coordinator must never include raw audio bytes or an image from a different stream id/session generation.
@@ -71,7 +71,9 @@ The coordinator must never include raw audio bytes or an image from a different 
 | Raw audio retention | none |
 | Transcript durable history | not part of Stage 7.3; requires separate decision |
 
-The 10-second PCM window exists only in memory to feed Whisper. It is not written to filesystem, PostgreSQL, Redis, outbox, object storage or logs. Buffer is cleared after inference, on overflow, failed inference, stop and stream-generation change. Whisper runs locally; no paid speech-to-text provider is called.
+The 10-second PCM window exists only in memory to feed Whisper.
+
+**Role separation:** local Whisper is speech-to-text only. It produces transcript evidence; it does not decide whether MADchatter should answer. That decision belongs to the separate local server LLM described in [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md). It is not written to filesystem, PostgreSQL, Redis, outbox, object storage or logs. Buffer is cleared after inference, on overflow, failed inference, stop and stream-generation change. Whisper runs locally; no paid speech-to-text provider is called.
 
 Transcript segment deduplication must handle overlapping inference windows and prevent repeated phrase boundaries. Only finalized transcript text enters application context. The bounded recent text window resets on Runtime generation change and on stream-id change. It is not a permanent archive.
 
@@ -88,7 +90,9 @@ Transcript segment deduplication must handle overlapping inference windows and p
 | Storage | RAM only, tied to one provider request |
 | Cleanup | provider completion, error, timeout, cancellation, stream change or stop |
 
-Capture runs after the final response policy has decided that a provider invocation will occur, not when each Twitch chat event arrives. If frame capture fails, default behavior is text-only fallback and a safe error code. Provider must advertise vision support before any frame is fetched.
+Target ordering: the local decision model first allows a response; deterministic pre-generation gates then recheck STOP/auth/session/pacing; only then does capture run immediately before the paid generation request. It does not run on silence or local-model failure, and it is not a per-chat-event side effect. If frame capture fails, default behavior is text-only fallback and a safe error code. The paid generation provider must advertise vision support before any frame is fetched.
+
+The Stage 7.4 implementation currently invokes frame capture after the existing Stage 6 non-silence/provider decision. That current decision still uses the shared configured AIProviderGateway; replacing it with the separate local decision runtime is a Stage 11/14 requirement, not a completed Stage 7 capability.
 
 The provider receives the selected image as part of the one request. MADchatter does not create local screenshot history, VOD, image files, database records or object-storage copies. The AI provider's own retention/processing terms must be considered separately because the image leaves the MADchatter deployment for that request.
 
