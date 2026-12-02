@@ -69,3 +69,48 @@ export function decryptProviderSecret(
     throw new Error('Provider secret ciphertext authentication failed');
   }
 }
+
+
+export interface ProviderSecretKeyring {
+  activeVersion: string;
+  keys: ReadonlyMap<string, Buffer>;
+}
+
+/** Previous keys are retained only to decrypt and re-encrypt credentials during rotation. */
+export function decodeProviderSecretKeyring(
+  activeEncodedKey: string,
+  activeVersion: string,
+  previousKeysJson: string,
+): ProviderSecretKeyring {
+  const version = activeVersion.trim();
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(version)) {
+    throw new Error('AI_PROVIDER_ENCRYPTION_KEY_VERSION is invalid');
+  }
+  let previous: unknown;
+  try {
+    previous = JSON.parse(previousKeysJson.trim() || '{}');
+  } catch {
+    throw new Error('AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS must be a JSON object');
+  }
+  if (typeof previous !== 'object' || previous === null || Array.isArray(previous)) {
+    throw new Error('AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS must be a JSON object');
+  }
+  const keys = new Map<string, Buffer>();
+  const active = activeEncodedKey.trim();
+  if (active) keys.set(version, decodeProviderSecretEncryptionKey(active));
+  for (const [previousVersion, encodedKey] of Object.entries(previous)) {
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(previousVersion) || previousVersion === version ||
+        typeof encodedKey !== 'string' || !encodedKey.trim()) {
+      throw new Error('AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS contains an invalid version or key');
+    }
+    const key = decodeProviderSecretEncryptionKey(encodedKey);
+    if (!keys.has(version)) {
+      throw new Error('An active AI_PROVIDER_ENCRYPTION_KEY is required when previous keys are configured');
+    }
+    if ([...keys.values()].some((existing) => existing.equals(key))) {
+      throw new Error('Provider encryption key material must not be reused across versions');
+    }
+    keys.set(previousVersion, key);
+  }
+  return { activeVersion: version, keys };
+}

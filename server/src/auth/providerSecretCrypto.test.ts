@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   decodeProviderSecretEncryptionKey,
+  decodeProviderSecretKeyring,
   decryptProviderSecret,
   encryptProviderSecret,
 } from './providerSecretCrypto.js';
@@ -31,4 +32,18 @@ test('provider secret encryption rejects malformed keys and ciphertext', () => {
   assert.throws(() => decryptProviderSecret(Buffer.from('short'), Buffer.alloc(32), {
     ownerId: 'owner-a', keyVersion: 'v1',
   }));
+});
+
+
+test('provider secret keyring supports distinct active and retained previous keys', () => {
+  const previous = Buffer.alloc(32, 31).toString('base64');
+  const active = Buffer.alloc(32, 32).toString('base64');
+  const keyring = decodeProviderSecretKeyring(active, 'providers-v2', JSON.stringify({ 'providers-v1': previous }));
+  assert.equal(keyring.activeVersion, 'providers-v2');
+  assert.equal(keyring.keys.size, 2);
+  assert.equal(keyring.keys.get('providers-v2')?.length, 32);
+  assert.equal(keyring.keys.get('providers-v1')?.length, 32);
+  assert.throws(() => decodeProviderSecretKeyring('', 'providers-v2', JSON.stringify({ 'providers-v1': previous })));
+  assert.throws(() => decodeProviderSecretKeyring(active, 'providers-v2', JSON.stringify({ 'providers-v2': previous })));
+  assert.throws(() => decodeProviderSecretKeyring(active, 'providers-v2', JSON.stringify({ 'providers-v1': active })));
 });

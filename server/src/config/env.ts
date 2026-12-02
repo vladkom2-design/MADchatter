@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { z } from 'zod';
+import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 
 const booleanFromEnv = z.enum(['true', 'false']).default('false').transform((value) => value === 'true');
 
@@ -30,6 +31,7 @@ const envSchema = z.object({
   AI_ALLOW_TEXT_ONLY_DEGRADED_MODE: booleanFromEnv,
   AI_PROVIDER_ENCRYPTION_KEY: z.string().default(''),
   AI_PROVIDER_ENCRYPTION_KEY_VERSION: z.string().trim().min(1).max(64).default('v1'),
+  AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: z.string().default('{}'),
   AI_PROVIDER_ALLOWED_HOSTS: z.string().default(''),
   DECISION_RUNTIME_ENABLED: booleanFromEnv,
   DECISION_RUNTIME_URL: z.string().url().default('http://decision-model:11434'),
@@ -151,18 +153,15 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
       (parsed.RUNTIME_CONTROL_TOKEN.trim().length < 32 || parsed.RUNTIME_CONTROL_TOKEN.startsWith('replace-'))) {
     throw new Error('В production API и Runtime нужен RUNTIME_CONTROL_TOKEN длиной не менее 32 символов.');
   }
-  let providerEncryptionKey: Buffer | null = null;
-  if (parsed.AI_PROVIDER_ENCRYPTION_KEY) {
-    providerEncryptionKey = Buffer.from(parsed.AI_PROVIDER_ENCRYPTION_KEY, 'base64');
-    if (providerEncryptionKey.length !== 32 ||
-        providerEncryptionKey.toString('base64') !== parsed.AI_PROVIDER_ENCRYPTION_KEY) {
-      throw new Error('AI_PROVIDER_ENCRYPTION_KEY должен быть Base64-кодированным ключом ровно из 32 байт.');
-    }
-  }
-  if (providerEncryptionKey && parsed.TOKEN_ENCRYPTION_KEY) {
+  const providerSecretKeyring = decodeProviderSecretKeyring(
+    parsed.AI_PROVIDER_ENCRYPTION_KEY,
+    parsed.AI_PROVIDER_ENCRYPTION_KEY_VERSION,
+    parsed.AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS,
+  );
+  if (parsed.TOKEN_ENCRYPTION_KEY) {
     const twitchEncryptionKey = Buffer.from(parsed.TOKEN_ENCRYPTION_KEY, 'base64');
-    if (twitchEncryptionKey.equals(providerEncryptionKey)) {
-      throw new Error('AI_PROVIDER_ENCRYPTION_KEY должен отличаться от TOKEN_ENCRYPTION_KEY.');
+    if ([...providerSecretKeyring.keys.values()].some((key) => key.equals(twitchEncryptionKey))) {
+      throw new Error('Все AI provider encryption keys должны отличаться от TOKEN_ENCRYPTION_KEY.');
     }
   }
   const providerAllowedHosts = parsed.AI_PROVIDER_ALLOWED_HOSTS.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
@@ -178,7 +177,7 @@ export function parseEnv(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (parsed.NODE_ENV === 'production' && parsed.AI_APPLICATION_ENABLED &&
       ['madchatter-api', 'madchatter-runtime'].includes(parsed.SERVICE_NAME) &&
-      !providerEncryptionKey) {
+      !providerSecretKeyring.keys.has(providerSecretKeyring.activeVersion)) {
     throw new Error('Для включённого серверного AI в production обязателен отдельный AI_PROVIDER_ENCRYPTION_KEY.');
   }
   if (parsed.TOKEN_ENCRYPTION_KEY) {

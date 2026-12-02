@@ -22,6 +22,7 @@ test('parseEnv принимает минимальную конфигураци�
   assert.equal(config.DECISION_MODEL, 'qwen3:1.7b');
   assert.equal(config.AI_ALLOW_TEXT_ONLY_DEGRADED_MODE, false);
   assert.equal(config.AI_PROVIDER_ENCRYPTION_KEY, '');
+  assert.equal(config.AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS, '{}');
   assert.deepEqual(config.AI_PROVIDER_ALLOWED_HOST_LIST, []);
   assert.equal(config.MEDIA_WORKER_CONTROL_TOKEN, '');
   assert.equal(config.MEDIA_WORKER_URL, 'http://media-worker:8090');
@@ -374,6 +375,22 @@ test('generation provider encryption key is canonical, 32 bytes and separate fro
     TOKEN_ENCRYPTION_KEY: twitchKey,
     AI_PROVIDER_ENCRYPTION_KEY: providerKey,
     AI_PROVIDER_ENCRYPTION_KEY_VERSION: 'providers-v2',
+  }));
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER_ENCRYPTION_KEY: providerKey,
+    AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: '{"v1":"invalid"}',
+  }), /AI_PROVIDER_ENCRYPTION/);
+  assert.throws(() => parseEnv({
+    ...base,
+    AI_PROVIDER_ENCRYPTION_KEY: providerKey,
+    AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: '{"v1":"' + providerKey + '"}',
+  }), /must not be reused/);
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    AI_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 13).toString('base64'),
+    AI_PROVIDER_ENCRYPTION_KEY_VERSION: 'providers-v2',
+    AI_PROVIDER_ENCRYPTION_PREVIOUS_KEYS: '{"providers-v1":"' + providerKey + '"}',
   }));
 });
 
