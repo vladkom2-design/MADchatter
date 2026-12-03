@@ -20,6 +20,8 @@ import { PostgresGenerationProviderRepository } from '../application/generationP
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { AIProviderGateway, AIProviderGatewayError } from '../application/providerGateway.js';
+import { DurableMemoryImportService } from '../application/durableMemoryImportService.js';
+import { createDurableMemoryImportRouter } from '../application/durableMemoryImportRouter.js';
 import { DurableMemoryExtractionService } from '../application/durableMemoryExtractionService.js';
 import { createMemoryExtractionRouter } from '../application/durableMemoryExtractionRouter.js';
 
@@ -207,6 +209,20 @@ export function createApiApp() {
       applicationEnabled: env.AI_APPLICATION_ENABLED,
       broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
       botUserId: env.TWITCH_BOT_USER_ID,
+    }),
+  }));
+  app.use(createDurableMemoryImportRouter({
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
+    service: new DurableMemoryImportService({
+      pool,
+      botUserId: env.TWITCH_BOT_USER_ID,
+      broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
     }),
   }));
   app.use(createDashboardApplicationRouter({
