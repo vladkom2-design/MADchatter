@@ -25,6 +25,7 @@ const currentMessage = {
 };
 
 const contextRow = {
+  ownerId: 'owner-1',
   sessionId: 'session-1',
   generation: 7,
   sessionStartedAt: new Date('2026-11-28T18:00:00.000Z'),
@@ -123,6 +124,9 @@ test('assembler reads only the referenced channel session and returns bounded pe
     '00000000-0000-4000-8000-000000000010', 24,
   ]);
 
+  assert.equal(context.schemaVersion, 3);
+  assert.equal(context.ownerId, 'owner-1');
+  assert.deepEqual(context.memory, { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } });
   assert.equal(context.channel.login, 'streamer');
   assert.equal(context.channel.language, 'ru');
   assert.equal(context.session.generation, 7);
@@ -211,7 +215,7 @@ test('assembler exposes fresh live metadata, offline channel fallback and fails 
     channelCategoryName: 'Just Chatting', broadcasterLanguage: 'ru',
     channelTags: ['channel-tag'], contentClassificationLabels: ['Mature'],
   });
-  assert.equal(live.schemaVersion, 2);
+  assert.equal(live.schemaVersion, 3);
   assert.equal(live.streamMetadata.availability, 'live');
   assert.equal(live.streamMetadata.streamId, 'stream-123');
   assert.equal(live.streamMetadata.title, 'Live title');
