@@ -194,7 +194,6 @@ function createExtractionHarness() {
       inputTokens = values?.[6] == null ? null : Number(values[6]);
       outputTokens = values?.[7] == null ? null : Number(values[7]);
       safeErrorCode = null;
-      claimToken = null;
       return { rows: [], rowCount: 1 };
     }
     if (normalized === 'begin' || normalized === 'commit' || normalized === 'rollback') {
