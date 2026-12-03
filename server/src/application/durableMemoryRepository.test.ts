@@ -97,7 +97,7 @@ test('durable memory repository enforces a bounded retrieval limit', async () =>
   let calls = 0;
   const repository = new PostgresDurableMemoryRepository(fakePool(() => { calls++; return scopeOk; }));
   await assert.rejects(
-    repository.listMemories('owner-a', 'channel-a', 51),
+    repository.listMemories('owner-a', 'channel-a', 101),
     (error: unknown) => error instanceof DurableMemoryRepositoryError && error.code === 'invalid_input',
   );
   assert.equal(calls, 0);
