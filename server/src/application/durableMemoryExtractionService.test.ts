@@ -87,7 +87,6 @@ function createExtractionHarness() {
   let runExists = false;
   let status: 'queued' | 'running' | 'completed' | 'failed' | 'indeterminate' = 'queued';
   let requestHash = '';
-  let claimToken: string | null = null;
   let indeterminateAt: Date | null = null;
   let resultCounts: Record<string, number> = { memories: 0, profiles: 0, jokes: 0, episodes: 0 };
   let providerName: string | null = null;
@@ -97,6 +96,8 @@ function createExtractionHarness() {
   let safeErrorCode: string | null = null;
   let savedMemories = 0;
   let providerCalls = 0;
+  let sourceEventsAvailable = true;
+  let sourceEventReads = 0;
   const createdAt = new Date('2026-12-03T02:00:00.000Z');
   const sourceRow = {
     id: sourceA,
@@ -147,11 +148,13 @@ function createExtractionHarness() {
       if (status === 'running') {
         status = 'indeterminate';
         indeterminateAt = new Date();
-        claimToken = null;
       }
       return { rows: [], rowCount: 0 };
     }
-    if (normalized.startsWith('select event.id,')) return { rows: [sourceRow], rowCount: 1 };
+    if (normalized.startsWith('select event.id,')) {
+      sourceEventReads++;
+      return sourceEventsAvailable ? { rows: [sourceRow], rowCount: 1 } : { rows: [], rowCount: 0 };
+    }
     if (normalized.startsWith('insert into memory_extraction_runs')) {
       if (runExists) return { rows: [], rowCount: 0 };
       runExists = true;
@@ -171,14 +174,12 @@ function createExtractionHarness() {
     if (normalized.startsWith("update memory_extraction_runs set status = 'running'")) {
       if (status !== 'queued') return { rows: [], rowCount: 0 };
       status = 'running';
-      claimToken = String(values?.[2] ?? '');
       return { rows: [{ id: extractionRunId }], rowCount: 1 };
     }
     if (normalized.startsWith('update memory_extraction_runs set status = $3')) {
       status = String(values?.[2]) as typeof status;
       safeErrorCode = String(values?.[3] ?? '');
       indeterminateAt = status === 'indeterminate' ? new Date() : null;
-      claimToken = null;
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into durable_memories')) {
@@ -255,6 +256,8 @@ function createExtractionHarness() {
     createService,
     get savedMemories() { return savedMemories; },
     get providerCalls() { return providerCalls; },
+    get sourceEventReads() { return sourceEventReads; },
+    setSourceEventsAvailable(value: boolean) { sourceEventsAvailable = value; },
     get status() { return status; },
   };
 }
@@ -277,6 +280,7 @@ test('explicit extraction persists validated memories transactionally and reuses
   };
 
   const first = await service.execute('owner-1', input);
+  harness.setSourceEventsAvailable(false);
   const second = await service.execute('owner-1', input);
 
   assert.equal(first.status, 'completed');
@@ -287,6 +291,7 @@ test('explicit extraction persists validated memories transactionally and reuses
   assert.equal(second.id, first.id);
   assert.equal(second.status, 'completed');
   assert.equal(harness.providerCalls, 1);
+  assert.equal(harness.sourceEventReads, 1, 'a completed idempotent replay must not reload retained source events');
   assert.equal(harness.savedMemories, 1);
 });
 
@@ -302,11 +307,13 @@ test('ambiguous provider timeout becomes indeterminate and is never automaticall
   };
 
   const first = await service.execute('owner-1', input);
+  harness.setSourceEventsAvailable(false);
   const second = await service.execute('owner-1', input);
 
   assert.equal(first.status, 'indeterminate');
   assert.equal(first.safeErrorCode, 'timeout');
   assert.equal(second.status, 'indeterminate');
   assert.equal(harness.providerCalls, 1);
+  assert.equal(harness.sourceEventReads, 1, 'an indeterminate replay must not depend on retained source events');
   assert.equal(harness.savedMemories, 0);
 });

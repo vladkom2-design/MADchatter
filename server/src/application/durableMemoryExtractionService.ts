@@ -298,7 +298,6 @@ export class DurableMemoryExtractionService {
     const aiConfig = asRecord(channel.ai_config);
     if (aiConfig?.enabled !== true) throw new MemoryExtractionServiceError('channel_ai_disabled');
     await this.expireStaleChannelRuns(ownerId, channel.id);
-    const messages = await this.loadMessages(ownerId, channel, input.sourceEventIds);
     const run = await this.createOrLoadRun(ownerId, channel.id, input);
     const hash = hashIds(input.sourceEventIds);
     if (run.request_hash !== ZERO_HASH && run.request_hash !== hash) throw new MemoryExtractionServiceError('idempotency_conflict');
@@ -317,6 +316,10 @@ export class DurableMemoryExtractionService {
     }
     if (!current) throw new MemoryExtractionServiceError('database_unavailable');
     if (current.status !== 'queued') return toReadModel(current);
+
+    // Replayed completed/failed/indeterminate runs are resolved before touching
+    // source events. Outbox retention must not make an idempotent result unreadable.
+    const messages = await this.loadMessages(ownerId, channel, input.sourceEventIds);
 
     if (!this.options.generationProviderRepository) throw new MemoryExtractionServiceError('provider_not_configured');
     const configured = await this.options.generationProviderRepository.loadForOwner(ownerId);
