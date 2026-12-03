@@ -328,6 +328,7 @@ test('Stage 12.5 rollback migration adds scoped batch links to all imported reco
   const drizzleSchema = await readFile(schemaPath, 'utf8');
   for (const table of ['durable_memories', 'durable_user_profiles', 'durable_inside_jokes', 'durable_episodes']) {
     assert.ok(sql.includes('ALTER TABLE ' + table), 'missing batch link migration for ' + table);
+    assert.ok(sql.includes(table + '_import_batch_fk'), 'missing batch foreign key for ' + table);
     assert.ok(sql.includes(table + '_import_batch_idx'), 'missing scoped import index for ' + table);
     assert.ok(drizzleSchema.includes("importBatchId: uuid('import_batch_id')"), 'missing Drizzle importBatchId field');
   }
