@@ -1,14 +1,14 @@
 # Stage 12 — Durable Memory Foundation
 
-**Статус:** in progress. Реализованы schema foundation (12.1), initial server repositories (12.2) и bounded retrieval foundation (12.3); CI для текущего code checkpoint ещё не завершён. Stage 12 не считается принятым до полного CI и реализации extraction/import/export/retention slices.  
-**Кодовый checkpoint перед обновлением этой записи:** `e30121b767bdfcda51ca0ed35454bf75707a00d8`; GitHub Actions #359 ещё pending.  
+**Статус:** in progress. Stage 12.1 schema, Stage 12.2 scoped repositories и Stage 12.3 bounded retrieval + Runtime/model-context integration реализованы и прошли selective CI. Stage 12 не считается принятым: extraction/lifecycle (12.4) и resumable IndexedDB import/export (12.5) ещё впереди.  
+**Code checkpoint:** `c19a883c52920637d814022599aa0d0143514788`; [GitHub Actions #376 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896).  
 **Scope:** один owner, один configured Twitch channel и одна bot identity. PostgreSQL — единственный серверный source of truth; Redis остаётся только ephemeral coordination. Browser IndexedDB сохраняется до подтверждённого импорта и отдельного frontend cutover.
 
 ## 1. Цель
 
 Перенести durable memory из browser IndexedDB `madchatter-memory` (v2) и связанного channel store в серверную PostgreSQL с безопасной owner/channel/user isolation, provenance, bounded retrieval и resumable import. Сохранить пользовательские смыслы и данные, а не browser implementation.
 
-Stage 12 не включает browser AI removal, UI redesign или подключение памяти к платной генерации до реализации server repository/retrieval contracts. Не выполнять provider calls в миграционном процессе.
+Stage 12 не включает browser AI removal или UI redesign. После реализации repository/retrieval contracts bounded memory context подключён к обеим серверным модельным ролям: local decision и paid generation. Сам импорт/миграционный процесс не выполняет provider calls.
 
 ## 2. Существующие browser domains
 
@@ -47,7 +47,7 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 
 ## 4. Implementation slices
 
-### Stage 12.2 — Initial server repositories and scope boundary (implementation added; CI pending)
+### Stage 12.2 — Initial server repositories and scope boundary (implemented; CI #376 passed)
 - `PostgresDurableMemoryRepository` implements scoped long-term memory listing/creation, recall counters and archive lifecycle.
 - `PostgresDurableMemoryDomainRepository` implements scoped profiles, personality state, inside-joke and episode writes, bounded list operations, retirement/archive lifecycle and memory links.
 - All methods validate the owner/channel association against the server-owned Twitch account/session and bind owner/channel predicates in SQL.
@@ -55,7 +55,7 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - Memory-link ownership is additionally enforced by composite PostgreSQL foreign keys, not only application checks.
 - Repository regression tests cover owner/channel rejection, bounded inputs, Golden pinning, counters and scoped link writes.
 
-### Stage 12.3 — Bounded server retrieval foundation (implementation added; CI pending)
+### Stage 12.3 — Bounded server retrieval and Runtime integration (implemented; CI #376 passed)
 - `DurableMemoryRetrievalService` loads scoped memories, profiles, jokes, personality and episodes from the repositories.
 - Deterministic scoring considers active viewer IDs/logins, Russian/English topic tokens, memory strength/verification/recency, Golden/pinned priority and episode relevance.
 - Hard caps: up to 100 memory candidates, 100 profile candidates, 30 jokes/episodes, 12 selected memories, 8 displayed profiles and 3 jokes/episodes; a caller-supplied token budget is bounded to 100–4000.
@@ -79,20 +79,6 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - Browser DB remains intact until import verification, backup/export, rollback window and feature cutover have all been accepted.
 - No automatic import of API keys, Twitch tokens, raw transcript, screenshot or ephemeral session state.
 
-### Stage 12.4 — Extraction and lifecycle
-- Server-owned extraction service using the Stage 11 paid generation gateway only for explicit/authorized extraction; validate strict structured output before persistence.
-- Idempotency key per source window; cancellation/timeout and safe failure states.
-- Provenance: source IDs, timestamps, extraction model/version, confidence and bounded evidence references. Do not persist raw transcript/audio or unredacted prompts.
-- Deterministic decay, expiry, dedupe and prune jobs; no hidden browser AI loop.
-
-### Stage 12.5 — Resumable IndexedDB import/export
-- Owner-authenticated create/preview/apply/verify/export endpoints.
-- Import chunks have size limits, checksums and stable `importId + domain + chunkIndex` identity.
-- Default merge, never destructive replace. Existing server record wins; same source ID + same hash is a no-op; different content is an explicit conflict.
-- Resume after partial failure. Rollback removes only untouched records created by the import batch.
-- Preserve IDs, links, pinned/Golden status, timestamps and provenance.
-- Browser DB remains intact until import verification, backup/export, rollback window and feature cutover have all been accepted.
-- No automatic import of API keys, Twitch tokens, raw transcript, screenshot or ephemeral session state.
 
 ## 5. Acceptance criteria
 
@@ -106,12 +92,16 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - AI/media/global activation flags remain unchanged and default-off. Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
 - Documentation, CI and rollback instructions are updated before marking Stage 12 accepted.
 
-## 6. Current checkpoint
+## 6. Current checkpoint — CI #376 passed
 
-- Added `0011_durable_memory_foundation.sql` and matching Drizzle tables. The migration has not been applied to the production database.
-- Added schema regression assertions for all eight tables, legacy-compatible fields, import lifecycle, scoped indexes and cross-scope memory-link constraints.
-- Added server repositories for memories, profiles, jokes, personality and episodes plus bounded retrieval and their focused regression suites in the server test command.
-- GitHub Actions #343 exposed a strict TypeScript optional-field issue in a fake SQL test; that specific test typing was corrected. Subsequent runs were cancelled by newer pushes before full CI completion, so this is not yet a green Stage 12 CI checkpoint.
-- Current code run #359 was pending at the time of this record; its result must be checked before deployment or acceptance.
-- No production database migration has been applied. Do not run deployment migrations from this in-progress branch yet.
+- Code checkpoint: `c19a883c52920637d814022599aa0d0143514788`.
+- [GitHub Actions #376](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896) — **success**, including the aggregate `Validate server Foundation`.
+- Server: TypeScript typecheck, production build and **292/292 unit tests passed**.
+- PostgreSQL/Redis/Compose integration: migration `0011` applied in a clean temporary database; the existing migration runner was run again successfully; 11 migration records and 26 Foundation tables were verified.
+- Runtime integration: API and Runtime containers reached readiness. The real PostgreSQL consumer integration inserted a scoped memory record, retrieved it, and verified that both the local decision model request and paid generation request received the bounded memory text while neither received the internal `ownerId`.
+- Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by the workflow cleanup.
+- Retrieval remains deterministic and bounded. Transcript is used only as a transient query signal; no raw transcript/audio, screenshots, full prompts or provider secrets are written to memory storage.
+- The CI uses mocked decision/generation gateways. It verifies context routing, not real Ollama inference, paid-provider billing/quality or live Twitch delivery. The Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
+- The migration has **not** been applied to the production database. Do not run deployment migrations from this in-progress branch yet.
 - No browser IndexedDB data was modified or deleted.
+- Remaining Stage 12 work: Stage 12.4 extraction/decay/expiry/prune lifecycle and Stage 12.5 resumable IndexedDB import/export, verification and rollback.
