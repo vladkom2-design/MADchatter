@@ -1,7 +1,7 @@
 # Stage 12 — Durable Memory Foundation
 
-**Статус:** in progress. Stage 12.1–12.3 реализованы; explicit extraction/run lifecycle foundation из Stage 12.4 реализован и прошёл CI #401. Остались deterministic decay/expiry/prune maintenance и весь resumable IndexedDB import/export (12.5); поэтому Stage 12 в целом не считается принятым.  
-**Последний code checkpoint:** `47ebca984a833d76716ead46b78d975616164ca2`; [GitHub Actions #401 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47021916936).  
+**Статус:** Stage 12.1–12.4 реализованы и прошли CI #404. Stage 12 в целом остаётся in progress: Stage 12.5 — resumable IndexedDB import/export, verification и rollback — ещё не реализован.  
+**Последний code checkpoint:** `9ef9f6d356a755bd9639d26dfa7599b867fc7648`; [GitHub Actions #404 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47023334821).  
 **Scope:** один owner, один configured Twitch channel и одна bot identity. PostgreSQL — единственный серверный source of truth; Redis остаётся только ephemeral coordination. Browser IndexedDB сохраняется до подтверждённого импорта и отдельного frontend cutover.
 
 ## 1. Цель
@@ -78,7 +78,14 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - Idempotency is owner/channel scoped. A completed/failed/indeterminate key is returned without another provider call; replay does not depend on old outbox rows still being retained.
 - Once an external provider call may have started, timeout/network/provider ambiguity or result-persistence failure becomes `indeterminate`; it is never automatically retried, avoiding accidental duplicate paid calls. Expired running leases are also converted to `indeterminate`.
 - CI #401 validates parser/kill-switch/channel opt-in, successful transactional extraction, timeout/no-retry, replay after source-event retention, HTTP origin/session enforcement, the migration on PostgreSQL, idempotent migration runner, API/Runtime readiness and Stage 9.4 chaos.
-- Remaining within Stage 12.4: deterministic strength decay, expiry processing, deduplication and prune/retention jobs. These are deliberately separate from the explicit extraction request and remain to be implemented.
+- Added `DurableMemoryMaintenanceService`, invoked by the server Runtime once after the authorized session starts and every six hours thereafter. The task is tied to the active Runtime session identity/lease, coalesces overlapping local runs, validates the owner/channel/account/generation/lease in PostgreSQL, and acquires a per-owner/channel transaction-scoped advisory lock.
+- Maintenance makes no AI/provider/Redis calls. Every run is bounded per domain (default 250 rows), uses row locks with `SKIP LOCKED`, and executes in one PostgreSQL transaction.
+- Expired memories are archived when their explicit `expires_at` is reached. Non-pinned/non-Golden memories decay with a deterministic 90-day half-life; very weak memories are archived. Inside jokes decay with a 30-day half-life and transition to `fading` or `retired`.
+- Golden and pinned memories are excluded from strength decay and dedup keeper selection favours pinned/verified/stronger/older records. An explicit expiry timestamp still wins over pinning.
+- Previous-session `retention='session'` episodes are archived. Memory and joke deduplication uses normalized content/participants, merges tags, confidence/strength, references/usage and timestamps into the keeper, and archives/retires duplicates with provenance linking to the keeper.
+- Maintenance does not hard-delete rows (`deletedRows=0`); this slice preserves the historical record for audit and future owner-controlled retention/export. Archive/retire state prevents duplicate/expired content from being treated as active memory.
+- Runtime clears the maintenance timer on session shutdown and awaits any in-flight transaction before releasing its session lease. Failures are logged with a safe code and the next scheduled run can retry.
+- CI #404 proves the maintenance service with unit tests and a real PostgreSQL integration test seeded with expired/weak/Golden/duplicate memories, duplicate/old jokes and current/previous-session episodes. It also re-runs migration 0011/0012 and passes API/Runtime readiness plus Stage 9.4 multi-container/network chaos regression.
 
 
 
@@ -104,16 +111,16 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - AI/media/global activation flags remain unchanged and default-off. Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
 - Documentation, CI and rollback instructions are updated before marking Stage 12 accepted.
 
-## 6. Current checkpoint — CI #401 passed
+## 6. Current checkpoint — CI #404 passed
 
-- Latest code checkpoint: `47ebca984a833d76716ead46b78d975616164ca2`.
-- [GitHub Actions #401](https://github.com/vladkom2-design/MADchatter/actions/runs/47021916936) — **success**, including aggregate `Validate server Foundation`.
-- Server: TypeScript typecheck, production build and **302/302 unit tests passed**.
-- PostgreSQL/Redis/Compose: migrations `0011` and `0012` applied in a clean temporary database; the migration runner was run again successfully; 12 migration records and 26 Foundation tables were verified.
-- OAuth state store, server OAuth/repository integration, API/Runtime container readiness and DB checks all passed.
-- Stage 9.4 multi-container/network chaos regression passed, including parent/child lease races, SIGKILL takeover/fencing, network partition/recovery, sender handoff and Redis outage recovery. Temporary containers, networks and volumes were removed by the workflow cleanup.
-- Stage 12.4 unit tests additionally cover HTTP Origin/session checks, successful extraction persistence, ambiguous timeout -> `indeterminate`, and idempotent replay after source outbox rows are unavailable.
-- The extraction CI uses a mocked generation gateway. It verifies control flow and persistence, not external provider billing/quality or a live Twitch extraction. Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
+- Latest code checkpoint: `9ef9f6d356a755bd9639d26dfa7599b867fc7648`.
+- [GitHub Actions #404](https://github.com/vladkom2-design/MADchatter/actions/runs/47023334821) — **success**, including aggregate `Validate server Foundation`.
+- Server: TypeScript typecheck, production build and **305/305 unit tests passed**.
+- Dashboard: typecheck, regression tests and production build passed. Media Worker tests passed.
+- PostgreSQL/Redis/Compose: migrations `0011` and `0012` applied in a clean temporary database; the existing migration runner was run again successfully; 12 migration records and 26 Foundation tables were verified.
+- PostgreSQL/Redis integration passed, including the new `DurableMemoryMaintenanceService.integration.test.js` test against a real PostgreSQL instance. It verifies expiry, deterministic decay, Golden pin preservation, memory/joke deduplication and session-only episode archival.
+- API and Runtime containers reached readiness. Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by the workflow cleanup.
+- Extraction tests use a mocked generation gateway. They verify control flow and persistence, not external provider billing/quality or live Twitch extraction. Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
 - Neither migration `0011` nor `0012` has been applied to the production database. Do not run deployment migrations from this in-progress branch yet.
 - No browser IndexedDB data was modified or deleted.
-- Remaining Stage 12 work: Stage 12.4 deterministic decay/expiry/dedupe/prune; Stage 12.5 resumable IndexedDB import/export, verification and rollback.
+- Remaining Stage 12 work: Stage 12.5 resumable IndexedDB import/export, verification, merge/conflict handling and rollback.
