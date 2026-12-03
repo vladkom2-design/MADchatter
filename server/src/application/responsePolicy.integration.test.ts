@@ -47,7 +47,9 @@ function contextFor(eventId: string, index: number, patch: {
     replyTo: null,
   };
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    ownerId: 'owner-1',
+    memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
     event: {
       id: eventId,
       type: 'twitch.chat.message.received',
