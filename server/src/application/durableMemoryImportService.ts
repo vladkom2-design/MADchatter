@@ -826,6 +826,8 @@ export class DurableMemoryImportService {
         [ownerId, channelId],
       );
       const isGolden = notes.rows[0]?.golden_memory_id === sourceId;
+      const pinnedRows = Array.isArray(notes.rows[0]?.pinned_memories) ? notes.rows[0].pinned_memories as Array<Record<string, unknown>> : [];
+      const isPinnedFromChannel = pinnedRows.some((item) => item.id === sourceId);
       const subjectInput = String(raw.subject ?? 'chat_general');
       const subject = subjectInput === 'viewer' ? 'chatter' :
         ['streamer', 'chatter', 'chat_general', 'bot_self'].includes(subjectInput) ? subjectInput : 'chat_general';
@@ -844,7 +846,7 @@ export class DurableMemoryImportService {
           ownerId, channelId, isGolden ? 'golden' : 'long_term', memoryType, subject,
           raw.subjectUsername ?? null, raw.content, raw.context ?? '', raw.summary ?? '',
           legacyTextArray(raw.tags, 50, 80), legacyNumber(raw.strength, 0.5), legacyNumber(raw.confidence, 0.65),
-          legacyBoolean(raw.isVerified), isGolden || legacyBoolean(raw.isPinned), sourceType,
+          legacyBoolean(raw.isVerified), isGolden || isPinnedFromChannel || legacyBoolean(raw.isPinned), sourceType,
           sourceId, provenance, Math.max(0, Math.floor(legacyNumber(raw.referenceCount, 0, 0, 1_000_000))),
           legacyDate(raw.lastReferencedAt), legacyDate(raw.lastDecayedAt), legacyDate(raw.expiresAt), sourceId, batchId,
         ],
@@ -1055,7 +1057,9 @@ export class DurableMemoryImportService {
         void rolledBack;
       }
       await this.options.pool.query(
-        "UPDATE memory_import_batches SET status = 'rolled_back', rolled_back_at = NOW(), updated_at = NOW() " +
+        "UPDATE memory_import_batches SET status = 'rolled_back', rolled_back_at = NOW(), " +
+        "conflict_count = (SELECT COUNT(*) FROM memory_import_operations WHERE batch_id = $3 AND " +
+        "(action = 'conflict' OR rollback_state = 'conflict')), updated_at = NOW() " +
         "WHERE id = $3 AND owner_id = $1 AND channel_id = $2",
         [ownerId, channel.id, batch.id],
       );
@@ -1185,7 +1189,7 @@ export class DurableMemoryImportService {
       rawRows = result.rows;
     } else if (domain === 'profiles') {
       const result = await this.options.pool.query(
-        'SELECT id, COALESCE(imported_from_id, username) AS source_id, username, display_name, first_seen_at, last_seen_at, ' +
+        'SELECT id, twitch_user_id, COALESCE(imported_from_id, username) AS source_id, username, display_name, first_seen_at, last_seen_at, ' +
         'total_messages, relationship, traits, interests, known_facts, shared_jokes, interaction_history, notes, is_vip, rapport_score, is_blocked ' +
         'FROM durable_user_profiles WHERE owner_id = $1 AND channel_id = $2 AND ($3::uuid IS NULL OR id > $3::uuid) ORDER BY id ASC LIMIT $4',
         [ownerId, channel.id, cursor ?? null, limit],
@@ -1246,7 +1250,7 @@ export class DurableMemoryImportService {
         createdAt: new Date(row.created_at as Date).getTime(), updatedAt: new Date(row.updated_at as Date).getTime(),
       };
       if (domain === 'profiles') return {
-        username: row.source_id, displayName: row.display_name,
+        username: row.source_id, twitchUserId: row.twitch_user_id, displayName: row.display_name,
         firstSeenAt: row.first_seen_at ? new Date(row.first_seen_at as Date).getTime() : 0,
         lastSeenAt: row.last_seen_at ? new Date(row.last_seen_at as Date).getTime() : 0,
         totalMessages: row.total_messages, relationship: row.relationship,
