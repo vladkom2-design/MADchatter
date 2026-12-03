@@ -449,7 +449,7 @@ export const durableMemories = pgTable('durable_memories', {
   check('durable_memories_strength_check', sql`${table.strength} BETWEEN 0 AND 1`),
   check('durable_memories_confidence_check', sql`${table.confidence} BETWEEN 0 AND 1`),
   check('durable_memories_status_check', sql`${table.status} IN ('active', 'archived')`),
-  check('durable_memories_source_check', sql`${table.sourceType} IN ('manual', 'chat', 'transcript', 'episode', 'import', 'system')`),
+  check('durable_memories_source_check', sql`${table.sourceType} IN ('manual', 'chat', 'audio', 'visual', 'inferred', 'director', 'transcript', 'episode', 'import', 'system')`),
   check('durable_memories_reference_count_check', sql`${table.referenceCount} >= 0`),
 ]);
 
@@ -552,7 +552,7 @@ export const durableEpisodes = pgTable('durable_episodes', {
   eventData: jsonb('event_data'),
   isPinned: boolean('is_pinned').notNull().default(false),
   retention: text('retention').$type<'persistent' | 'session'>().notNull().default('persistent'),
-  state: text('state').$type<'retained' | 'compacted' | 'archived'>().notNull().default('retained'),
+  state: text('state').$type<'open' | 'retained' | 'compacted' | 'archived'>().notNull().default('retained'),
   sourceSessionId: uuid('source_session_id').references(() => channelSessions.id, { onDelete: 'set null' }),
   provenance: jsonb('provenance').notNull().default(sql`'{}'::jsonb`),
   recallCount: integer('recall_count').notNull().default(0),
@@ -568,7 +568,7 @@ export const durableEpisodes = pgTable('durable_episodes', {
   check('durable_episodes_kind_check', sql`${table.kind} IN ('conversation', 'shared_joke', 'milestone', 'conflict', 'achievement', 'callback', 'stream_event', 'relationship', 'agent_interaction', 'other')`),
   check('durable_episodes_time_check', sql`${table.endedAt} >= ${table.startedAt}`),
   check('durable_episodes_retention_check', sql`${table.retention} IN ('persistent', 'session')`),
-  check('durable_episodes_state_check', sql`${table.state} IN ('retained', 'compacted', 'archived')`),
+  check('durable_episodes_state_check', sql`${table.state} IN ('open', 'retained', 'compacted', 'archived')`),
   check('durable_episodes_recall_count_check', sql`${table.recallCount} >= 0`),
 ]);
 
