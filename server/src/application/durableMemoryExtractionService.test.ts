@@ -130,7 +130,7 @@ function createExtractionHarness() {
     lease_until: status === 'running' ? new Date(Date.now() + 120_000) : null,
   });
   const query = async (sql: string, values?: unknown[]) => {
-    const normalized = sql.replace(/\\s+/g, ' ').trim().toLowerCase();
+    const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     if (normalized.startsWith('select channel.id,')) {
       return {
         rows: [{
