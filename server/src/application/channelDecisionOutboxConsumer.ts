@@ -224,7 +224,8 @@ export class ChannelDecisionOutboxConsumer {
     // Durable memory is retrieved only for an enabled, authorized channel. It is
     // a bounded text-only context block; owner IDs and database records are never
     // serialized into either model request. Transcript is a transient query signal.
-    if (context.ai.enabled && context.bot.authorizationStatus === 'active' &&
+    if (context.ai.enabled && this.options.decisionModel.isConfigured && this.options.generationGateway.isConfigured &&
+        context.bot.authorizationStatus === 'active' &&
         context.session.chatStatus === 'connected' && !context.participation.globalStop &&
         context.event.currentMessage.role !== 'bot') {
       const retrieval = await this.memoryRetrieval.retrieve(context.ownerId, context.channel.id, {
