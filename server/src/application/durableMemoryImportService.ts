@@ -290,7 +290,7 @@ function fingerprintImportRow(domain: MemoryImportDomain, row: Record<string, un
       is_verified: row.is_verified, is_pinned: row.is_pinned, status: row.status,
       source_type: row.source_type, reference_count: row.reference_count,
       last_referenced_at: date('last_referenced_at'), last_decayed_at: date('last_decayed_at'),
-      expires_at: date('expires_at'),
+      expires_at: date('expires_at'), created_at: date('created_at'),
     };
   } else if (domain === 'profiles') {
     value = {
@@ -307,7 +307,7 @@ function fingerprintImportRow(domain: MemoryImportDomain, row: Record<string, un
       origin: row.origin, origin_timestamp: date('origin_timestamp'), punchline: row.punchline,
       context: row.context, participants: array('participants'), variations: row.variations,
       strength: number('strength'), usage_count: row.usage_count, status: row.status,
-      last_used_at: date('last_used_at'), last_decayed_at: date('last_decayed_at'),
+      last_used_at: date('last_used_at'), last_decayed_at: date('last_decayed_at'), created_at: date('created_at'),
     };
   } else if (domain === 'personality') {
     value = { state: row.state };
@@ -843,17 +843,19 @@ export class DurableMemoryImportService {
       const result = await client.query(
         'INSERT INTO durable_memories ' +
         '(owner_id, channel_id, kind, memory_type, subject, subject_user_id, subject_login, content, context, summary, ' +
-        'tags, strength, confidence, is_verified, is_pinned, source_type, source_id, provenance, reference_count, ' +
-        'last_referenced_at, last_decayed_at, expires_at, imported_from_id, import_batch_id) ' +
-        'VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20, $21, $22, $23) ' +
+        'tags, strength, confidence, is_verified, is_pinned, status, source_type, source_id, provenance, reference_count, ' +
+        'last_referenced_at, last_decayed_at, expires_at, created_at, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23, $24) ' +
         'RETURNING *',
         [
           ownerId, channelId, isGolden ? 'golden' : 'long_term', memoryType, subject,
           raw.subjectUsername ?? null, raw.content, raw.context ?? '', raw.summary ?? '',
           legacyTextArray(raw.tags, 50, 80), legacyNumber(raw.strength, 0.5), legacyNumber(raw.confidence, 0.65),
-          legacyBoolean(raw.isVerified), isGolden || isPinnedFromChannel || legacyBoolean(raw.isPinned), sourceType,
-          sourceId, provenance, Math.max(0, Math.floor(legacyNumber(raw.referenceCount, 0, 0, 1_000_000))),
-          legacyDate(raw.lastReferencedAt), legacyDate(raw.lastDecayedAt), legacyDate(raw.expiresAt), sourceId, batchId,
+          legacyBoolean(raw.isVerified), isGolden || isPinnedFromChannel || legacyBoolean(raw.isPinned),
+          raw.archived === true || raw.status === 'archived' ? 'archived' : 'active',
+          sourceType, sourceId, provenance, Math.max(0, Math.floor(legacyNumber(raw.referenceCount, 0, 0, 1_000_000))),
+          legacyDate(raw.lastReferencedAt), legacyDate(raw.lastDecayedAt), legacyDate(raw.expiresAt),
+          legacyDate(raw.createdAt) ?? new Date(), sourceId, batchId,
         ],
       );
       row = result.rows[0] as Record<string, unknown> | undefined;
@@ -881,7 +883,7 @@ export class DurableMemoryImportService {
           legacyNumber(raw.rapportScore, 50, 0, 100), legacyTextArray(raw.traits, 30, 80),
           legacyTextArray(raw.interests, 30, 100), legacyTextArray(raw.knownFacts, 30, 500),
           legacyTextArray(raw.sharedJokes, 30, 500), JSON.stringify(history),
-          boundedText(raw.notes, 4_000) ?? '', legacyBoolean(raw.isVip), legacyBoolean(raw.isBlocked),
+          boundedText(raw.notes, 4_000) ?? '', legacyBoolean(raw.isVIP ?? raw.isVip), legacyBoolean(raw.isBlocked),
           provenance, sourceId, batchId,
         ],
       );
@@ -890,8 +892,8 @@ export class DurableMemoryImportService {
       const result = await client.query(
         'INSERT INTO durable_inside_jokes ' +
         '(owner_id, channel_id, origin, origin_timestamp, punchline, context, participants, variations, strength, usage_count, status, ' +
-        'provenance, last_used_at, last_decayed_at, imported_from_id, import_batch_id) ' +
-        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16) RETURNING *',
+        'provenance, last_used_at, last_decayed_at, created_at, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17) RETURNING *',
         [
           ownerId, channelId, boundedText(raw.origin, 500) ?? '',
           legacyMillisToDate(raw.originTimestamp), String(raw.punchline), boundedText(raw.context, 2_000) ?? '',
@@ -902,7 +904,8 @@ export class DurableMemoryImportService {
           })) : []),
           legacyNumber(raw.strength, 0.5), Math.max(0, Math.floor(legacyNumber(raw.usageCount, 0, 0, 2_000_000_000))),
           ['active', 'fading', 'retired'].includes(String(raw.status)) ? raw.status : 'active',
-          provenance, legacyMillisToDate(raw.lastUsedAt), legacyMillisToDate(raw.lastDecayedAt), sourceId, batchId,
+          provenance, legacyMillisToDate(raw.lastUsedAt), legacyMillisToDate(raw.lastDecayedAt),
+          legacyMillisToDate(raw.createdAt) ?? new Date(), sourceId, batchId,
         ],
       );
       row = result.rows[0] as Record<string, unknown> | undefined;
@@ -1276,7 +1279,7 @@ export class DurableMemoryImportService {
         totalMessages: row.total_messages, relationship: row.relationship,
         traits: row.traits, interests: row.interests, knownFacts: row.known_facts,
         sharedJokes: row.shared_jokes, interactionHistory: row.interaction_history,
-        notes: row.notes, isVip: row.is_vip, rapportScore: Number(row.rapport_score), isBlocked: row.is_blocked,
+        notes: row.notes, isVIP: row.is_vip, rapportScore: Number(row.rapport_score), isBlocked: row.is_blocked,
       };
       if (domain === 'jokes') return {
         id: row.source_id, origin: row.origin,
@@ -1285,6 +1288,7 @@ export class DurableMemoryImportService {
         variations: row.variations, strength: Number(row.strength), usageCount: row.usage_count,
         status: row.status, lastUsedAt: row.last_used_at ? new Date(row.last_used_at as Date).getTime() : null,
         lastDecayedAt: row.last_decayed_at ? new Date(row.last_decayed_at as Date).getTime() : null,
+        createdAt: new Date(row.created_at as Date).getTime(),
       };
       if (domain === 'episodes') return {
         id: row.source_id, sessionId: row.session_key, title: row.title, summary: row.summary,

@@ -32,6 +32,7 @@ test('unified import plan builds domain chunks and stable manifest checksums', a
   }, '950e8400-e29b-41d4-a716-446655440000', 'local-import-001');
 
   assert.equal(plan.manifest.sourceChannel, 'mychannel');
+  assert.equal(plan.manifest.sourceVersion, 1);
   assert.equal(plan.manifest.domains.length, 7);
   assert.deepEqual(plan.manifest.domains.find((domain) => domain.domain === 'memories') && {
     recordCount: plan.manifest.domains.find((domain) => domain.domain === 'memories')!.recordCount,

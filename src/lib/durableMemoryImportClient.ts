@@ -175,7 +175,7 @@ export async function buildMemoryImportPlan(
       importId,
       idempotencyKey,
       sourceDatabase: 'madchatter-unified-export',
-      sourceVersion: 2,
+      sourceVersion: 1,
       sourceChannel: entry.channel.trim().toLowerCase(),
       domains,
     },
