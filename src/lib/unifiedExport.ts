@@ -1,6 +1,7 @@
 import type { PinnedMemory, AutoForgeEvent, AutoMemory, UserProfile, InsideJoke, PersonalityState } from "../types";
 import { listAllSnapshots, saveChannelSnapshot, type ChannelSnapshot } from "./channelStore";
 import { exportAllData, importAllData, listChannels, clearAllMemoryData } from "./memoryStore";
+import type { EpisodicMemorySnapshot } from "./episodicMemory";
 
 export const UNIFIED_EXPORT_VERSION = 1;
 export const UNIFIED_EXPORT_FORMAT = "madchatter-unified-export";
@@ -13,6 +14,7 @@ export interface ChannelExportEntry {
     goldenMemoryId: string | null;
   };
   autoForgeEvents: AutoForgeEvent[];
+  episodicMemory?: EpisodicMemorySnapshot;
   autoMemory: {
     memories: AutoMemory[];
     profiles: UserProfile[];
@@ -56,6 +58,7 @@ export async function buildUnifiedExport(channels?: string[]): Promise<UnifiedEx
         goldenMemoryId: snapshot?.goldenMemoryId ?? null,
       },
       autoForgeEvents: snapshot?.autoForgeEvents ?? [],
+      episodicMemory: snapshot?.episodicMemory ?? { episodes: [] },
       autoMemory,
     });
   }
@@ -129,6 +132,11 @@ export function parseUnifiedExport(json: string): ParseResult {
     if (typeof entry.autoMemory !== "object" || entry.autoMemory === null) {
       return { ok: false, error: `Channel "${entry.channel}" has invalid 'autoMemory' data.` };
     }
+    if (entry.episodicMemory !== undefined &&
+        (typeof entry.episodicMemory !== "object" || entry.episodicMemory === null ||
+         !Array.isArray(entry.episodicMemory.episodes))) {
+      return { ok: false, error: `Channel "${entry.channel}" has invalid 'episodicMemory' data.` };
+    }
   }
 
   return { ok: true, file: data as UnifiedExportFile };
@@ -149,12 +157,22 @@ export async function applyUnifiedExport(file: UnifiedExportFile): Promise<Apply
 
   for (const entry of file.channels) {
     try {
-      // Write LTM + AutoForge events to channelStore
+      // Write LTM, pinned memories, AutoForge events and retained episodes
+      // to channelStore. Preserve local-only session/analytics fields that the
+      // portable export intentionally does not contain.
+      const existing = (await listAllSnapshots()).find((snapshot) => snapshot.channel === entry.channel);
+      const {
+        channel: _existingChannel,
+        updatedAt: _existingUpdatedAt,
+        ...existingData
+      } = existing ?? { channel: entry.channel, updatedAt: Date.now() };
       await saveChannelSnapshot(entry.channel, {
+        ...existingData,
         longTermMemory: entry.ltm.longTermMemory,
         pinnedMemories: entry.ltm.pinnedMemories,
         goldenMemoryId: entry.ltm.goldenMemoryId,
         autoForgeEvents: entry.autoForgeEvents,
+        ...(entry.episodicMemory ? { episodicMemory: entry.episodicMemory } : {}),
       });
 
       // Write auto-memory to memoryStore (channel-scoped)
