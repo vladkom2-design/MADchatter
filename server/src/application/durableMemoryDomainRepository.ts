@@ -278,7 +278,7 @@ export class PostgresDurableMemoryDomainRepository {
         !Array.isArray(variations) || variations.length > 30 ||
         !variations.every((item) => isRecord(item) && boundedText(item.text, 500, true) !== null &&
           isoOrNull(item.timestamp) !== undefined && isoOrNull(item.timestamp) !== null) ||
-        !Number.isSafeInteger(usageCount) || usageCount < 0 ||
+        typeof usageCount !== 'number' || !Number.isSafeInteger(usageCount) || usageCount < 0 ||
         lastUsedAt === undefined || lastDecayedAt === undefined || strength === null ||
         !JOKE_STATUSES.includes(status as MemoryJokeStatus) || !provenance || importedFromId === null) {
       throw new DurableMemoryDomainError('invalid_input');
