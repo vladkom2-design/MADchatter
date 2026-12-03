@@ -231,6 +231,7 @@ test('Stage 11 owner generation provider migration and Drizzle schema protect en
 
 const durableMemoryMigrationPath = join(currentDirectory, '../../migrations/0011_durable_memory_foundation.sql');
 const durableMemoryImportMigrationPath = join(currentDirectory, '../../migrations/0013_resumable_memory_import_journal.sql');
+const durableMemoryRollbackMigrationPath = join(currentDirectory, '../../migrations/0014_import_batch_record_links.sql');
 const durableMemoryLifecycleMigrationPath = join(currentDirectory, '../../migrations/0012_memory_extraction_lifecycle.sql');
 
 test('Stage 12 durable memory migration and Drizzle schema define scoped stores and resumable import metadata', async () => {
@@ -320,4 +321,15 @@ test('Stage 12.5 migration and Drizzle schema define resumable chunks, rollback 
   assert.ok(drizzleSchema.includes('memoryImportOperations'));
   assert.ok(drizzleSchema.includes('durableChannelMemoryNotes'));
   assert.ok(drizzleSchema.includes('memory_import_operations_rollback_check'));
+});
+
+test('Stage 12.5 rollback migration adds scoped batch links to all imported record stores', async () => {
+  const sql = await readFile(durableMemoryRollbackMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  for (const table of ['durable_memories', 'durable_user_profiles', 'durable_inside_jokes', 'durable_episodes']) {
+    assert.ok(sql.includes('ALTER TABLE ' + table), 'missing batch link migration for ' + table);
+    assert.ok(sql.includes(table + '_import_batch_idx'), 'missing scoped import index for ' + table);
+    assert.ok(drizzleSchema.includes("importBatchId: uuid('import_batch_id')"), 'missing Drizzle importBatchId field');
+  }
+  assert.equal((sql.match(/REFERENCES memory_import_batches\(id\)/g) ?? []).length, 4);
 });
