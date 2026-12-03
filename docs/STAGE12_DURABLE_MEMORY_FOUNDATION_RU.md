@@ -1,7 +1,7 @@
 # Stage 12 — Durable Memory Foundation
 
 **Статус:** in progress. Stage 12.1 schema, Stage 12.2 scoped repositories и Stage 12.3 bounded retrieval + Runtime/model-context integration реализованы и прошли selective CI. Stage 12 не считается принятым: extraction/lifecycle (12.4) и resumable IndexedDB import/export (12.5) ещё впереди.  
-**Code checkpoint:** `c19a883c52920637d814022599aa0d0143514788`; [GitHub Actions #376 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896).  
+**Последний code checkpoint:** `e2b56fa827073cfdbd3b198ac17df3e0226d6110`; [GitHub Actions #382 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47018660711).  
 **Scope:** один owner, один configured Twitch channel и одна bot identity. PostgreSQL — единственный серверный source of truth; Redis остаётся только ephemeral coordination. Browser IndexedDB сохраняется до подтверждённого импорта и отдельного frontend cutover.
 
 ## 1. Цель
@@ -94,9 +94,10 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 
 ## 6. Current checkpoint — CI #376 passed
 
-- Code checkpoint: `c19a883c52920637d814022599aa0d0143514788`.
-- [GitHub Actions #376](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896) — **success**, including the aggregate `Validate server Foundation`.
-- Server: TypeScript typecheck, production build and **292/292 unit tests passed**.
+- Latest code checkpoint: `e2b56fa827073cfdbd3b198ac17df3e0226d6110`.
+- [GitHub Actions #382](https://github.com/vladkom2-design/MADchatter/actions/runs/47018660711) — **success**, including the aggregate `Validate server Foundation`.
+- Server: TypeScript typecheck, production build and **293/293 unit tests passed**.
+- The latest refinement normalizes PostgreSQL `numeric` fields to JavaScript numbers before memory/profile/episode scoring, and skips retrieval when either model gateway is not configured.
 - PostgreSQL/Redis/Compose integration: migration `0011` applied in a clean temporary database; the existing migration runner was run again successfully; 11 migration records and 26 Foundation tables were verified.
 - Runtime integration: API and Runtime containers reached readiness. The real PostgreSQL consumer integration inserted a scoped memory record, retrieved it, and verified that both the local decision model request and paid generation request received the bounded memory text while neither received the internal `ownerId`.
 - Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by the workflow cleanup.
