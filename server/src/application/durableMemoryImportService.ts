@@ -138,6 +138,15 @@ function boundedText(value: unknown, maximum: number, required = false): string 
   return (required && !text) || text.length > maximum ? null : text;
 }
 
+function containsForbiddenImportKey(value: unknown, depth = 0): boolean {
+  if (depth > 12) return true;
+  if (Array.isArray(value)) return value.some((item) => containsForbiddenImportKey(item, depth + 1));
+  if (!isRecord(value)) return false;
+  return Object.entries(value).some(([key, child]) =>
+    /token|secret|api.?key|authorization|transcript|screenshot|imageurl|access.?token|refresh.?token/i.test(key) ||
+    containsForbiddenImportKey(child, depth + 1));
+}
+
 function safeJsonSize(value: unknown): number {
   try { return Buffer.byteLength(canonicalMemoryImportJson(value), 'utf8'); }
   catch { return Number.POSITIVE_INFINITY; }
@@ -593,7 +602,7 @@ export class DurableMemoryImportService {
     );
     const batch = batchResult.rows[0];
     if (!batch) throw new MemoryImportServiceError('domain_not_found');
-    if (!['uploading', 'uploaded', 'previewed', 'paused'].includes(batch.status)) {
+    if (!['created', 'uploading', 'uploaded', 'previewed', 'paused'].includes(batch.status)) {
       throw new MemoryImportServiceError('chunk_upload_closed');
     }
     const chunks = await this.options.pool.query(
