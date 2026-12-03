@@ -674,7 +674,7 @@ export class DurableMemoryImportService {
     const order: MemoryImportDomain[] = ['channel_notes', 'memories', 'profiles', 'personality', 'jokes', 'episodes', 'links'];
     for (const domain of order) {
       const batch = current.batches.find((item) => item.domain === domain);
-      if (!batch || batch.status === 'completed' || batch.status === 'rolled_back') continue;
+      if (!batch || batch.status === 'verifying' || batch.status === 'completed' || batch.status === 'rolled_back') continue;
       if (batch.status !== 'previewed' && batch.status !== 'applying' && batch.status !== 'paused') {
         throw new MemoryImportServiceError('chunk_upload_closed');
       }

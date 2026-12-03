@@ -257,3 +257,34 @@ test('API can construct the importer without an enabled Twitch session; operatio
   );
   assert.equal(calls.length, 0);
 });
+test('resuming a partially applied import skips domains already waiting for verification', async () => {
+  const { pool, batches, chunks } = fakePool();
+  const service = serviceWith(pool);
+  const records = [memory];
+  const manifest = {
+    schemaVersion: 1,
+    importId,
+    idempotencyKey: 'resume-verifying-001',
+    sourceDatabase: 'madchatter-memory',
+    sourceVersion: 2,
+    sourceChannel: 'streamer',
+    domains: [{
+      domain: 'memories',
+      recordCount: records.length,
+      chunkCount: 1,
+      checksum: memoryImportChecksum(records),
+    }],
+  };
+  await service.createImport(ownerId, manifest);
+  await service.uploadChunk(ownerId, importId, 'memories', 0, records);
+  await service.preview(ownerId, importId, 'memories');
+  const batch = [...batches.values()][0]!;
+  batch.status = 'verifying';
+  batch.applied_chunk_count = 1;
+  const chunk = [...chunks.values()][0]!;
+  chunk.status = 'applied';
+
+  const state = await service.applyImport(ownerId, importId);
+  assert.equal(state.batches[0]?.status, 'verifying');
+  assert.equal(state.batches[0]?.appliedChunkCount, 1);
+});
