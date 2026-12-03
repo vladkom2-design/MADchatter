@@ -1,4 +1,4 @@
-import type { Pool, PoolClient, QueryResult } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 
 export interface DurableMemoryMaintenanceSummary {
@@ -93,7 +93,8 @@ export class DurableMemoryMaintenanceService {
 
   async runForSession(identity: RuntimeSessionIdentity): Promise<DurableMemoryMaintenanceSummary> {
     if (!identity || !UUID_PATTERN.test(identity.id) || !UUID_PATTERN.test(identity.channelId) ||
-        !UUID_PATTERN.test(identity.twitchAccountId) || !UUID_PATTERN.test(identity.broadcasterUserId) ||
+        !UUID_PATTERN.test(identity.twitchAccountId) || typeof identity.broadcasterUserId !== 'string' ||
+        identity.broadcasterUserId.trim().length < 1 || identity.broadcasterUserId.length > 64 ||
         !Number.isSafeInteger(identity.generation) || identity.generation < 1 ||
         !identity.leaseOwner || identity.desiredState !== 'running') {
       throw new DurableMemoryMaintenanceError('invalid_session');

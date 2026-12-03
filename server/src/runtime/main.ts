@@ -44,6 +44,7 @@ import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.
 import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
+import { DurableMemoryMaintenanceService } from '../application/durableMemoryMaintenanceService.js';
 import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
 import { ChannelStreamMediaCoordinator } from '../media/channelStreamMediaCoordinator.js';
 
@@ -78,6 +79,8 @@ interface ActiveRuntimeSession {
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
+  memoryMaintenanceTimer: NodeJS.Timeout;
+  memoryMaintenanceTask: Promise<void> | null;
   streamMetadataPoller: ChannelStreamMetadataPoller;
   streamMetadataEventReconciler: ChannelStreamMetadataEventReconciler;
   streamMediaCoordinator: ChannelStreamMediaCoordinator | null;
@@ -97,6 +100,40 @@ const SESSION_LEASE_TTL_MS = 30_000;
 const SESSION_HEARTBEAT_MS = 10_000;
 const SESSION_RETRY_MS = 15_000;
 const STREAM_METADATA_POLL_MS = 60_000;
+const MEMORY_MAINTENANCE_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+const memoryMaintenanceService = new DurableMemoryMaintenanceService({ pool, maxRowsPerDomain: 250 });
+
+function runMemoryMaintenance(session: ActiveRuntimeSession): void {
+  if (session.memoryMaintenanceTask) return;
+  const task = memoryMaintenanceService.runForSession(session.identity).then((summary) => {
+    const changed = summary.expiredMemories + summary.decayedMemories +
+      summary.archivedSessionEpisodes + summary.deduplicatedMemories + summary.deduplicatedJokes;
+    if (changed > 0) {
+      logger.info({
+        sessionId: session.identity.id,
+        expiredMemories: summary.expiredMemories,
+        decayedMemories: summary.decayedMemories,
+        archivedWeakMemories: summary.archivedWeakMemories,
+        decayedJokes: summary.decayedJokes,
+        fadedJokes: summary.fadedJokes,
+        retiredJokes: summary.retiredJokes,
+        archivedSessionEpisodes: summary.archivedSessionEpisodes,
+        deduplicatedMemories: summary.deduplicatedMemories,
+        deduplicatedJokes: summary.deduplicatedJokes,
+      }, 'Durable memory maintenance completed');
+    }
+  }).catch((error: unknown) => {
+    logger.warn({
+      sessionId: session.identity.id,
+      errorCode: error instanceof Error && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : 'memory_maintenance_failed',
+    }, 'Durable memory maintenance failed; archived history remains intact and the next scheduled run will retry');
+  }).finally(() => {
+    if (session.memoryMaintenanceTask === task) session.memoryMaintenanceTask = null;
+  });
+  session.memoryMaintenanceTask = task;
+}
 
 function createTokenServices(): RuntimeTokenServices | null {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET || !env.TOKEN_ENCRYPTION_KEY) {
@@ -312,6 +349,7 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     );
     clearInterval(session.sendDispatcherTimer);
     clearInterval(session.applicationTimer);
+    clearInterval(session.memoryMaintenanceTimer);
     session.applicationAbortController.abort();
     session.sendDispatcherAbortController.abort();
 
@@ -367,6 +405,7 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
       await session.streamMediaCoordinator?.stop(reason).catch(() => undefined);
     }
     await session.applicationOutboxConsumer.waitForIdle();
+    await session.memoryMaintenanceTask?.catch(() => undefined);
     clearInterval(session.heartbeatTimer);
     if (releaseLease) {
       await session.repository.release(session.identity, reason).catch((error: unknown) => {
@@ -834,6 +873,12 @@ async function startRuntimeSession(): Promise<void> {
       }, 1_000);
       applicationTimer.unref();
 
+      const memoryMaintenanceTimer = setInterval(() => {
+        const current = activeSession;
+        if (current?.identity.id === identity.id) runMemoryMaintenance(current);
+      }, MEMORY_MAINTENANCE_INTERVAL_MS);
+      memoryMaintenanceTimer.unref();
+
       const sendDispatcherTimer = setInterval(() => {
         const current = activeSession;
         if (!current || current.identity.id !== identity.id) return;
@@ -863,12 +908,15 @@ async function startRuntimeSession(): Promise<void> {
         applicationOutboxConsumer,
         applicationAbortController,
         applicationTimer,
+        memoryMaintenanceTimer,
+        memoryMaintenanceTask: null,
         streamMetadataPoller,
         streamMetadataEventReconciler,
         streamMediaCoordinator,
         heartbeatTimer,
       };
       runtimeSessionStatus = 'starting';
+      runMemoryMaintenance(activeSession);
       streamMetadataPoller.start();
 
       try {
