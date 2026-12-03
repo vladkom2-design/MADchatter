@@ -46,7 +46,7 @@ test('durable memory repository validates bounded input before database access',
 test('durable memory repository pins Golden Memory and scopes reads to active unexpired rows', async () => {
   const calls: Array<{ sql: string; values?: unknown[] }> = [];
   const pool = fakePool((sql, values) => {
-    calls.push({ sql, values });
+    calls.push({ sql, ...(values === undefined ? {} : { values }) });
     if (sql.includes('FROM channels AS channel')) return scopeOk;
     if (sql.includes('INSERT INTO durable_memories')) {
       return {
@@ -106,7 +106,7 @@ test('durable memory repository enforces a bounded retrieval limit', async () =>
 test('durable memory recall and archive mutations include owner and channel predicates', async () => {
   const calls: Array<{ sql: string; values?: unknown[] }> = [];
   const repository = new PostgresDurableMemoryRepository(fakePool((sql, values) => {
-    calls.push({ sql, values });
+    calls.push({ sql, ...(values === undefined ? {} : { values }) });
     if (sql.includes('FROM channels AS channel')) return scopeOk;
     return { rows: [], rowCount: 1 };
   }));
