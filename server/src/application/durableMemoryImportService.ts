@@ -345,6 +345,10 @@ function legacyDate(value: unknown): Date | null {
   return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
 
+function legacyBoolean(value: unknown): boolean {
+  return value === true;
+}
+
 function legacyNumber(value: unknown, fallback: number, min = 0, max = 1): number {
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
@@ -977,6 +981,21 @@ export class DurableMemoryImportService {
     return { targetId, fingerprint: fingerprintImportRow(domain, row) };
   }
 
+  private async loadImportedRow(
+    ownerId: string,
+    channelId: string,
+    batchId: string,
+    domain: string,
+    targetId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const client = await this.options.pool.connect();
+    try {
+      return await this.loadImportedRowWithClient(client, ownerId, channelId, batchId, domain, targetId);
+    } finally {
+      client.release();
+    }
+  }
+
   async verifyImport(ownerId: string, importId: string): Promise<MemoryImportReadModel> {
     if (!UUID_PATTERN.test(importId)) throw new MemoryImportServiceError('invalid_manifest');
     const channel = await this.resolveChannel(ownerId);
@@ -1041,7 +1060,7 @@ export class DurableMemoryImportService {
     const priority: Record<string, number> = {
       links: 0, episodes: 1, jokes: 2, profiles: 3, memories: 4, channel_notes: 5, personality: 6,
     };
-    const ordered = [...batches.rows].sort((a, b) => priority[String(a.domain)] - priority[String(b.domain)]);
+    const ordered = [...batches.rows].sort((a, b) => (priority[String(a.domain)] ?? 99) - (priority[String(b.domain)] ?? 99));
     for (const batch of ordered) {
       const operations = await this.options.pool.query(
         "SELECT id, domain, target_record_id, resulting_hash FROM memory_import_operations " +
@@ -1287,50 +1306,6 @@ export class DurableMemoryImportService {
     });
     const nextCursor = hasMore ? String(pageRows[pageRows.length - 1]!.id) : null;
     return { schemaVersion: 1, domain, channel: channel.login, records, nextCursor };
-  }
-
-  private async loadImportedRowWithClient(
-    client: PoolClient, ownerId: string, channelId: string, batchId: string,
-    domainValue: string, targetId: string,
-  ): Promise<Record<string, unknown> | null> {
-    const domain = domainValue as MemoryImportDomain;
-    const statements: Record<string, string> = {
-      memories: 'SELECT * FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
-      profiles: 'SELECT * FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
-      jokes: 'SELECT * FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
-      episodes: 'SELECT * FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
-      links: 'SELECT * FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
-      personality: 'SELECT state FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
-      channel_notes: 'SELECT * FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
-    };
-    const sql = statements[domain];
-    if (!sql) return null;
-    const values = domain === 'personality' || domain === 'channel_notes'
-      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
-    const result = await client.query(sql, values);
-    return (result.rows[0] as Record<string, unknown> | undefined) ?? null;
-  }
-
-  private async deleteImportedRowWithClient(
-    client: PoolClient, ownerId: string, channelId: string, batchId: string,
-    domainValue: string, targetId: string,
-  ): Promise<boolean> {
-    const domain = domainValue as MemoryImportDomain;
-    const statements: Record<string, string> = {
-      memories: 'DELETE FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
-      profiles: 'DELETE FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
-      jokes: 'DELETE FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
-      episodes: 'DELETE FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
-      links: 'DELETE FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
-      personality: 'DELETE FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
-      channel_notes: 'DELETE FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
-    };
-    const sql = statements[domain];
-    if (!sql) return false;
-    const values = domain === 'personality' || domain === 'channel_notes'
-      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
-    const result = await client.query(sql, values);
-    return result.rowCount === 1;
   }
 
   private async findExisting(
