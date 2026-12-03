@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Pool } from 'pg';
+import { AIProviderGatewayError } from './providerGateway.js';
 import {
   DurableMemoryExtractionService,
   MemoryExtractionServiceError,
@@ -292,7 +293,7 @@ test('explicit extraction persists validated memories transactionally and reuses
 test('ambiguous provider timeout becomes indeterminate and is never automatically retried', async () => {
   const harness = createExtractionHarness();
   const service = harness.createService(async () => {
-    throw new (await import('./providerGateway.js')).AIProviderGatewayError('timeout', 'simulated timeout', true);
+    throw new AIProviderGatewayError('timeout', 'simulated timeout', true);
   });
   const input = {
     schemaVersion: 1,
