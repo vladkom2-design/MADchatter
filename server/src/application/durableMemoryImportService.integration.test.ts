@@ -59,6 +59,7 @@ test('memory import uploads, previews, applies, verifies, exports and rolls back
     isPinned: false,
     source: 'manual',
     referenceCount: 2,
+    createdAt: Date.now() - 7 * 86_400_000,
   }];
   const importId = randomUUID();
   const manifest = {
@@ -89,7 +90,15 @@ test('memory import uploads, previews, applies, verifies, exports and rolls back
   assert.equal(verified.batches[0]?.acceptedCount, 1);
 
   const exported = await service.exportDomain(ownerId!, 'memories', undefined, 10);
-  assert.equal((exported.records as Array<Record<string, unknown>>)[0]?.id, 'legacy-memory-001');
+  const exportedMemory = (exported.records as Array<Record<string, unknown>>)[0];
+  assert.equal(exportedMemory?.id, 'legacy-memory-001');
+  assert.equal(exportedMemory?.createdAt, sourceRecords[0]!.createdAt);
+  const insertedMemory = await pool.query<{ created_at: Date; status: string }>(
+    "SELECT created_at, status FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = 'legacy-memory-001'",
+    [ownerId, channelId],
+  );
+  assert.equal(new Date(insertedMemory.rows[0]!.created_at).getTime(), sourceRecords[0]!.createdAt);
+  assert.equal(insertedMemory.rows[0]!.status, 'active');
 
   await service.rollbackImport(ownerId!, importId);
   const remaining = await pool.query(

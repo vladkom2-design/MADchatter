@@ -845,7 +845,7 @@ export class DurableMemoryImportService {
         '(owner_id, channel_id, kind, memory_type, subject, subject_user_id, subject_login, content, context, summary, ' +
         'tags, strength, confidence, is_verified, is_pinned, status, source_type, source_id, provenance, reference_count, ' +
         'last_referenced_at, last_decayed_at, expires_at, created_at, imported_from_id, import_batch_id) ' +
-        'VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23, $24) ' +
+        'VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22, $23, $24, $25) ' +
         'RETURNING *',
         [
           ownerId, channelId, isGolden ? 'golden' : 'long_term', memoryType, subject,
