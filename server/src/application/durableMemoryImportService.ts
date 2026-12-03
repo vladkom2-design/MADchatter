@@ -1227,7 +1227,7 @@ export class DurableMemoryImportService {
     } else {
       const result = await this.options.pool.query(
         'SELECT link.id, COALESCE(link.imported_from_id, link.id::text) AS source_id, ' +
-        'source.imported_from_id AS source_memory_id, target.imported_from_id AS target_memory_id, link.relation ' +
+        'COALESCE(source.imported_from_id, source.id::text) AS source_memory_id, COALESCE(target.imported_from_id, target.id::text) AS target_memory_id, link.relation ' +
         'FROM durable_memory_links AS link JOIN durable_memories AS source ON source.id = link.source_memory_id ' +
         'JOIN durable_memories AS target ON target.id = link.target_memory_id ' +
         'WHERE link.owner_id = $1 AND link.channel_id = $2 AND ($3::uuid IS NULL OR link.id > $3::uuid) ORDER BY link.id ASC LIMIT $4',
