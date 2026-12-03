@@ -262,6 +262,91 @@ function textValue(value: unknown, maximum: number, required = false): boolean {
   return boundedText(value, maximum, required) !== null;
 }
 
+
+function fingerprintImportRow(domain: MemoryImportDomain, row: Record<string, unknown>): string {
+  const date = (key: string) => {
+    const value = row[key];
+    if (value == null) return null;
+    const parsed = value instanceof Date ? value : new Date(String(value));
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+  };
+  const number = (key: string) => row[key] == null ? null : Number(row[key]);
+  const array = (key: string) => Array.isArray(row[key]) ? row[key] : [];
+  let value: Record<string, unknown>;
+  if (domain === 'memories') {
+    value = {
+      kind: row.kind, memory_type: row.memory_type, subject: row.subject,
+      subject_user_id: row.subject_user_id, subject_login: row.subject_login,
+      content: row.content, context: row.context, summary: row.summary, tags: array('tags'),
+      strength: number('strength'), confidence: number('confidence'),
+      is_verified: row.is_verified, is_pinned: row.is_pinned, status: row.status,
+      source_type: row.source_type, reference_count: row.reference_count,
+      last_referenced_at: date('last_referenced_at'), last_decayed_at: date('last_decayed_at'),
+      expires_at: date('expires_at'),
+    };
+  } else if (domain === 'profiles') {
+    value = {
+      twitch_user_id: row.twitch_user_id, username: row.username, display_name: row.display_name,
+      first_seen_at: date('first_seen_at'), last_seen_at: date('last_seen_at'),
+      total_messages: row.total_messages, messages_this_session: row.messages_this_session,
+      relationship: row.relationship, traits: array('traits'), interests: array('interests'),
+      known_facts: array('known_facts'), shared_jokes: array('shared_jokes'),
+      interaction_history: row.interaction_history, notes: row.notes, is_vip: row.is_vip,
+      rapport_score: number('rapport_score'), is_blocked: row.is_blocked,
+    };
+  } else if (domain === 'jokes') {
+    value = {
+      origin: row.origin, origin_timestamp: date('origin_timestamp'), punchline: row.punchline,
+      context: row.context, participants: array('participants'), variations: row.variations,
+      strength: number('strength'), usage_count: row.usage_count, status: row.status,
+      last_used_at: date('last_used_at'), last_decayed_at: date('last_decayed_at'),
+    };
+  } else if (domain === 'personality') {
+    value = { state: row.state };
+  } else if (domain === 'episodes') {
+    value = {
+      session_key: row.session_key, title: row.title, summary: row.summary, topics: array('topics'),
+      participants: row.participants, kind: row.kind, started_at: date('started_at'),
+      ended_at: date('ended_at'), significance: number('significance'), confidence: number('confidence'),
+      human_evidence: row.human_evidence, streamer_involved: row.streamer_involved,
+      agent_role: row.agent_role, evidence_moment_ids: array('evidence_moment_ids'),
+      evidence_lines: array('evidence_lines'), related_episode_ids: array('related_episode_ids'),
+      event_data: row.event_data, is_pinned: row.is_pinned, retention: row.retention, state: row.state,
+    };
+  } else if (domain === 'channel_notes') {
+    value = {
+      long_term_memory: row.long_term_memory, pinned_memories: row.pinned_memories,
+      golden_memory_id: row.golden_memory_id,
+    };
+  } else {
+    value = { source_memory_id: row.source_memory_id, target_memory_id: row.target_memory_id, relation: row.relation };
+  }
+  return memoryImportChecksum(value);
+}
+
+function legacyMillisToDate(value: unknown): Date | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+function legacyDate(value: unknown): Date | null {
+  if (value == null || value === '') return null;
+  const parsed = typeof value === 'number' ? new Date(value) : new Date(String(value));
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+function legacyNumber(value: unknown, fallback: number, min = 0, max = 1): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+}
+
+function legacyTextArray(value: unknown, maxItems: number, maxText: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string')
+    .slice(0, maxItems).map((item) => item.trim().slice(0, maxText)).filter(Boolean);
+}
+
 function mapBatch(row: BatchRow, chunks: Array<Record<string, unknown>>): MemoryImportBatchReadModel {
   const cursor = isRecord(row.cursor) ? row.cursor : {};
   const rawPreview = cursor.preview;
@@ -534,17 +619,27 @@ export class DurableMemoryImportService {
     const sourceIds = allRecords.map((record) => recordSourceId(domain, record));
     if (sourceIds.some((id) => !id)) throw new MemoryImportServiceError('invalid_source_record');
     if (new Set(sourceIds).size !== sourceIds.length) throw new MemoryImportServiceError('duplicate_source_record');
-    let existingCount = 0;
-    for (const id of sourceIds as string[]) {
-      const exists = await this.findExisting(ownerId, channel.id, domain, id, allRecords[sourceIds.indexOf(id)]!);
-      if (exists !== 'none') existingCount++;
+    let noOpCount = 0;
+    let conflictCount = 0;
+    let insertCount = 0;
+    const conflictIds: string[] = [];
+    for (let index = 0; index < (sourceIds as string[]).length; index++) {
+      const id = (sourceIds as string[])[index]!;
+      const exists = await this.findExisting(ownerId, channel.id, domain, id, allRecords[index]!);
+      if (exists === 'same') noOpCount++;
+      else if (exists === 'conflict') {
+        conflictCount++;
+        if (conflictIds.length < 50) conflictIds.push(id);
+      } else insertCount++;
     }
     const preview = {
       domain,
       sourceCount: allRecords.length,
       checksumVerified: true,
-      existingCount,
-      wouldInsert: allRecords.length - existingCount,
+      wouldInsert: insertCount,
+      wouldSkip: noOpCount,
+      conflicts: conflictCount,
+      conflictSourceIds: conflictIds,
       previewedAt: new Date().toISOString(),
       sourceRecordIds: (sourceIds as string[]).slice(0, 100),
     };
@@ -558,23 +653,686 @@ export class DurableMemoryImportService {
     return this.readBatch(ownerId, importId, domain);
   }
 
+
+  async applyImport(ownerId: string, importId: string): Promise<MemoryImportReadModel> {
+    if (!UUID_PATTERN.test(importId)) throw new MemoryImportServiceError('invalid_manifest');
+    const current = await this.readImport(ownerId, importId);
+    const order: MemoryImportDomain[] = ['channel_notes', 'memories', 'profiles', 'personality', 'jokes', 'episodes', 'links'];
+    for (const domain of order) {
+      const batch = current.batches.find((item) => item.domain === domain);
+      if (!batch || batch.status === 'completed' || batch.status === 'rolled_back') continue;
+      if (batch.status !== 'previewed' && batch.status !== 'applying' && batch.status !== 'paused') {
+        throw new MemoryImportServiceError('chunk_upload_closed');
+      }
+      for (const chunk of batch.chunks) {
+        if (chunk.status !== 'applied') await this.applyChunk(ownerId, batch.id, domain, chunk.index);
+      }
+      const channel = await this.resolveChannel(ownerId);
+      await this.options.pool.query(
+        'UPDATE memory_import_batches SET status = $4, updated_at = NOW() ' +
+        'WHERE owner_id = $1 AND channel_id = $2 AND id = $3 AND applied_chunk_count = expected_chunk_count',
+        [ownerId, channel.id, batch.id, 'verifying'],
+      );
+    }
+    return this.readImport(ownerId, importId);
+  }
+
+  private async applyChunk(
+    ownerId: string, batchId: string, domain: MemoryImportDomain, chunkIndex: number,
+  ): Promise<void> {
+    const channel = await this.resolveChannel(ownerId);
+    const client = await this.options.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))",
+        [ownerId, channel.id],
+      );
+      const batchResult = await client.query(
+        'SELECT id, status FROM memory_import_batches ' +
+        'WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND domain = $4 LIMIT 1 FOR UPDATE',
+        [batchId, ownerId, channel.id, domain],
+      );
+      const batch = batchResult.rows[0];
+      if (!batch) throw new MemoryImportServiceError('domain_not_found');
+      if (!['previewed', 'applying', 'paused'].includes(String(batch.status))) {
+        throw new MemoryImportServiceError('chunk_upload_closed');
+      }
+      const chunkResult = await client.query(
+        'SELECT id, payload, payload_checksum, record_count, status FROM memory_import_chunks ' +
+        'WHERE batch_id = $1 AND owner_id = $2 AND channel_id = $3 AND chunk_index = $4 LIMIT 1 FOR UPDATE',
+        [batchId, ownerId, channel.id, chunkIndex],
+      );
+      const chunk = chunkResult.rows[0];
+      if (!chunk) throw new MemoryImportServiceError('chunk_incomplete');
+      if (chunk.status === 'applied') {
+        await client.query('COMMIT');
+        return;
+      }
+      const records = Array.isArray(chunk.payload) ? chunk.payload : [];
+      if (records.length !== Number(chunk.record_count) || memoryImportChecksum(records) !== chunk.payload_checksum) {
+        throw new MemoryImportServiceError('manifest_checksum_mismatch');
+      }
+      let acceptedCount = 0;
+      let skippedCount = 0;
+      let conflictCount = 0;
+      for (const record of records) {
+        const sourceId = recordSourceId(domain, record);
+        if (!sourceId || !validateImportRecord(domain, record)) {
+          throw new MemoryImportServiceError('invalid_source_record');
+        }
+        const prior = await client.query(
+          'SELECT action FROM memory_import_operations ' +
+          'WHERE owner_id = $1 AND channel_id = $2 AND batch_id = $3 AND domain = $4 AND source_record_id = $5 LIMIT 1',
+          [ownerId, channel.id, batchId, domain, sourceId],
+        );
+        if (prior.rows[0]) {
+          const action = String(prior.rows[0].action);
+          if (action === 'inserted') acceptedCount++;
+          else if (action === 'skipped') skippedCount++;
+          else conflictCount++;
+          continue;
+        }
+        const existing = await this.findExisting(ownerId, channel.id, domain, sourceId, record, client);
+        if (existing === 'same') {
+          await this.insertOperation(client, ownerId, channel.id, batchId, String(chunk.id), domain, sourceId, null, 'skipped', null);
+          skippedCount++;
+          continue;
+        }
+        if (existing === 'conflict') {
+          await this.insertOperation(client, ownerId, channel.id, batchId, String(chunk.id), domain, sourceId, null, 'conflict', null);
+          conflictCount++;
+          continue;
+        }
+        try {
+          const inserted = await this.insertImportedRecord(client, ownerId, channel.id, batchId, domain, sourceId, record);
+          if (!inserted) {
+            await this.insertOperation(client, ownerId, channel.id, batchId, String(chunk.id), domain, sourceId, null, 'conflict', null);
+            conflictCount++;
+            continue;
+          }
+          await this.insertOperation(client, ownerId, channel.id, batchId, String(chunk.id), domain, sourceId, inserted.targetId, 'inserted', inserted.fingerprint);
+          acceptedCount++;
+        } catch (error) {
+          if (isRecord(error) && error.code === '23505') {
+            await this.insertOperation(client, ownerId, channel.id, batchId, String(chunk.id), domain, sourceId, null, 'conflict', null);
+            conflictCount++;
+          } else throw error;
+        }
+      }
+      await client.query(
+        'UPDATE memory_import_chunks SET status = $4, accepted_count = $5, skipped_count = $6, ' +
+        'conflict_count = $7, applied_at = NOW(), updated_at = NOW() ' +
+        'WHERE id = $1 AND owner_id = $2 AND channel_id = $3',
+        [chunk.id, ownerId, channel.id, 'applied', acceptedCount, skippedCount, conflictCount],
+      );
+      await client.query(
+        'UPDATE memory_import_batches SET status = $4, ' +
+        'accepted_count = (SELECT COALESCE(SUM(accepted_count), 0) FROM memory_import_chunks WHERE batch_id = $3), ' +
+        'skipped_count = (SELECT COALESCE(SUM(skipped_count), 0) FROM memory_import_chunks WHERE batch_id = $3), ' +
+        'conflict_count = (SELECT COALESCE(SUM(conflict_count), 0) FROM memory_import_chunks WHERE batch_id = $3), ' +
+        'applied_chunk_count = (SELECT COUNT(*) FROM memory_import_chunks WHERE batch_id = $3 AND status = $5), updated_at = NOW() ' +
+        'WHERE id = $3 AND owner_id = $1 AND channel_id = $2',
+        [ownerId, channel.id, batchId, 'applying', 'applied'],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof MemoryImportServiceError) throw error;
+      throw new MemoryImportServiceError('database_unavailable');
+    } finally {
+      client.release();
+    }
+  }
+
+  private async insertOperation(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string,
+    chunkId: string, domain: MemoryImportDomain, sourceId: string, targetId: string | null,
+    action: 'inserted' | 'skipped' | 'conflict', fingerprint: string | null,
+  ): Promise<void> {
+    await client.query(
+      "INSERT INTO memory_import_operations " +
+      "(owner_id, channel_id, batch_id, chunk_id, domain, source_record_id, target_record_id, action, " +
+      "resulting_hash, applied_at, rollback_state) " +
+      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, " +
+      "CASE WHEN $8 = 'inserted' THEN NOW() ELSE NULL END, " +
+      "CASE WHEN $8 = 'inserted' THEN 'pending' ELSE 'not_required' END)",
+      [ownerId, channelId, batchId, chunkId, domain, sourceId, targetId, action, fingerprint],
+    );
+  }
+
+  private async insertImportedRecord(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string,
+    domain: MemoryImportDomain, sourceId: string, raw: unknown,
+  ): Promise<{ targetId: string; fingerprint: string } | null> {
+    if (!isRecord(raw)) return null;
+    const sourceHash = memoryImportChecksum(raw);
+    const provenance = JSON.stringify({
+      source: 'indexeddb_import', sourceHash, importedFromId: sourceId, importBatchId: batchId,
+    });
+    let row: Record<string, unknown> | undefined;
+    if (domain === 'memories') {
+      const notes = await client.query(
+        'SELECT golden_memory_id FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 LIMIT 1',
+        [ownerId, channelId],
+      );
+      const isGolden = notes.rows[0]?.golden_memory_id === sourceId;
+      const subjectInput = String(raw.subject ?? 'chat_general');
+      const subject = subjectInput === 'viewer' ? 'chatter' :
+        ['streamer', 'chatter', 'chat_general', 'bot_self'].includes(subjectInput) ? subjectInput : 'chat_general';
+      const memoryType = ['fact', 'trait', 'story', 'event', 'preference', 'opinion', 'milestone'].includes(String(raw.type))
+        ? String(raw.type) : 'fact';
+      const sourceType = ['manual', 'chat', 'audio', 'visual', 'inferred', 'director', 'transcript', 'episode', 'import', 'system'].includes(String(raw.source))
+        ? String(raw.source) : 'chat';
+      const result = await client.query(
+        'INSERT INTO durable_memories ' +
+        '(owner_id, channel_id, kind, memory_type, subject, subject_user_id, subject_login, content, context, summary, ' +
+        'tags, strength, confidence, is_verified, is_pinned, source_type, source_id, provenance, reference_count, ' +
+        'last_referenced_at, last_decayed_at, expires_at, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20, $21, $22, $23) ' +
+        'RETURNING *',
+        [
+          ownerId, channelId, isGolden ? 'golden' : 'long_term', memoryType, subject,
+          raw.subjectUsername ?? null, raw.content, raw.context ?? '', raw.summary ?? '',
+          legacyTextArray(raw.tags, 50, 80), legacyNumber(raw.strength, 0.5), legacyNumber(raw.confidence, 0.65),
+          legacyBoolean(raw.isVerified), isGolden || legacyBoolean(raw.isPinned), sourceType,
+          sourceId, provenance, Math.max(0, Math.floor(legacyNumber(raw.referenceCount, 0, 0, 1_000_000))),
+          legacyDate(raw.lastReferencedAt), legacyDate(raw.lastDecayedAt), legacyDate(raw.expiresAt), sourceId, batchId,
+        ],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    } else if (domain === 'profiles') {
+      const username = String(raw.username).trim();
+      const syntheticId = typeof raw.twitchUserId === 'string' && raw.twitchUserId.trim()
+        ? raw.twitchUserId.trim().slice(0, 64)
+        : 'legacy:' + createHash('sha256').update(username.toLowerCase()).digest('hex').slice(0, 40);
+      const history = Array.isArray(raw.interactionHistory) ? raw.interactionHistory.map((entry) => ({
+        timestamp: legacyDate((entry as Record<string, unknown>).timestamp)?.toISOString() ?? new Date(0).toISOString(),
+        type: String((entry as Record<string, unknown>).type ?? '').slice(0, 40),
+        summary: String((entry as Record<string, unknown>).summary ?? '').slice(0, 500),
+      })) : [];
+      const result = await client.query(
+        'INSERT INTO durable_user_profiles ' +
+        '(owner_id, channel_id, twitch_user_id, username, display_name, first_seen_at, last_seen_at, total_messages, messages_this_session, ' +
+        'relationship, rapport_score, traits, interests, known_facts, shared_jokes, interaction_history, notes, is_vip, is_blocked, provenance, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19::jsonb, $20, $21) ' +
+        'RETURNING *',
+        [
+          ownerId, channelId, syntheticId, username, String(raw.displayName ?? username).slice(0, 100),
+          legacyMillisToDate(raw.firstSeenAt), legacyMillisToDate(raw.lastSeenAt),
+          Math.max(0, Math.floor(legacyNumber(raw.totalMessages, 0, 0, 2_000_000_000))),
+          ['stranger', 'acquaintance', 'regular', 'friend', 'inner_circle'].includes(String(raw.relationship)) ? raw.relationship : 'stranger',
+          legacyNumber(raw.rapportScore, 50, 0, 100), legacyTextArray(raw.traits, 30, 80),
+          legacyTextArray(raw.interests, 30, 100), legacyTextArray(raw.knownFacts, 30, 500),
+          legacyTextArray(raw.sharedJokes, 30, 500), JSON.stringify(history),
+          boundedText(raw.notes, 4_000) ?? '', legacyBoolean(raw.isVip), legacyBoolean(raw.isBlocked),
+          provenance, sourceId, batchId,
+        ],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    } else if (domain === 'jokes') {
+      const result = await client.query(
+        'INSERT INTO durable_inside_jokes ' +
+        '(owner_id, channel_id, origin, origin_timestamp, punchline, context, participants, variations, strength, usage_count, status, ' +
+        'provenance, last_used_at, last_decayed_at, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16) RETURNING *',
+        [
+          ownerId, channelId, boundedText(raw.origin, 500) ?? '',
+          legacyMillisToDate(raw.originTimestamp), String(raw.punchline), boundedText(raw.context, 2_000) ?? '',
+          legacyTextArray(raw.participants, 30, 100),
+          JSON.stringify(Array.isArray(raw.variations) ? raw.variations.map((entry) => ({
+            text: String((entry as Record<string, unknown>).text).slice(0, 1_000),
+            timestamp: legacyMillisToDate((entry as Record<string, unknown>).timestamp)?.toISOString() ?? new Date(0).toISOString(),
+          })) : []),
+          legacyNumber(raw.strength, 0.5), Math.max(0, Math.floor(legacyNumber(raw.usageCount, 0, 0, 2_000_000_000))),
+          ['active', 'fading', 'retired'].includes(String(raw.status)) ? raw.status : 'active',
+          provenance, legacyMillisToDate(raw.lastUsedAt), legacyMillisToDate(raw.lastDecayedAt), sourceId, batchId,
+        ],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    } else if (domain === 'personality') {
+      const result = await client.query(
+        'INSERT INTO durable_personality_states ' +
+        '(owner_id, channel_id, state, state_version, import_batch_id, provenance, updated_at) ' +
+        'VALUES ($1, $2, $3::jsonb, 1, $4, $5::jsonb, NOW()) RETURNING state',
+        [ownerId, channelId, JSON.stringify(raw), batchId, provenance],
+      );
+      row = { state: result.rows[0]?.state };
+    } else if (domain === 'episodes') {
+      const started = legacyMillisToDate(raw.startedAt);
+      const ended = legacyMillisToDate(raw.endedAt);
+      if (!started || !ended || ended < started) return null;
+      const participants = Array.isArray(raw.participants) ? raw.participants.map((entry) => ({
+        type: ['streamer', 'viewer', 'bot', 'system'].includes(String((entry as Record<string, unknown>).type))
+          ? (entry as Record<string, unknown>).type : 'system',
+        displayName: String((entry as Record<string, unknown>).displayName ?? '').slice(0, 100),
+      })) : [];
+      const result = await client.query(
+        'INSERT INTO durable_episodes ' +
+        '(owner_id, channel_id, session_key, title, summary, topics, participants, kind, started_at, ended_at, significance, confidence, ' +
+        'human_evidence, streamer_involved, agent_role, evidence_moment_ids, evidence_lines, related_episode_ids, event_data, is_pinned, retention, state, provenance, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19::jsonb, $20, $21, $22, $23::jsonb, $24, $25) RETURNING *',
+        [
+          ownerId, channelId, boundedText(raw.sessionId, 200) ?? null,
+          String(raw.title).slice(0, 300), String(raw.summary).slice(0, 4_000),
+          legacyTextArray(raw.topics, 30, 100), JSON.stringify(participants),
+          ['conversation', 'shared_joke', 'milestone', 'conflict', 'achievement', 'callback', 'stream_event', 'relationship', 'agent_interaction', 'other'].includes(String(raw.kind)) ? raw.kind : 'other',
+          started, ended, legacyNumber(raw.significance, 0.5), legacyNumber(raw.confidence, 0.65),
+          raw.humanEvidence !== false, legacyBoolean(raw.streamerInvolved),
+          raw.agentRole == null ? null : JSON.stringify(raw.agentRole),
+          legacyTextArray(raw.evidenceMomentIds, 100, 200), legacyTextArray(raw.evidenceLines, 100, 500),
+          legacyTextArray(raw.relatedEpisodeIds, 100, 200), raw.eventData == null ? null : JSON.stringify(raw.eventData),
+          legacyBoolean(raw.pinned), raw.retention === 'session' ? 'session' : 'persistent',
+          ['open', 'retained', 'compacted', 'archived'].includes(String(raw.state)) ? raw.state : 'retained',
+          provenance, sourceId, batchId,
+        ],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    } else if (domain === 'channel_notes') {
+      const pinned = (raw.pinnedMemories as Array<Record<string, unknown>>).map((item) => ({
+        id: item.id, type: item.type, content: item.content, label: item.label,
+        timestamp: item.timestamp,
+      }));
+      const result = await client.query(
+        'INSERT INTO durable_channel_memory_notes ' +
+        '(owner_id, channel_id, long_term_memory, pinned_memories, golden_memory_id, provenance, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8) RETURNING *',
+        [
+          ownerId, channelId, boundedText(raw.longTermMemory, 20_000) ?? '',
+          JSON.stringify(pinned), raw.goldenMemoryId ?? null, provenance, sourceId, batchId,
+        ],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    } else if (domain === 'links') {
+      const source = await client.query(
+        'SELECT id FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1',
+        [ownerId, channelId, raw.sourceMemoryId],
+      );
+      const target = await client.query(
+        'SELECT id FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1',
+        [ownerId, channelId, raw.targetMemoryId],
+      );
+      if (!source.rows[0] || !target.rows[0]) return null;
+      const result = await client.query(
+        'INSERT INTO durable_memory_links ' +
+        '(owner_id, channel_id, source_memory_id, target_memory_id, relation, imported_from_id, import_batch_id) ' +
+        'VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+        [ownerId, channelId, source.rows[0].id, target.rows[0].id, raw.relation, sourceId, batchId],
+      );
+      row = result.rows[0] as Record<string, unknown> | undefined;
+    }
+    if (!row) return null;
+    const targetId = domain === 'personality' ? 'personality' : domain === 'channel_notes' ? channelId : String(row.id);
+    return { targetId, fingerprint: fingerprintImportRow(domain, row) };
+  }
+
+  async verifyImport(ownerId: string, importId: string): Promise<MemoryImportReadModel> {
+    if (!UUID_PATTERN.test(importId)) throw new MemoryImportServiceError('invalid_manifest');
+    const channel = await this.resolveChannel(ownerId);
+    const result = await this.options.pool.query(
+      'SELECT id, domain, expected_chunk_count, applied_chunk_count, status FROM memory_import_batches ' +
+      'WHERE owner_id = $1 AND channel_id = $2 AND import_id = $3 ORDER BY domain ASC',
+      [ownerId, channel.id, importId.toLowerCase()],
+    );
+    if (!result.rows.length) throw new MemoryImportServiceError('import_not_found');
+    for (const batch of result.rows) {
+      if (Number(batch.expected_chunk_count) !== Number(batch.applied_chunk_count) ||
+          (batch.status !== 'verifying' && batch.status !== 'completed')) {
+        throw new MemoryImportServiceError('chunk_incomplete');
+      }
+      const ops = await this.options.pool.query(
+        "SELECT id, domain, target_record_id, resulting_hash FROM memory_import_operations " +
+        "WHERE owner_id = $1 AND channel_id = $2 AND batch_id = $3 AND action = 'inserted' AND rollback_state = 'pending'",
+        [ownerId, channel.id, batch.id],
+      );
+      for (const operation of ops.rows) {
+        const current = await this.loadImportedRow(
+          ownerId, channel.id, String(batch.id), String(operation.domain), String(operation.target_record_id),
+        );
+        const valid = current !== null &&
+          fingerprintImportRow(operation.domain as MemoryImportDomain, current) === operation.resulting_hash;
+        if (!valid) {
+          await this.options.pool.query(
+            "UPDATE memory_import_operations SET rollback_state = 'conflict', " +
+            "rollback_conflict_code = 'destination_changed_before_verify', updated_at = NOW() " +
+            "WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND rollback_state = 'pending'",
+            [operation.id, ownerId, channel.id],
+          );
+        }
+      }
+      const counts = await this.options.pool.query(
+        "SELECT COUNT(*) FILTER (WHERE action = 'inserted')::int AS accepted, " +
+        "COUNT(*) FILTER (WHERE action = 'skipped')::int AS skipped, " +
+        "COUNT(*) FILTER (WHERE action = 'conflict')::int AS conflicts " +
+        "FROM memory_import_operations WHERE owner_id = $1 AND channel_id = $2 AND batch_id = $3",
+        [ownerId, channel.id, batch.id],
+      );
+      await this.options.pool.query(
+        "UPDATE memory_import_batches SET status = 'completed', verified_at = NOW(), " +
+        "accepted_count = $4, skipped_count = $5, conflict_count = $6, updated_at = NOW() " +
+        "WHERE id = $3 AND owner_id = $1 AND channel_id = $2",
+        [ownerId, channel.id, batch.id,
+          Number(counts.rows[0]?.accepted ?? 0), Number(counts.rows[0]?.skipped ?? 0),
+          Number(counts.rows[0]?.conflicts ?? 0)],
+      );
+    }
+    return this.readImport(ownerId, importId);
+  }
+
+  async rollbackImport(ownerId: string, importId: string): Promise<MemoryImportReadModel> {
+    if (!UUID_PATTERN.test(importId)) throw new MemoryImportServiceError('invalid_manifest');
+    const channel = await this.resolveChannel(ownerId);
+    const batches = await this.options.pool.query(
+      'SELECT id, domain FROM memory_import_batches WHERE owner_id = $1 AND channel_id = $2 AND import_id = $3 ORDER BY domain ASC',
+      [ownerId, channel.id, importId.toLowerCase()],
+    );
+    if (!batches.rows.length) throw new MemoryImportServiceError('import_not_found');
+    const priority: Record<string, number> = {
+      links: 0, episodes: 1, jokes: 2, profiles: 3, memories: 4, channel_notes: 5, personality: 6,
+    };
+    const ordered = [...batches.rows].sort((a, b) => priority[String(a.domain)] - priority[String(b.domain)]);
+    for (const batch of ordered) {
+      const operations = await this.options.pool.query(
+        "SELECT id, domain, target_record_id, resulting_hash FROM memory_import_operations " +
+        "WHERE owner_id = $1 AND channel_id = $2 AND batch_id = $3 AND action = 'inserted' AND rollback_state = 'pending' " +
+        "ORDER BY created_at DESC, id DESC",
+        [ownerId, channel.id, batch.id],
+      );
+      for (const operation of operations.rows) {
+        const rolledBack = await this.rollbackOne(
+          ownerId, channel.id, String(batch.id), String(operation.id), String(operation.domain),
+          String(operation.target_record_id), String(operation.resulting_hash),
+        );
+        void rolledBack;
+      }
+      await this.options.pool.query(
+        "UPDATE memory_import_batches SET status = 'rolled_back', rolled_back_at = NOW(), updated_at = NOW() " +
+        "WHERE id = $3 AND owner_id = $1 AND channel_id = $2",
+        [ownerId, channel.id, batch.id],
+      );
+    }
+    return this.readImport(ownerId, importId);
+  }
+
+  private async rollbackOne(
+    ownerId: string, channelId: string, batchId: string, operationId: string,
+    domain: string, targetId: string, expectedHash: string,
+  ): Promise<void> {
+    const client = await this.options.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))",
+        [ownerId, channelId],
+      );
+      const opResult = await client.query(
+        "SELECT rollback_state FROM memory_import_operations " +
+        "WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND batch_id = $4 LIMIT 1 FOR UPDATE",
+        [operationId, ownerId, channelId, batchId],
+      );
+      if (!opResult.rows[0] || opResult.rows[0].rollback_state !== 'pending') {
+        await client.query('COMMIT');
+        return;
+      }
+      const current = await this.loadImportedRowWithClient(
+        client, ownerId, channelId, batchId, domain, targetId,
+      );
+      const currentHash = current ? fingerprintImportRow(domain as MemoryImportDomain, current) : null;
+      if (currentHash === null || currentHash === expectedHash) {
+        const deleted = await this.deleteImportedRowWithClient(
+          client, ownerId, channelId, batchId, domain, targetId,
+        );
+        if (deleted || currentHash === null) {
+          await client.query(
+            "UPDATE memory_import_operations SET rollback_state = 'rolled_back', rolled_back_at = NOW(), updated_at = NOW() " +
+            "WHERE id = $1 AND owner_id = $2 AND channel_id = $3",
+            [operationId, ownerId, channelId],
+          );
+        } else {
+          await this.markRollbackConflict(client, operationId, ownerId, channelId);
+        }
+      } else {
+        await this.markRollbackConflict(client, operationId, ownerId, channelId);
+      }
+      await client.query('COMMIT');
+    } catch {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw new MemoryImportServiceError('database_unavailable');
+    } finally {
+      client.release();
+    }
+  }
+
+  private async markRollbackConflict(client: PoolClient, operationId: string, ownerId: string, channelId: string): Promise<void> {
+    await client.query(
+      "UPDATE memory_import_operations SET rollback_state = 'conflict', rollback_conflict_code = 'destination_modified', updated_at = NOW() " +
+      "WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND rollback_state = 'pending'",
+      [operationId, ownerId, channelId],
+    );
+  }
+
+  private async loadImportedRowWithClient(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string, domainValue: string, targetId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const domain = domainValue as MemoryImportDomain;
+    const statements: Record<string, string> = {
+      memories: 'SELECT * FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      profiles: 'SELECT * FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      jokes: 'SELECT * FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      episodes: 'SELECT * FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      links: 'SELECT * FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      personality: 'SELECT state FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
+      channel_notes: 'SELECT * FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
+    };
+    const sql = statements[domain];
+    if (!sql) return null;
+    const values = domain === 'personality' || domain === 'channel_notes'
+      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
+    const result = await client.query(sql, values);
+    return (result.rows[0] as Record<string, unknown> | undefined) ?? null;
+  }
+
+  private async deleteImportedRowWithClient(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string, domainValue: string, targetId: string,
+  ): Promise<boolean> {
+    const domain = domainValue as MemoryImportDomain;
+    const statements: Record<string, string> = {
+      memories: 'DELETE FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      profiles: 'DELETE FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      jokes: 'DELETE FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      episodes: 'DELETE FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      links: 'DELETE FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      personality: 'DELETE FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
+      channel_notes: 'DELETE FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
+    };
+    const sql = statements[domain];
+    if (!sql) return false;
+    const values = domain === 'personality' || domain === 'channel_notes'
+      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
+    const result = await client.query(sql, values);
+    return result.rowCount === 1;
+  }
+
+  async exportDomain(
+    ownerId: string, domainValue: string, cursor: string | undefined, requestedLimit: number,
+  ): Promise<Record<string, unknown>> {
+    if (!DOMAINS.includes(domainValue as MemoryImportDomain) ||
+        (cursor !== undefined && !UUID_PATTERN.test(cursor)) ||
+        !Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) {
+      throw new MemoryImportServiceError('invalid_manifest');
+    }
+    const domain = domainValue as MemoryImportDomain;
+    const channel = await this.resolveChannel(ownerId);
+    const limit = requestedLimit + 1;
+    let rawRows: Array<Record<string, unknown>> = [];
+    if (domain === 'memories') {
+      const result = await this.options.pool.query(
+        'SELECT id, COALESCE(imported_from_id, id::text) AS source_id, kind, memory_type, subject, subject_user_id, subject_login, ' +
+        'content, context, summary, tags, strength, confidence, is_verified, is_pinned, status, source_type, reference_count, ' +
+        'last_referenced_at, last_decayed_at, expires_at, created_at, updated_at FROM durable_memories ' +
+        'WHERE owner_id = $1 AND channel_id = $2 AND ($3::uuid IS NULL OR id > $3::uuid) ORDER BY id ASC LIMIT $4',
+        [ownerId, channel.id, cursor ?? null, limit],
+      );
+      rawRows = result.rows;
+    } else if (domain === 'profiles') {
+      const result = await this.options.pool.query(
+        'SELECT id, COALESCE(imported_from_id, username) AS source_id, username, display_name, first_seen_at, last_seen_at, ' +
+        'total_messages, relationship, traits, interests, known_facts, shared_jokes, interaction_history, notes, is_vip, rapport_score, is_blocked ' +
+        'FROM durable_user_profiles WHERE owner_id = $1 AND channel_id = $2 AND ($3::uuid IS NULL OR id > $3::uuid) ORDER BY id ASC LIMIT $4',
+        [ownerId, channel.id, cursor ?? null, limit],
+      );
+      rawRows = result.rows;
+    } else if (domain === 'jokes') {
+      const result = await this.options.pool.query(
+        'SELECT id, COALESCE(imported_from_id, id::text) AS source_id, origin, origin_timestamp, punchline, context, participants, variations, ' +
+        'strength, usage_count, status, last_used_at, last_decayed_at, created_at, updated_at FROM durable_inside_jokes ' +
+        'WHERE owner_id = $1 AND channel_id = $2 AND ($3::uuid IS NULL OR id > $3::uuid) ORDER BY id ASC LIMIT $4',
+        [ownerId, channel.id, cursor ?? null, limit],
+      );
+      rawRows = result.rows;
+    } else if (domain === 'episodes') {
+      const result = await this.options.pool.query(
+        'SELECT id, COALESCE(imported_from_id, id::text) AS source_id, session_key, title, summary, topics, participants, kind, ' +
+        'started_at, ended_at, significance, confidence, human_evidence, streamer_involved, agent_role, evidence_moment_ids, evidence_lines, ' +
+        'related_episode_ids, event_data, is_pinned, retention, state, provenance, recall_count FROM durable_episodes ' +
+        'WHERE owner_id = $1 AND channel_id = $2 AND ($3::uuid IS NULL OR id > $3::uuid) ORDER BY id ASC LIMIT $4',
+        [ownerId, channel.id, cursor ?? null, limit],
+      );
+      rawRows = result.rows;
+    } else if (domain === 'personality') {
+      const result = await this.options.pool.query(
+        'SELECT 0::int AS _order, state FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 LIMIT 1',
+        [ownerId, channel.id],
+      );
+      rawRows = result.rows;
+    } else if (domain === 'channel_notes') {
+      const result = await this.options.pool.query(
+        'SELECT 0::int AS _order, long_term_memory, pinned_memories, golden_memory_id FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 LIMIT 1',
+        [ownerId, channel.id],
+      );
+      rawRows = result.rows;
+    } else {
+      const result = await this.options.pool.query(
+        'SELECT link.id, COALESCE(link.imported_from_id, link.id::text) AS source_id, ' +
+        'source.imported_from_id AS source_memory_id, target.imported_from_id AS target_memory_id, link.relation ' +
+        'FROM durable_memory_links AS link JOIN durable_memories AS source ON source.id = link.source_memory_id ' +
+        'JOIN durable_memories AS target ON target.id = link.target_memory_id ' +
+        'WHERE link.owner_id = $1 AND link.channel_id = $2 AND ($3::uuid IS NULL OR link.id > $3::uuid) ORDER BY link.id ASC LIMIT $4',
+        [ownerId, channel.id, cursor ?? null, limit],
+      );
+      rawRows = result.rows;
+    }
+    const hasMore = rawRows.length > requestedLimit;
+    const pageRows = hasMore ? rawRows.slice(0, requestedLimit) : rawRows;
+    const records = pageRows.map((row) => {
+      if (domain === 'memories') return {
+        id: row.source_id, type: row.memory_type, subject: row.subject,
+        ...(row.subject_login ? { subjectUsername: row.subject_login } : {}),
+        content: row.content, context: row.context, summary: row.summary, tags: row.tags,
+        strength: Number(row.strength), confidence: Number(row.confidence), isVerified: row.is_verified,
+        isPinned: row.is_pinned, source: row.source_type, referenceCount: row.reference_count,
+        lastReferencedAt: row.last_referenced_at ? new Date(row.last_referenced_at as Date).getTime() : null,
+        lastDecayedAt: row.last_decayed_at ? new Date(row.last_decayed_at as Date).getTime() : null,
+        expiresAt: row.expires_at ? new Date(row.expires_at as Date).getTime() : null,
+        createdAt: new Date(row.created_at as Date).getTime(), updatedAt: new Date(row.updated_at as Date).getTime(),
+      };
+      if (domain === 'profiles') return {
+        username: row.source_id, displayName: row.display_name,
+        firstSeenAt: row.first_seen_at ? new Date(row.first_seen_at as Date).getTime() : 0,
+        lastSeenAt: row.last_seen_at ? new Date(row.last_seen_at as Date).getTime() : 0,
+        totalMessages: row.total_messages, relationship: row.relationship,
+        traits: row.traits, interests: row.interests, knownFacts: row.known_facts,
+        sharedJokes: row.shared_jokes, interactionHistory: row.interaction_history,
+        notes: row.notes, isVip: row.is_vip, rapportScore: Number(row.rapport_score), isBlocked: row.is_blocked,
+      };
+      if (domain === 'jokes') return {
+        id: row.source_id, origin: row.origin,
+        originTimestamp: row.origin_timestamp ? new Date(row.origin_timestamp as Date).getTime() : null,
+        punchline: row.punchline, context: row.context, participants: row.participants,
+        variations: row.variations, strength: Number(row.strength), usageCount: row.usage_count,
+        status: row.status, lastUsedAt: row.last_used_at ? new Date(row.last_used_at as Date).getTime() : null,
+        lastDecayedAt: row.last_decayed_at ? new Date(row.last_decayed_at as Date).getTime() : null,
+      };
+      if (domain === 'episodes') return {
+        id: row.source_id, sessionId: row.session_key, title: row.title, summary: row.summary,
+        topics: row.topics, participants: row.participants, kind: row.kind,
+        startedAt: new Date(row.started_at as Date).getTime(), endedAt: new Date(row.ended_at as Date).getTime(),
+        significance: Number(row.significance), confidence: Number(row.confidence),
+        humanEvidence: row.human_evidence, streamerInvolved: row.streamer_involved, agentRole: row.agent_role,
+        evidenceMomentIds: row.evidence_moment_ids, evidenceLines: row.evidence_lines,
+        relatedEpisodeIds: row.related_episode_ids, eventData: row.event_data, pinned: row.is_pinned,
+        retention: row.retention, state: row.state, recallCount: row.recall_count,
+      };
+      if (domain === 'personality') return isRecord(row.state) ? row.state : {};
+      if (domain === 'channel_notes') return {
+        longTermMemory: row.long_term_memory,
+        pinnedMemories: Array.isArray(row.pinned_memories) ? (row.pinned_memories as Array<Record<string, unknown>>)
+          .map(({ id, type, content, label, timestamp }) => ({ id, type, content, label, timestamp })) : [],
+        goldenMemoryId: row.golden_memory_id,
+      };
+      return { id: row.source_id, sourceMemoryId: row.source_memory_id, targetMemoryId: row.target_memory_id, relation: row.relation };
+    });
+    const nextCursor = hasMore ? String(pageRows[pageRows.length - 1]!.id) : null;
+    return { schemaVersion: 1, domain, channel: channel.login, records, nextCursor };
+  }
+
+  private async loadImportedRowWithClient(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string,
+    domainValue: string, targetId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const domain = domainValue as MemoryImportDomain;
+    const statements: Record<string, string> = {
+      memories: 'SELECT * FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      profiles: 'SELECT * FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      jokes: 'SELECT * FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      episodes: 'SELECT * FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      links: 'SELECT * FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4 LIMIT 1 FOR UPDATE',
+      personality: 'SELECT state FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
+      channel_notes: 'SELECT * FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3 LIMIT 1 FOR UPDATE',
+    };
+    const sql = statements[domain];
+    if (!sql) return null;
+    const values = domain === 'personality' || domain === 'channel_notes'
+      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
+    const result = await client.query(sql, values);
+    return (result.rows[0] as Record<string, unknown> | undefined) ?? null;
+  }
+
+  private async deleteImportedRowWithClient(
+    client: PoolClient, ownerId: string, channelId: string, batchId: string,
+    domainValue: string, targetId: string,
+  ): Promise<boolean> {
+    const domain = domainValue as MemoryImportDomain;
+    const statements: Record<string, string> = {
+      memories: 'DELETE FROM durable_memories WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      profiles: 'DELETE FROM durable_user_profiles WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      jokes: 'DELETE FROM durable_inside_jokes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      episodes: 'DELETE FROM durable_episodes WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      links: 'DELETE FROM durable_memory_links WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND import_batch_id = $4',
+      personality: 'DELETE FROM durable_personality_states WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
+      channel_notes: 'DELETE FROM durable_channel_memory_notes WHERE owner_id = $1 AND channel_id = $2 AND import_batch_id = $3',
+    };
+    const sql = statements[domain];
+    if (!sql) return false;
+    const values = domain === 'personality' || domain === 'channel_notes'
+      ? [ownerId, channelId, batchId] : [targetId, ownerId, channelId, batchId];
+    const result = await client.query(sql, values);
+    return result.rowCount === 1;
+  }
+
   private async findExisting(
     ownerId: string,
     channelId: string,
     domain: MemoryImportDomain,
     sourceId: string,
     record: unknown,
+    client?: PoolClient,
   ): Promise<'none' | 'same' | 'conflict'> {
     let queryText: string | null = null;
     let values: unknown[] = [ownerId, channelId, sourceId];
     if (domain === 'memories') queryText = 'SELECT provenance FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1';
     if (domain === 'profiles') {
       queryText = 'SELECT provenance FROM durable_user_profiles WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1';
-      const natural = await this.options.pool.query(
-        'SELECT provenance FROM durable_user_profiles WHERE owner_id = $1 AND channel_id = $2 AND lower(username) = lower($3) LIMIT 1',
-        [ownerId, channelId, sourceId],
-      );
-      if (natural.rows[0]) return 'conflict';
     }
     if (domain === 'jokes') queryText = 'SELECT provenance FROM durable_inside_jokes WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1';
     if (domain === 'episodes') queryText = 'SELECT provenance FROM durable_episodes WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3 LIMIT 1';
@@ -588,11 +1346,30 @@ export class DurableMemoryImportService {
       values = [ownerId, channelId];
     }
     if (!queryText) return 'none';
-    const result = await this.options.pool.query(queryText, values);
+    const query = client ? client.query.bind(client) : this.options.pool.query.bind(this.options.pool);
+    const result = await query(queryText, values);
     const row = result.rows[0];
-    if (!row) return 'none';
-    const provenance = isRecord(row.provenance) ? row.provenance : {};
-    const sourceHash = memoryImportChecksum(record);
-    return provenance.sourceHash === sourceHash ? 'same' : 'conflict';
+    if (row) {
+      const provenance = isRecord(row.provenance) ? row.provenance : {};
+      const sourceHash = memoryImportChecksum(record);
+      return provenance.sourceHash === sourceHash ? 'same' : 'conflict';
+    }
+    if (domain === 'profiles') {
+      const natural = await query(
+        'SELECT id FROM durable_user_profiles WHERE owner_id = $1 AND channel_id = $2 AND lower(username) = lower($3) LIMIT 1',
+        [ownerId, channelId, sourceId],
+      );
+      if (natural.rows[0]) return 'conflict';
+    }
+    if (domain === 'links' && isRecord(record)) {
+      const natural = await query(
+        'SELECT id FROM durable_memory_links WHERE owner_id = $1 AND channel_id = $2 AND ' +
+        'source_memory_id = (SELECT id FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $3) AND ' +
+        'target_memory_id = (SELECT id FROM durable_memories WHERE owner_id = $1 AND channel_id = $2 AND imported_from_id = $4) AND relation = $5 LIMIT 1',
+        [ownerId, channelId, record.sourceMemoryId, record.targetMemoryId, record.relation],
+      );
+      if (natural.rows[0]) return 'conflict';
+    }
+    return 'none';
   }
 }
