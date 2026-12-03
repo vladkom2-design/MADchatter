@@ -12,6 +12,9 @@ import {
 import { ChannelContextAssembler } from './channelContextAssembler.js';
 import { PostgresOutboxDispatcher, type OutboxDispatchBatchResult, type OutboxDispatchContext, type OutboxDispatchEvent } from './outboxDispatcher.js';
 import { ResponseDecisionRepository, ResponsePolicyApplicationService } from './responsePolicy.js';
+import { PostgresDurableMemoryRepository } from './durableMemoryRepository.js';
+import { PostgresDurableMemoryDomainRepository } from './durableMemoryDomainRepository.js';
+import { DurableMemoryRetrievalService } from './durableMemoryRetrieval.js';
 
 const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
 const CONSUMER_NAME = 'madchatter:channel-decision:v1';
@@ -78,6 +81,7 @@ export class ChannelDecisionOutboxConsumer {
   private readonly dispatcher: PostgresOutboxDispatcher;
   private readonly assembler: ChannelContextAssembler;
   private readonly application: ResponsePolicyApplicationService;
+  private readonly memoryRetrieval: DurableMemoryRetrievalService;
   private readonly maxEventAgeMs: number;
   private inFlight: Promise<OutboxDispatchBatchResult> | null = null;
   private lastBatch: OutboxDispatchBatchResult | null = null;
@@ -107,6 +111,10 @@ export class ChannelDecisionOutboxConsumer {
       retryMaxMs: 30_000,
     });
     this.assembler = new ChannelContextAssembler(options.pool);
+    this.memoryRetrieval = new DurableMemoryRetrievalService(
+      new PostgresDurableMemoryRepository(options.pool),
+      new PostgresDurableMemoryDomainRepository(options.pool),
+    );
     const decisions = new ResponseDecisionRepository(options.pool, {
       workerId,
       // Local decision and paid generation run sequentially under separate bounded timeouts.
@@ -213,6 +221,39 @@ export class ChannelDecisionOutboxConsumer {
         context.streamMedia = { transcript: [] };
       }
     }
+    // Durable memory is retrieved only for an enabled, authorized channel. It is
+    // a bounded text-only context block; owner IDs and database records are never
+    // serialized into either model request. Transcript is a transient query signal.
+    if (context.ai.enabled && context.bot.authorizationStatus === 'active' &&
+        context.session.chatStatus === 'connected' && !context.participation.globalStop &&
+        context.event.currentMessage.role !== 'bot') {
+      const retrieval = await this.memoryRetrieval.retrieve(context.ownerId, context.channel.id, {
+        recentMessages: context.recentChat
+          .filter((message) => message.role !== 'bot')
+          .map((message) => ({ userId: message.userId, login: message.login, text: message.text })),
+        transcriptText: context.streamMedia?.transcript.map((segment) => segment.text).join(' ').slice(-1_000),
+        streamTitle: context.streamMetadata.title ?? context.streamMetadata.channelTitle ?? '',
+        streamCategory: context.streamMetadata.category ?? context.streamMetadata.channelCategory ?? '',
+        activeTopics: [
+          ...context.streamMetadata.tags.slice(0, 8),
+          ...context.streamMetadata.channelTags.slice(0, 4),
+        ],
+        sessionKey: context.session.id,
+        tokenBudget: 1_200,
+      });
+      context.memory = {
+        schemaVersion: 1,
+        contextBlock: retrieval.contextBlock,
+        estimatedTokens: retrieval.estimatedTokens,
+        counts: {
+          memories: retrieval.memories.length,
+          profiles: retrieval.profiles.length,
+          jokes: retrieval.jokes.length,
+          episodes: retrieval.episodes.length,
+        },
+      };
+    }
+
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(dispatchContext.claimToken) || !/^[1-9][0-9]*$/.test(dispatchContext.leaseEpoch)) {
       throw new Error('Invalid application delivery claim identity');
     }
