@@ -83,3 +83,24 @@ test('memory domain links are written with owner and channel scope', async () =>
   assert.match(calls[1]!.sql, /INSERT INTO durable_memory_links/);
   assert.deepEqual(calls[1]!.values, ['owner-a', 'channel-a', 'memory-1', 'memory-2', 'supports']);
 });
+
+test('memory domain repository normalizes PostgreSQL numeric columns for retrieval', async () => {
+  const repository = new PostgresDurableMemoryDomainRepository(fakePool((sql) => {
+    if (sql.includes('FROM channels AS channel')) return scopeOk;
+    if (sql.includes('FROM durable_user_profiles')) {
+      return { rows: [{ username: 'viewer', rapportScore: '73.50' }], rowCount: 1 };
+    }
+    if (sql.includes('FROM durable_episodes')) {
+      return { rows: [{ title: 'raid', significance: '0.875', confidence: '0.925' }], rowCount: 1 };
+    }
+    throw new Error('unexpected query');
+  }));
+
+  const profiles = await repository.listProfiles('owner-a', 'channel-a');
+  const episodes = await repository.listEpisodes('owner-a', 'channel-a', 'session-a');
+  assert.equal(profiles[0]?.rapportScore, 73.5);
+  assert.equal(typeof profiles[0]?.rapportScore, 'number');
+  assert.equal(episodes[0]?.significance, 0.875);
+  assert.equal(episodes[0]?.confidence, 0.925);
+  assert.equal(typeof episodes[0]?.significance, 'number');
+});
