@@ -20,6 +20,7 @@ export interface ChannelExportEntry {
     profiles: UserProfile[];
     jokes: InsideJoke[];
     personality: PersonalityState | undefined;
+    links?: unknown[];
   };
 }
 
@@ -131,6 +132,9 @@ export function parseUnifiedExport(json: string): ParseResult {
     }
     if (typeof entry.autoMemory !== "object" || entry.autoMemory === null) {
       return { ok: false, error: `Channel "${entry.channel}" has invalid 'autoMemory' data.` };
+    }
+    if (entry.autoMemory.links !== undefined && !Array.isArray(entry.autoMemory.links)) {
+      return { ok: false, error: `Channel "${entry.channel}" has invalid 'autoMemory.links' data.` };
     }
     if (entry.episodicMemory !== undefined &&
         (typeof entry.episodicMemory !== "object" || entry.episodicMemory === null ||

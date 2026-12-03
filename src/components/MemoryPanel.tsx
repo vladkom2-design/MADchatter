@@ -36,6 +36,21 @@ import {
   deleteAllChannelData,
 } from "../lib/unifiedExport";
 import { listAllSnapshots } from "../lib/channelStore";
+import {
+  buildMemoryImportPlan,
+  uploadMemoryImportPlan,
+  applyMemoryImport,
+  verifyMemoryImport,
+  rollbackMemoryImport,
+  readMemoryImport,
+  exportMemoryDomain,
+  type ImportApiResult,
+} from "../lib/durableMemoryImportClient";
+import {
+  UNIFIED_EXPORT_FORMAT,
+  UNIFIED_EXPORT_VERSION,
+  type UnifiedExportFile,
+} from "../lib/unifiedExport";
 
 export function MemoryPanel() {
   const {
@@ -260,6 +275,35 @@ export function MemoryPanel() {
   // ── Streamer Data section ───────────────────────────────────────
   const [showStreamerData, setShowStreamerData] = useState(false);
   const [streamerList, setStreamerList] = useState<{ channel: string; updatedAt: number | null; memoryCount: number }[]>([]);
+  const [serverImportId, setServerImportId] = useState<string | null>(null);
+  const [serverImportState, setServerImportState] = useState<ImportApiResult | null>(null);
+  const [serverImportBusy, setServerImportBusy] = useState(false);
+  const [serverImportProgress, setServerImportProgress] = useState<string | null>(null);
+  const serverImportStorageKey = `madchatter.server-memory-import.v1:${channel}`;
+
+  useEffect(() => {
+    let active = true;
+    setServerImportId(null);
+    setServerImportState(null);
+    if (!memoryPanelOpen) return () => { active = false; };
+    try {
+      const raw = window.localStorage.getItem(serverImportStorageKey);
+      if (!raw) return () => { active = false; };
+      const saved = JSON.parse(raw) as { importId?: unknown };
+      if (typeof saved.importId !== "string") return () => { active = false; };
+      setServerImportId(saved.importId);
+      void readMemoryImport(saved.importId).then((state) => {
+        if (active) setServerImportState(state);
+      }).catch((error) => {
+        if (active) {
+          console.warn("[MemoryPanel] Previous server import could not be resumed:", error);
+        }
+      });
+    } catch (error) {
+      console.warn("[MemoryPanel] Could not read server import reference:", error);
+    }
+    return () => { active = false; };
+  }, [memoryPanelOpen, serverImportStorageKey]);
 
   const refreshStreamerData = useCallback(async () => {
     try {
@@ -288,6 +332,169 @@ export function MemoryPanel() {
   useEffect(() => {
     if (memoryPanelOpen) refreshStreamerData();
   }, [memoryPanelOpen, refreshStreamerData]);
+
+  const handlePrepareServerImport = useCallback(async () => {
+    setServerImportBusy(true);
+    setServerImportProgress("Reading local IndexedDB…");
+    try {
+      const localFile = await buildSingleChannelExport(channel);
+      const entry = localFile.channels.find((item) => item.channel === channel);
+      if (!entry) throw new Error("Active channel export is unavailable.");
+
+      let savedRef: { importId?: string; idempotencyKey?: string } = {};
+      try {
+        const raw = window.localStorage.getItem(serverImportStorageKey);
+        if (raw) savedRef = JSON.parse(raw) as typeof savedRef;
+      } catch {
+        savedRef = {};
+      }
+
+      const plan = await buildMemoryImportPlan(
+        entry,
+        typeof savedRef.importId === "string" ? savedRef.importId : undefined,
+        typeof savedRef.idempotencyKey === "string" ? savedRef.idempotencyKey : undefined,
+      );
+      const ref = {
+        importId: plan.manifest.importId,
+        idempotencyKey: plan.manifest.idempotencyKey,
+      };
+      // Persist only resume identifiers. The source data remains in IndexedDB.
+      window.localStorage.setItem(serverImportStorageKey, JSON.stringify(ref));
+      setServerImportId(ref.importId);
+      setServerImportProgress("Uploading chunks and verifying checksums…");
+
+      const result = await uploadMemoryImportPlan(plan, (progress) => {
+        setServerImportProgress(
+          `${progress.domain}: ${progress.uploadedChunks}/${progress.totalChunks} chunks`,
+        );
+      });
+      setServerImportState(result);
+      setServerImportProgress(null);
+      toast.success("Server import prepared. Review the preview before applying it.");
+    } catch (error) {
+      setServerImportProgress(null);
+      toast.error(error instanceof Error ? error.message : "Failed to prepare server import");
+      console.error("[MemoryPanel] Server import preparation failed:", error);
+    } finally {
+      setServerImportBusy(false);
+    }
+  }, [channel, serverImportStorageKey]);
+
+  const handleApplyServerImport = useCallback(async () => {
+    if (!serverImportId) return;
+    setServerImportBusy(true);
+    try {
+      const result = await applyMemoryImport(serverImportId);
+      setServerImportState(result);
+      toast.success("Import chunks applied. Verify the destination before treating the transfer as complete.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to apply server import");
+      console.error("[MemoryPanel] Server import apply failed:", error);
+    } finally {
+      setServerImportBusy(false);
+    }
+  }, [serverImportId]);
+
+  const handleVerifyServerImport = useCallback(async () => {
+    if (!serverImportId) return;
+    setServerImportBusy(true);
+    try {
+      const result = await verifyMemoryImport(serverImportId);
+      setServerImportState(result);
+      toast.success("Server import verification completed.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to verify server import");
+      console.error("[MemoryPanel] Server import verification failed:", error);
+    } finally {
+      setServerImportBusy(false);
+    }
+  }, [serverImportId]);
+
+  const handleRollbackServerImport = useCallback(async () => {
+    if (!serverImportId) return;
+    if (!confirm("Roll back records created by this import? Rows changed after import will be preserved and reported as conflicts.")) return;
+    setServerImportBusy(true);
+    try {
+      const result = await rollbackMemoryImport(serverImportId);
+      setServerImportState(result);
+      toast.success("Rollback finished. Changed destination rows were preserved.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to roll back server import");
+      console.error("[MemoryPanel] Server import rollback failed:", error);
+    } finally {
+      setServerImportBusy(false);
+    }
+  }, [serverImportId]);
+
+  const handleNewServerImport = useCallback(() => {
+    if (!confirm("Start a new transfer for this channel? Previous import history remains on the server.")) return;
+    window.localStorage.removeItem(serverImportStorageKey);
+    setServerImportId(null);
+    setServerImportState(null);
+    setServerImportProgress(null);
+  }, [serverImportStorageKey]);
+
+  const handleExportServerMemory = useCallback(async () => {
+    setServerImportBusy(true);
+    try {
+      const [
+        memories,
+        profiles,
+        jokes,
+        personality,
+        episodes,
+        channelNotes,
+        links,
+      ] = await Promise.all([
+        exportMemoryDomain("memories"),
+        exportMemoryDomain("profiles"),
+        exportMemoryDomain("jokes"),
+        exportMemoryDomain("personality"),
+        exportMemoryDomain("episodes"),
+        exportMemoryDomain("channel_notes"),
+        exportMemoryDomain("links"),
+      ]);
+      // Retain local AutoForge activity metadata in the portable wrapper; durable
+      // memory/profile/joke/personality/episode data itself comes from the server.
+      const localFile = await buildSingleChannelExport(channel);
+      const localEntry = localFile.channels.find((item) => item.channel === channel);
+      if (!localEntry) throw new Error("Active channel export is unavailable.");
+      const notes = (channelNotes[0] ?? {}) as Record<string, unknown>;
+      const file: UnifiedExportFile = {
+        format: UNIFIED_EXPORT_FORMAT,
+        version: UNIFIED_EXPORT_VERSION,
+        exportedAt: new Date().toISOString(),
+        exportedBy: "MADchatter server",
+        channels: [{
+          ...localEntry,
+          ltm: {
+            longTermMemory: typeof notes.longTermMemory === "string" ? notes.longTermMemory : "",
+            pinnedMemories: Array.isArray(notes.pinnedMemories)
+              ? notes.pinnedMemories as typeof localEntry.ltm.pinnedMemories
+              : [],
+            goldenMemoryId: typeof notes.goldenMemoryId === "string" ? notes.goldenMemoryId : null,
+          },
+          autoMemory: {
+            memories: memories as typeof localEntry.autoMemory.memories,
+            profiles: profiles as typeof localEntry.autoMemory.profiles,
+            jokes: jokes as typeof localEntry.autoMemory.jokes,
+            personality: (personality[0] ?? undefined) as typeof localEntry.autoMemory.personality,
+            links,
+          },
+          episodicMemory: {
+            episodes: episodes as NonNullable<typeof localEntry.episodicMemory>["episodes"],
+          },
+        }],
+      };
+      downloadUnifiedExport(file);
+      toast.success(`Server memory exported for @${channel}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to export server memory");
+      console.error("[MemoryPanel] Server memory export failed:", error);
+    } finally {
+      setServerImportBusy(false);
+    }
+  }, [channel]);
 
   const handleExportChannel = useCallback(async (ch: string) => {
     try {
@@ -456,6 +663,85 @@ export function MemoryPanel() {
               {streamerList.length === 0 && (
                 <div className="text-[10px] text-gray-600 py-2">No persisted streamers yet.</div>
               )}
+              <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-2 mb-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-cyan-300">Server memory storage</div>
+                    <div className="text-[9px] text-gray-500">Transfer the active channel's local data to PostgreSQL. Local IndexedDB is never cleared.</div>
+                  </div>
+                  <button
+                    onClick={handleExportServerMemory}
+                    disabled={serverImportBusy}
+                    className="shrink-0 px-2 py-1 rounded bg-white/5 text-[9px] text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-40"
+                  >
+                    Export server
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={handlePrepareServerImport}
+                    disabled={serverImportBusy}
+                    className="px-2 py-1 rounded bg-cyan-500/15 text-[9px] font-bold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-40"
+                  >
+                    {serverImportBusy ? "Working…" : serverImportId ? "Resume / refresh preview" : "Prepare local → server"}
+                  </button>
+                  <button
+                    onClick={handleApplyServerImport}
+                    disabled={serverImportBusy || !serverImportState?.batches.some((batch) => ["previewed", "applying"].includes(batch.status))}
+                    className="px-2 py-1 rounded bg-purple-500/15 text-[9px] text-purple-200 hover:bg-purple-500/25 disabled:opacity-30"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    onClick={handleVerifyServerImport}
+                    disabled={serverImportBusy || !serverImportState?.batches.length ||
+                      !serverImportState.batches.every((batch) => ["verifying", "completed"].includes(batch.status))}
+                    className="px-2 py-1 rounded bg-green-500/15 text-[9px] text-green-200 hover:bg-green-500/25 disabled:opacity-30"
+                  >
+                    Verify
+                  </button>
+                  <button
+                    onClick={handleRollbackServerImport}
+                    disabled={serverImportBusy || !serverImportState?.batches.some((batch) =>
+                      ["previewed", "applying", "verifying", "completed"].includes(batch.status))}
+                    className="px-2 py-1 rounded bg-red-500/10 text-[9px] text-red-300 hover:bg-red-500/20 disabled:opacity-30"
+                  >
+                    Rollback
+                  </button>
+                  <button
+                    onClick={handleNewServerImport}
+                    disabled={serverImportBusy || !serverImportId}
+                    className="px-2 py-1 rounded bg-white/5 text-[9px] text-gray-400 hover:text-gray-200 disabled:opacity-30"
+                  >
+                    New transfer
+                  </button>
+                </div>
+                {serverImportProgress && <div className="text-[9px] text-cyan-300">{serverImportProgress}</div>}
+                {serverImportId && (
+                  <div className="text-[9px] text-gray-500 break-all">Import ID: {serverImportId}</div>
+                )}
+                {serverImportState && (
+                  <div className="space-y-1">
+                    {serverImportState.batches.map((batch) => (
+                      <div key={batch.id} className="flex items-center justify-between gap-2 text-[9px]">
+                        <span className="text-gray-400">{batch.domain} · {batch.sourceCount} records</span>
+                        <span className={cn(
+                          "font-bold",
+                          batch.status === "completed" ? "text-green-400" :
+                            batch.status === "rolled_back" ? "text-orange-300" :
+                              batch.status === "failed" ? "text-red-400" : "text-cyan-300",
+                        )}>
+                          {batch.status}
+                          {batch.status === "completed" ? ` · ${batch.acceptedCount} added / ${batch.skippedCount} skipped / ${batch.conflictCount} conflicts` : ""}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="text-[9px] text-gray-500">
+                  Review the preview before Apply. Rollback removes only unchanged rows created by this import; edited rows are preserved.
+                </div>
+              </div>
               {streamerList.map((row) => (
                 <div
                   key={row.channel}
