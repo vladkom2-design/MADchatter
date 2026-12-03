@@ -13,12 +13,12 @@ export interface UnifiedMemoryImportEntry {
     memories?: unknown[];
     profiles?: unknown[];
     jokes?: unknown[];
-    personality?: Record<string, unknown> | null;
+    personality?: unknown;
     links?: unknown[];
   };
   ltm?: {
     longTermMemory?: string;
-    pinnedMemories?: Array<Record<string, unknown>>;
+    pinnedMemories?: unknown[];
     goldenMemoryId?: string | null;
     links?: unknown[];
   };
@@ -37,7 +37,7 @@ export interface ClientImportManifest {
   importId: string;
   idempotencyKey: string;
   sourceDatabase: 'madchatter-unified-export';
-  sourceVersion: 2;
+  sourceVersion: 1;
   sourceChannel: string;
   domains: ImportManifestDomain[];
 }
