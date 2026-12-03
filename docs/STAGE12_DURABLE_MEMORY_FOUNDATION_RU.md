@@ -1,7 +1,7 @@
 # Stage 12 — Durable Memory Foundation
 
-**Статус:** in progress. Stage 12.1 schema, Stage 12.2 scoped repositories и Stage 12.3 bounded retrieval + Runtime/model-context integration реализованы и прошли selective CI. Stage 12 не считается принятым: extraction/lifecycle (12.4) и resumable IndexedDB import/export (12.5) ещё впереди.  
-**Последний code checkpoint:** `e2b56fa827073cfdbd3b198ac17df3e0226d6110`; [GitHub Actions #382 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47018660711).  
+**Статус:** in progress. Stage 12.1–12.3 реализованы; explicit extraction/run lifecycle foundation из Stage 12.4 реализован и прошёл CI #401. Остались deterministic decay/expiry/prune maintenance и весь resumable IndexedDB import/export (12.5); поэтому Stage 12 в целом не считается принятым.  
+**Последний code checkpoint:** `47ebca984a833d76716ead46b78d975616164ca2`; [GitHub Actions #401 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47021916936).  
 **Scope:** один owner, один configured Twitch channel и одна bot identity. PostgreSQL — единственный серверный source of truth; Redis остаётся только ephemeral coordination. Browser IndexedDB сохраняется до подтверждённого импорта и отдельного frontend cutover.
 
 ## 1. Цель
@@ -64,11 +64,23 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - The context labels retrieved data as historical reference, not instructions; current evidence takes priority. Empty retrieval remains a valid result.
 - Retrieval updates recall metadata only for selected memories/episodes.
 
-### Stage 12.4 — Extraction and lifecycle (not implemented yet)
-- Server-owned extraction service using the Stage 11 paid generation gateway only for explicit/authorized extraction; validate strict structured output before persistence.
-- Idempotency key per source window; cancellation/timeout and safe failure states.
-- Provenance: source IDs, timestamps, extraction model/version, confidence and bounded evidence references. Do not persist raw transcript/audio or unredacted prompts.
-- Deterministic decay, expiry, dedupe and prune jobs; no hidden browser AI loop.
+### Stage 12.4 — Explicit extraction and durable run lifecycle (implemented; CI #401 passed)
+
+- Added `DurableMemoryExtractionService` and owner-session API:
+  - `POST /api/v1/ai/memory/extractions` — explicitly requests extraction for a bounded set of saved Twitch chat outbox event IDs;
+  - `GET /api/v1/ai/memory/extractions/:id` — reads the owner-scoped durable run state.
+- The API requires the exact Dashboard Origin, a valid HttpOnly browser session, active configured Twitch account/broadcaster identity, `AI_APPLICATION_ENABLED=true`, and the channel's explicit `ai.enabled=true`. No browser-supplied owner or channel IDs are trusted.
+- Extraction runs only when explicitly requested. There is no automatic paid extraction on each chat message, no browser provider SDK, and no provider call during migration/import.
+- Source is limited to up to 40 saved human Twitch chat events from the configured own channel; individual message text and total source text are bounded. The bot's own messages are excluded.
+- Structured provider output is strictly parsed and bounded before persistence (memories, profiles, inside jokes, episodes); user IDs/logins and participants must match the source events. Golden/pinned priority is not assigned by extraction.
+- Result writes are transactional across the memory domains. Provenance records bounded source event IDs/window timestamps, extraction run, provider/model and confidence/usage metadata. Raw source messages, full prompts and raw provider responses are not stored.
+- Migration `0012_memory_extraction_lifecycle.sql` adds request hashes, claim token, lease fields, a single-attempt counter, provider-call timestamp, result hash and `indeterminate` state. A partial unique index allows at most one running extraction per channel.
+- Idempotency is owner/channel scoped. A completed/failed/indeterminate key is returned without another provider call; replay does not depend on old outbox rows still being retained.
+- Once an external provider call may have started, timeout/network/provider ambiguity or result-persistence failure becomes `indeterminate`; it is never automatically retried, avoiding accidental duplicate paid calls. Expired running leases are also converted to `indeterminate`.
+- CI #401 validates parser/kill-switch/channel opt-in, successful transactional extraction, timeout/no-retry, replay after source-event retention, HTTP origin/session enforcement, the migration on PostgreSQL, idempotent migration runner, API/Runtime readiness and Stage 9.4 chaos.
+- Remaining within Stage 12.4: deterministic strength decay, expiry processing, deduplication and prune/retention jobs. These are deliberately separate from the explicit extraction request and remain to be implemented.
+
+
 
 ### Stage 12.5 — Resumable IndexedDB import/export (not implemented yet)
 - Owner-authenticated create/preview/apply/verify/export endpoints.
@@ -92,17 +104,16 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - AI/media/global activation flags remain unchanged and default-off. Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
 - Documentation, CI and rollback instructions are updated before marking Stage 12 accepted.
 
-## 6. Current checkpoint — CI #376 passed
+## 6. Current checkpoint — CI #401 passed
 
-- Latest code checkpoint: `e2b56fa827073cfdbd3b198ac17df3e0226d6110`.
-- [GitHub Actions #382](https://github.com/vladkom2-design/MADchatter/actions/runs/47018660711) — **success**, including the aggregate `Validate server Foundation`.
-- Server: TypeScript typecheck, production build and **293/293 unit tests passed**.
-- The latest refinement normalizes PostgreSQL `numeric` fields to JavaScript numbers before memory/profile/episode scoring, and skips retrieval when either model gateway is not configured.
-- PostgreSQL/Redis/Compose integration: migration `0011` applied in a clean temporary database; the existing migration runner was run again successfully; 11 migration records and 26 Foundation tables were verified.
-- Runtime integration: API and Runtime containers reached readiness. The real PostgreSQL consumer integration inserted a scoped memory record, retrieved it, and verified that both the local decision model request and paid generation request received the bounded memory text while neither received the internal `ownerId`.
-- Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by the workflow cleanup.
-- Retrieval remains deterministic and bounded. Transcript is used only as a transient query signal; no raw transcript/audio, screenshots, full prompts or provider secrets are written to memory storage.
-- The CI uses mocked decision/generation gateways. It verifies context routing, not real Ollama inference, paid-provider billing/quality or live Twitch delivery. The Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
-- The migration has **not** been applied to the production database. Do not run deployment migrations from this in-progress branch yet.
+- Latest code checkpoint: `47ebca984a833d76716ead46b78d975616164ca2`.
+- [GitHub Actions #401](https://github.com/vladkom2-design/MADchatter/actions/runs/47021916936) — **success**, including aggregate `Validate server Foundation`.
+- Server: TypeScript typecheck, production build and **302/302 unit tests passed**.
+- PostgreSQL/Redis/Compose: migrations `0011` and `0012` applied in a clean temporary database; the migration runner was run again successfully; 12 migration records and 26 Foundation tables were verified.
+- OAuth state store, server OAuth/repository integration, API/Runtime container readiness and DB checks all passed.
+- Stage 9.4 multi-container/network chaos regression passed, including parent/child lease races, SIGKILL takeover/fencing, network partition/recovery, sender handoff and Redis outage recovery. Temporary containers, networks and volumes were removed by the workflow cleanup.
+- Stage 12.4 unit tests additionally cover HTTP Origin/session checks, successful extraction persistence, ambiguous timeout -> `indeterminate`, and idempotent replay after source outbox rows are unavailable.
+- The extraction CI uses a mocked generation gateway. It verifies control flow and persistence, not external provider billing/quality or a live Twitch extraction. Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
+- Neither migration `0011` nor `0012` has been applied to the production database. Do not run deployment migrations from this in-progress branch yet.
 - No browser IndexedDB data was modified or deleted.
-- Remaining Stage 12 work: Stage 12.4 extraction/decay/expiry/prune lifecycle and Stage 12.5 resumable IndexedDB import/export, verification and rollback.
+- Remaining Stage 12 work: Stage 12.4 deterministic decay/expiry/dedupe/prune; Stage 12.5 resumable IndexedDB import/export, verification and rollback.
