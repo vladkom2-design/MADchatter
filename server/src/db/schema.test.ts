@@ -254,6 +254,19 @@ test('Stage 12 durable memory migration and Drizzle schema define scoped stores 
   assert.ok(sql.includes("relation IN ('related', 'supports', 'contradicts', 'callback')"));
   assert.ok(sql.includes('durable_memories_tags_idx'));
   assert.ok(sql.includes('durable_episodes_topics_idx'));
+  assert.ok(sql.includes("memory_type TEXT NOT NULL DEFAULT 'fact'"));
+  assert.ok(sql.includes("relationship IN ('stranger', 'acquaintance', 'regular', 'friend', 'inner_circle')"));
+  assert.ok(sql.includes("status IN ('active', 'fading', 'retired')"));
+  assert.ok(sql.includes("state IN ('open', 'retained', 'compacted', 'archived')"));
+  assert.ok(sql.includes('UNIQUE (id, owner_id, channel_id)'));
+  assert.ok(sql.includes('FOREIGN KEY (source_memory_id, owner_id, channel_id)'));
+  assert.ok(sql.includes('FOREIGN KEY (target_memory_id, owner_id, channel_id)'));
+  assert.ok(sql.includes('interaction_history JSONB'));
+  assert.ok(sql.includes('evidence_moment_ids TEXT[]'));
+  assert.ok(drizzleSchema.includes('durable_memory_links_source_scope_fk'));
+  assert.ok(drizzleSchema.includes('durable_memory_links_target_scope_fk'));
+  assert.ok(drizzleSchema.includes('memoryType: text(\'memory_type\')'));
+  assert.ok(drizzleSchema.includes('sessionKey: text(\'session_key\')'));
 
   for (const name of [
     'durable_memories_scope_active_idx', 'durable_user_profiles_scope_idx',
