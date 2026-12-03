@@ -104,6 +104,34 @@ Stage 11 — контрольная плоскость и серверное р�
 6. Vision capability у модели задаётся оператором; connection check не проверяет vision payload.
 7. Реальный Ollama model pull/latency/RAM, реальный paid provider и live Twitch smoke не входят в CI. Для активного пилота необходим отдельный shadow/deployment smoke с AI_APPLICATION_ENABLED оставленным off до принятия оператором результата.
 
-## 8. Следующий этап
+## 8. Deployment smoke: live stream validation deferred (2026-12-03)
+
+Первичная серверная установка проверена без запуска реального эфира. По предоставленным оператором снимкам состояния:
+
+- Runtime readiness: `ready`; PostgreSQL и Redis отвечали `ok`.
+- Серверная Twitch session: `running`; EventSub: `connected`.
+- Twitch chat stream consumer: `running`, без зафиксированных failures и lastError.
+- Decision outbox consumer был запущен в режиме `shadow`; сам факт доставки outbox entries не считать доказательством успешного inference или платной генерации.
+- Media coordinator: `enabled=true`, но `state=offline`; запусков захвата и frame requests ещё не было, поскольку трансляция не запускалась.
+
+В последнем предоставленном `/api/application/state`:
+- `aiEnabled=false`;
+- `automation.enabled=false`, причина `channel_ai_disabled`;
+- серверная сессия доступна, chat подключён, media offline.
+
+Следовательно, на данном снимке подтверждена работоспособность базовой серверной инфраструктуры и Twitch session, но не end-to-end AI inference. Запрос Ollama `GET /api/tags` подтверждает доступность API/списка моделей, но не реальный inference; для него требуется увидеть `POST /api/chat`. Не подтверждены также получение актуального кадра, чтение transcript и полный live generation flow.
+
+**Решение оператора:** реальный live-stream smoke test отложен из-за отсутствия возможности запустить трансляцию. Это не блокирует разработку следующих этапов, которые не зависят от активного эфира. Не считать проверку пройденной и не удалять этот пункт из release checklist.
+
+При первой возможности провести отдельный smoke test:
+1. Запустить собственный Twitch stream и дождаться перехода media coordinator в online/active.
+2. Проверить старт media-worker и получение актуального кадра; отдельно подтвердить transcript path, если включена транскрибация.
+3. Отправить контрольное сообщение в чат и проверить реальный `POST /api/chat` в логах Ollama.
+4. Проверить полный decision/generation pipeline и убедиться, что shadow mode не создаёт автоматический send intent.
+5. Зафиксировать результаты и только после этого пересмотреть operational acceptance.
+
+До отдельного решения оператора не переводить `AI_APPLICATION_MODE=shadow` в `active` и не включать автоматическую отправку ради прохождения smoke test.
+
+## 9. Следующий этап
 
 Следующий плановый этап — Stage 12: Durable Memory Foundation. Он добавит owner/channel/user scoped PostgreSQL memories/profiles/jokes/episodes, provenance, bounded retrieval и безопасную миграцию IndexedDB; memory context затем сможет потребляться обеими модельными ролями через отдельный versioned context contract.
