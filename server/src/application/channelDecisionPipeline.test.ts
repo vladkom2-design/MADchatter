@@ -22,6 +22,7 @@ function makeContext(overrides: {
   replyTo?: { login: string; text: string } | null;
   liveStream?: boolean;
   withTranscript?: boolean;
+  memoryContext?: string;
 } = {}): ChannelContext {
   const message = {
     eventId: '00000000-0000-4000-8000-000000000001',
@@ -36,7 +37,14 @@ function makeContext(overrides: {
   } as const;
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    ownerId: 'owner-1',
+    memory: {
+      schemaVersion: 1,
+      contextBlock: overrides.memoryContext ?? '',
+      estimatedTokens: overrides.memoryContext ? Math.ceil(overrides.memoryContext.length / 4) : 0,
+      counts: { memories: overrides.memoryContext ? 1 : 0, profiles: 0, jokes: 0, episodes: 0 },
+    },
     event: {
       id: '00000000-0000-4000-8000-000000000010',
       type: 'twitch.chat.message.received',
@@ -307,6 +315,19 @@ test('a server-local decision call is followed by a separate paid generation cal
   assert.equal(requests[0]?.role, 'decision');
   assert.equal(requests[1]?.role, 'generation');
   assert.equal(result.provider?.name, 'openai');
+});
+
+test('bounded durable memory context is supplied to both model roles without forwarding owner scope', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const context = makeContext({ memoryContext: '[DURABLE MEMORY] Viewer likes callbacks about horror games.' });
+  const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(context);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(requests.length, 2);
+  assert.match(requests[0]!.content, /Viewer likes callbacks about horror games/);
+  assert.match(requests[1]!.content, /Viewer likes callbacks about horror games/);
+  assert.doesNotMatch(requests[0]!.content, /owner-1/);
+  assert.doesNotMatch(requests[1]!.content, /owner-1/);
 });
 
 test('model silence completes the decision without invoking generation', async () => {
