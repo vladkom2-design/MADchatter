@@ -234,3 +234,24 @@ test('nested media URLs and credential-like values are rejected before chunk upl
     (error: unknown) => error instanceof MemoryImportServiceError && error.code === 'invalid_chunk',
   );
 });
+test('API can construct the importer without an enabled Twitch session; operations fail closed', async () => {
+  const { pool, calls } = fakePool();
+  const service = new DurableMemoryImportService({
+    pool,
+    botUserId: '',
+    broadcasterUserId: '',
+  });
+  await assert.rejects(
+    service.createImport(ownerId, {
+      schemaVersion: 1,
+      importId,
+      idempotencyKey: 'disabled-session-import',
+      sourceDatabase: 'madchatter-memory',
+      sourceVersion: 2,
+      sourceChannel: 'streamer',
+      domains: [{ domain: 'memories', recordCount: 0, chunkCount: 0, checksum: memoryImportChecksum([]) }],
+    }),
+    (error: unknown) => error instanceof MemoryImportServiceError && error.code === 'channel_session_unavailable',
+  );
+  assert.equal(calls.length, 0);
+});

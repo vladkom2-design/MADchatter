@@ -399,8 +399,7 @@ export class DurableMemoryImportService {
     this.maxChunkRecords = options.maxChunkRecords ?? 100;
     this.maxChunkBytes = options.maxChunkBytes ?? 256 * 1024;
     this.maxImportRecords = options.maxImportRecords ?? 100_000;
-    if (!options.botUserId || !options.broadcasterUserId ||
-        !Number.isSafeInteger(this.maxChunkRecords) || this.maxChunkRecords < 1 || this.maxChunkRecords > 100 ||
+    if (!Number.isSafeInteger(this.maxChunkRecords) || this.maxChunkRecords < 1 || this.maxChunkRecords > 100 ||
         !Number.isSafeInteger(this.maxChunkBytes) || this.maxChunkBytes < 1_024 || this.maxChunkBytes > 512 * 1024 ||
         !Number.isSafeInteger(this.maxImportRecords) || this.maxImportRecords < 1 || this.maxImportRecords > 1_000_000) {
       throw new MemoryImportServiceError('invalid_manifest');
@@ -408,6 +407,9 @@ export class DurableMemoryImportService {
   }
 
   private async resolveChannel(ownerId: string): Promise<ChannelRow> {
+    if (!this.options.botUserId.trim() || !this.options.broadcasterUserId.trim()) {
+      throw new MemoryImportServiceError('channel_session_unavailable');
+    }
     const result = await this.options.pool.query<ChannelRow>(
       `SELECT channel.id, channel.login, channel.broadcaster_id
          FROM channels AS channel
