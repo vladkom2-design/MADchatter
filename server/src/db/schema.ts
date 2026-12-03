@@ -622,7 +622,13 @@ export const memoryExtractionRuns = pgTable('memory_extraction_runs', {
     .where(sql`${table.status} = 'running'`),
   check('memory_extraction_runs_status_check', sql`${table.status} IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'indeterminate')`),
   check('memory_extraction_runs_tokens_check', sql`(${table.inputTokens} IS NULL OR ${table.inputTokens} >= 0) AND (${table.outputTokens} IS NULL OR ${table.outputTokens} >= 0)`),
-  check('memory_extraction_runs_request_hash_check', sql`${table.requestHash} ~ '^[a-f0-9]{64}
+  check('memory_extraction_runs_request_hash_check', sql`${table.requestHash} ~ '^[a-f0-9]{64}$'`),
+  check('memory_extraction_runs_result_hash_check', sql`${table.resultHash} IS NULL OR ${table.resultHash} ~ '^[a-f0-9]{64}$'`),
+  check('memory_extraction_runs_attempt_count_check', sql`${table.attemptCount} BETWEEN 0 AND 1`),
+  check('memory_extraction_runs_lease_check', sql`(${table.status} = 'running' AND ${table.claimToken} IS NOT NULL AND ${table.leaseOwner} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL AND ${table.attemptCount} = 1) OR (${table.status} <> 'running' AND ${table.claimToken} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseUntil} IS NULL)`),
+  check('memory_extraction_runs_indeterminate_check', sql`(${table.status} = 'indeterminate' AND ${table.indeterminateAt} IS NOT NULL) OR (${table.status} <> 'indeterminate' AND ${table.indeterminateAt} IS NULL)`),
+  check('memory_extraction_runs_provider_started_check', sql`${table.providerCallStartedAt} IS NULL OR ${table.startedAt} IS NOT NULL`),
+]);
 
 export const memoryImportBatches = pgTable('memory_import_batches', {
   id: uuid('id').primaryKey().defaultRandom(),
