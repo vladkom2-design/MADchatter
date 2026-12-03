@@ -200,7 +200,7 @@ export class PostgresDurableMemoryRepository {
   }
 
   async listMemories(ownerId: string, channelId: string, limit = 12): Promise<DurableMemory[]> {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new DurableMemoryRepositoryError('invalid_input');
     }
     await this.assertChannelScope(ownerId, channelId);
