@@ -26,7 +26,9 @@ function context(patch: Partial<{
     replyTo: patch.replyLogin ? { login: patch.replyLogin, text: 'Previous message' } : null,
   } as const;
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    ownerId: 'owner-1',
+    memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
     event: { id: '00000000-0000-4000-8000-000000000001', type: 'twitch.chat.message.received',
       createdAt: '2026-11-28T19:00:00.000Z', currentMessage: message },
     channel: { id: 'channel-1', broadcasterId: 'broadcaster-1', login: 'streamer',
