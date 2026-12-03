@@ -86,7 +86,7 @@ Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI 
 | --- | --- | --- | --- |
 | **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
 | **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code и selective CI прошли ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705), commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`); полный workflow_dispatch и deployment smoke ожидаются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
-| **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | **P1 — in progress:** Stage 12.1 schema, initial Stage 12.2 repositories and Stage 12.3 bounded retrieval foundation added; CI not yet accepted. Extraction/lifecycle and resumable IndexedDB import/export remain. See [Stage 12 record](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
+| **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | **P1 — in progress:** Stage 12.1–12.3 schema, scoped repositories, bounded retrieval and Runtime context integration passed [CI #376](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896) (292 Server unit tests + PostgreSQL/Redis/Compose integration). Stage 12.4 extraction/lifecycle and 12.5 resumable IndexedDB import/export remain. See [Stage 12 record](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
 | **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
 | **15 — Rules, actions & Smart Replies** | Server rule evaluation/execution, durable delayed actions, Smart Reply lifecycle и unified delivery | 12–14 | P3 |
@@ -167,7 +167,7 @@ Acceptance:
 
 ### Stage 12 — Durable Memory Foundation
 
-**Статус:** in progress. Stage 12.1 schema, initial 12.2 repositories and 12.3 bounded retrieval foundation реализованы в коде; CI pending. Не реализованы extraction/lifecycle и IndexedDB import/export. Полный implementation record: [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md).
+**Статус:** in progress. Stage 12.1–12.3 (schema, scoped PostgreSQL repositories, bounded retrieval and integration into Runtime decision/generation context) прошли [CI #376](https://github.com/vladkom2-design/MADchatter/actions/runs/47017935896). 292/292 Server unit tests, typecheck/build, PostgreSQL/Redis/Compose integration and Stage 9.4 chaos regression succeeded. Не реализованы Stage 12.4 extraction/lifecycle и Stage 12.5 IndexedDB import/export. Полный implementation record: [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md).
 
 **Цель:** сделать память серверной, переносимой и изолированной по owner/channel/user/bot.
 
