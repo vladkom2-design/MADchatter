@@ -227,3 +227,41 @@ test('Stage 11 owner generation provider migration and Drizzle schema protect en
   assert.ok(drizzleSchema.includes("check('owner_generation_provider_configs_health_error_check'"));
   assert.ok(drizzleSchema.includes('ownerGenerationProviderConfigs'));
 });
+
+
+const durableMemoryMigrationPath = join(currentDirectory, '../../migrations/0011_durable_memory_foundation.sql');
+
+test('Stage 12 durable memory migration and Drizzle schema define scoped stores and resumable import metadata', async () => {
+  const sql = await readFile(durableMemoryMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  for (const table of [
+    'durable_memories', 'durable_user_profiles', 'durable_inside_jokes',
+    'durable_personality_states', 'durable_episodes', 'durable_memory_links',
+    'memory_extraction_runs', 'memory_import_batches',
+  ]) {
+    assert.ok(sql.includes('CREATE TABLE ' + table + ' ('), 'SQL migration is missing: ' + table);
+    assert.ok(drizzleSchema.includes("pgTable('" + table + "'"), 'Drizzle schema is missing: ' + table);
+  }
+
+  assert.ok(sql.includes('owner_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE'));
+  assert.ok(sql.includes('channel_id UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE'));
+  assert.ok(sql.includes('UNIQUE (owner_id, channel_id, twitch_user_id)'));
+  assert.ok(sql.includes('UNIQUE (owner_id, channel_id, idempotency_key)'));
+  assert.ok(sql.includes('manifest_checksum TEXT NOT NULL'));
+  assert.ok(sql.includes("status IN ('created', 'uploading', 'uploaded', 'previewed', 'applying', 'verifying', 'completed', 'paused', 'failed', 'rolled_back')"));
+  assert.ok(sql.includes("kind IN ('long_term', 'golden')"));
+  assert.ok(sql.includes("relation IN ('related', 'supports', 'contradicts', 'callback')"));
+  assert.ok(sql.includes('durable_memories_tags_idx'));
+  assert.ok(sql.includes('durable_episodes_topics_idx'));
+
+  for (const name of [
+    'durable_memories_scope_active_idx', 'durable_user_profiles_scope_idx',
+    'durable_inside_jokes_scope_idx', 'durable_episodes_scope_idx',
+    'memory_extraction_runs_scope_idx', 'memory_import_batches_scope_idx',
+  ]) {
+    assert.ok(sql.includes(name), 'Missing scoped index: ' + name);
+  }
+  assert.ok(drizzleSchema.includes('durableMemories, durableUserProfiles, durableInsideJokes'));
+  assert.ok(drizzleSchema.includes('memoryExtractionRuns, memoryImportBatches'));
+});
