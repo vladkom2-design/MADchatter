@@ -1,7 +1,7 @@
 # Stage 12 — Durable Memory Foundation
 
-**Статус:** Stage 12.1–12.4 реализованы и прошли CI #404. Stage 12 в целом остаётся in progress: Stage 12.5 — resumable IndexedDB import/export, verification и rollback — ещё не реализован.  
-**Последний code checkpoint:** `9ef9f6d356a755bd9639d26dfa7599b867fc7648`; [GitHub Actions #404 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47023334821).  
+**Статус:** Stage 12.1–12.4 реализованы; Stage 12.5 import/export foundation, UI и PostgreSQL integration реализованы и прошли server CI #430. Stage 12 в целом остаётся in progress до ручного smoke переноса/экспорта через Dashboard на настроенном Twitch-канале и окончательной сверки результата.  
+**Последний проверенный server checkpoint:** `8eeca49c085b65984c5bacefc07dd0b77a2426d9`; [GitHub Actions #430 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914). Dashboard UI/typecheck/regression/build прошли [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819) на предшествующем клиентском checkpoint.  
 **Scope:** один owner, один configured Twitch channel и одна bot identity. PostgreSQL — единственный серверный source of truth; Redis остаётся только ephemeral coordination. Browser IndexedDB сохраняется до подтверждённого импорта и отдельного frontend cutover.
 
 ## 1. Цель
@@ -89,14 +89,33 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 
 
 
-### Stage 12.5 — Resumable IndexedDB import/export (not implemented yet)
-- Owner-authenticated create/preview/apply/verify/export endpoints.
-- Import chunks have size limits, checksums and stable `importId + domain + chunkIndex` identity.
-- Default merge, never destructive replace. Existing server record wins; same source ID + same hash is a no-op; different content is an explicit conflict.
-- Resume after partial failure. Rollback removes only untouched records created by the import batch.
-- Preserve IDs, links, pinned/Golden status, timestamps and provenance.
-- Browser DB remains intact until import verification, backup/export, rollback window and feature cutover have all been accepted.
-- No automatic import of API keys, Twitch tokens, raw transcript, screenshot or ephemeral session state.
+### Stage 12.5 — Resumable IndexedDB import/export (implementation + CI complete; operator smoke pending)
+
+**Server schema and journal**
+- Migrations `0013_resumable_memory_import_journal.sql` and `0014_import_batch_record_links.sql` extend the import batch state machine, add durable chunk and operation journals, persist legacy channel notes (LTM, pinned memory metadata and Golden ID), and attach existing imported-record batch IDs to their rollback FK/indexes.
+- The migration runner applies all 14 migrations and was executed a second time successfully on clean CI PostgreSQL. The Foundation schema check verifies 29 expected tables.
+- Import domains: `memories`, `profiles`, `jokes`, `personality`, `episodes`, `channel_notes`, `links`.
+
+**API and safety**
+- Exact Dashboard Origin + HttpOnly browser owner session protect all `/api/v1/memory/imports` and `/api/v1/memory/export/:domain` routes. Owner, channel and Twitch identity are derived server-side; the browser cannot select another owner/channel.
+- Endpoints: create/read import; upload an immutable indexed chunk; preview; apply; verify; rollback; paginated per-domain export.
+- Chunks are limited to 100 records and 256 KiB by default; each source record has a 32 KiB bound. Canonical JSON SHA-256 checksums cover every chunk and the complete domain payload.
+- Stable identity is `importId + domain + chunkIndex`. Replaying an identical chunk is a no-op; reusing its index with different content is a conflict. The client stores only the `importId` and idempotency key in localStorage so it can resume after reload; memory payloads are not stored there.
+- Preview verifies the complete chunk sequence, per-chunk and manifest checksums, source IDs and existing destination conflicts. Preview does not mutate durable memory rows.
+- Apply processes bounded chunks in individual PostgreSQL transactions and writes an operation journal. Existing server data wins: a matching source ID/hash is skipped, a different payload is reported as a conflict, and no existing record is overwritten.
+- Verify re-reads inserted rows and compares destination fingerprints. Rollback only removes records created by that batch if their current fingerprint still matches the post-import value; user-edited rows are preserved and reported as rollback conflicts. Links are rolled back before their referenced memories.
+- Import does not call a model/provider. Recursive validation removes/rejects secrets, tokens, transcript fields, screenshots and image URLs before durable persistence.
+
+**Legacy data mapping and browser behavior**
+- The client reads one channel from the existing unified IndexedDB export: memories, profiles (including Twitch IDs/VIP flag), inside jokes, personality state, episodic history, LTM, pinned memories, Golden ID and memory links.
+- Legacy creation/last-used timestamps, archived state, VIP flags, source IDs and link references are mapped to the server representation. Server export is paginated and rebuilds the unified backup envelope.
+- AutoForge activity/analytics events and ephemeral room/session state are not durable-memory domains and remain in the local unified backup; they are not silently imported into PostgreSQL.
+- The Streamer Data UI exposes Prepare/Resume Preview, Apply, Verify, Rollback and Export server actions. Apply and rollback are separate explicit actions; a successful upload/preview never triggers apply automatically.
+- The browser IndexedDB stores are read-only during this workflow and are never cleared or modified by server import/verification. A separate local export remains available as a backup. No automatic cutover or local data deletion occurs in Stage 12.5.
+- Dashboard checks passed CI #429 (typecheck, regression suite and production build). Server and PG/Redis/Compose integration, including the import lifecycle integration test, API/Runtime readiness and Stage 9.4 chaos passed CI #430.
+- Operator smoke is still pending: use the Dashboard against the configured live owner/channel, prepare preview, inspect per-domain insert/skip/conflict counts, explicitly apply, verify, then test server export. Confirm the local IndexedDB remains intact before any future cutover.
+
+
 
 
 ## 5. Acceptance criteria
@@ -111,16 +130,15 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - AI/media/global activation flags remain unchanged and default-off. Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
 - Documentation, CI and rollback instructions are updated before marking Stage 12 accepted.
 
-## 6. Current checkpoint — CI #404 passed
+## 6. Current checkpoint — server CI #430 passed
 
-- Latest code checkpoint: `9ef9f6d356a755bd9639d26dfa7599b867fc7648`.
-- [GitHub Actions #404](https://github.com/vladkom2-design/MADchatter/actions/runs/47023334821) — **success**, including aggregate `Validate server Foundation`.
-- Server: TypeScript typecheck, production build and **305/305 unit tests passed**.
-- Dashboard: typecheck, regression tests and production build passed. Media Worker tests passed.
-- PostgreSQL/Redis/Compose: migrations `0011` and `0012` applied in a clean temporary database; the existing migration runner was run again successfully; 12 migration records and 26 Foundation tables were verified.
-- PostgreSQL/Redis integration passed, including the new `DurableMemoryMaintenanceService.integration.test.js` test against a real PostgreSQL instance. It verifies expiry, deterministic decay, Golden pin preservation, memory/joke deduplication and session-only episode archival.
-- API and Runtime containers reached readiness. Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by the workflow cleanup.
-- Extraction tests use a mocked generation gateway. They verify control flow and persistence, not external provider billing/quality or live Twitch extraction. Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
-- Neither migration `0011` nor `0012` has been applied to the production database. Do not run deployment migrations from this in-progress branch yet.
-- No browser IndexedDB data was modified or deleted.
-- Remaining Stage 12 work: Stage 12.5 resumable IndexedDB import/export, verification, merge/conflict handling and rollback.
+- Latest server code checkpoint: `8eeca49c085b65984c5bacefc07dd0b77a2426d9`.
+- [GitHub Actions #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914) — **success**, including aggregate `Validate server Foundation`.
+- Server: TypeScript typecheck, production build and **314/314 unit tests passed**.
+- PostgreSQL/Redis/Compose: migrations `0001`–`0014` applied on a clean temporary database; the existing migration runner was run a second time successfully. Import integration verifies create/upload/preview/apply/verify/export/rollback and preserves a record edited after import.
+- API and Runtime containers reached readiness. Stage 9.4 multi-container/network chaos regression passed; temporary containers, volumes and networks were removed by workflow cleanup.
+- [GitHub Actions #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819) passed Dashboard typecheck, regression tests and production build for the Streamer Data transfer UI and client helper.
+- The Dashboard test is not a real operator migration. No real owner-channel IndexedDB data was transferred in CI or deleted; the operator smoke/record-count reconciliation remains pending.
+- No production database has received migrations `0013` or `0014`. Do not deploy/apply this branch's migrations to the production database until Stage 12 acceptance and deployment review.
+- Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
+- Remaining Stage 12 work: operator smoke and reconciliation for Stage 12.5, final rollback/cutover decision and any fixes exposed by the real channel data.
