@@ -231,7 +231,7 @@ export class ChannelDecisionOutboxConsumer {
         recentMessages: context.recentChat
           .filter((message) => message.role !== 'bot')
           .map((message) => ({ userId: message.userId, login: message.login, text: message.text })),
-        transcriptText: context.streamMedia?.transcript.map((segment) => segment.text).join(' ').slice(-1_000),
+        ...(context.streamMedia?.transcript.length ? { transcriptText: context.streamMedia.transcript.map((segment) => segment.text).join(' ').slice(-1_000) } : {}),
         streamTitle: context.streamMetadata.title ?? context.streamMetadata.channelTitle ?? '',
         streamCategory: context.streamMetadata.category ?? context.streamMetadata.channelCategory ?? '',
         activeTopics: [
