@@ -61,8 +61,18 @@ export interface ChannelContextTranscriptSegment {
   endedAt: string;
 }
 
+export interface ChannelMemoryContext {
+  schemaVersion: 1;
+  contextBlock: string;
+  estimatedTokens: number;
+  counts: { memories: number; profiles: number; jokes: number; episodes: number };
+}
+
 export interface ChannelContext {
-  schemaVersion: 2;
+  schemaVersion: 3;
+  /** Internal owner scope used only by server repositories; never forwarded to model prompts. */
+  ownerId: string;
+  memory: ChannelMemoryContext;
   event: { id: string; type: 'twitch.chat.message.received'; createdAt: string; currentMessage: ChannelContextChatMessage };
   channel: { id: string; broadcasterId: string; login: string; displayName: string; language: string };
   session: { id: string; generation: number; startedAt: string | null; chatStatus: string };
@@ -99,6 +109,7 @@ export interface ChannelContext {
 export interface ChannelContextAssemblerConfig { maxRecentMessages?: number; maxStreamMetadataAgeMs?: number; }
 
 interface ChannelSettingsRow {
+  ownerId: string;
   sessionId: string;
   generation: number | string;
   sessionStartedAt: Date | string | null;
@@ -349,6 +360,7 @@ export class ChannelContextAssembler {
     try {
       contextResult = await this.pool.query<ChannelSettingsRow>(
         `SELECT
+           owner.id AS "ownerId",
            session.id AS "sessionId",
            session.generation AS "generation",
            session.started_at AS "sessionStartedAt",
@@ -438,7 +450,9 @@ export class ChannelContextAssembler {
       : row.botAuthStatus === 'reauth_required' ? 'reauth_required' : 'active';
 
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
+      ownerId: row.ownerId,
+      memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
       event: { id: event.id, type: CHAT_EVENT_TYPE, createdAt: parsed.createdAt, currentMessage },
       channel: {
         id: row.channelId,
