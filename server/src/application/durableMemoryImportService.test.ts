@@ -28,9 +28,11 @@ const memory = {
 function fakePool() {
   const batches = new Map<string, Record<string, unknown>>();
   const chunks = new Map<string, Record<string, unknown>>();
+  const calls: string[] = [];
   let nextBatch = 0;
   let nextChunk = 0;
   const query = async (sql: string, values: unknown[] = []) => {
+    calls.push(sql);
     if (sql.includes('SELECT channel.id, channel.login, channel.broadcaster_id')) {
       return { rows: [channel], rowCount: 1 };
     }
@@ -133,7 +135,7 @@ function fakePool() {
     query,
     connect: async () => client,
   } as unknown as Pool;
-  return { pool, batches, chunks };
+  return { pool, batches, chunks, calls };
 }
 
 function serviceWith(pool: Pool): DurableMemoryImportService {
