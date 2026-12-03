@@ -208,10 +208,9 @@ function recordSourceId(domain: MemoryImportDomain, record: unknown): string | n
 }
 
 function validateImportRecord(domain: MemoryImportDomain, value: unknown): boolean {
-  if (!isRecord(value) || safeJsonSize(value) > 32_000) return false;
+  // Exclude unsafe fields recursively, including nested pinned/profile metadata.
+  if (!isRecord(value) || safeJsonSize(value) > 32_000 || containsForbiddenImportKey(value)) return false;
   const keys = Object.keys(value);
-  // Never import credentials, raw media, screenshot URLs, or raw transcript fields.
-  if (keys.some((key) => /token|secret|api.?key|authorization|transcript|screenshot|imageurl|access.?token|refresh.?token/i.test(key))) return false;
   const text = (key: string, max: number, required = false) => boundedText(value[key], max, required) !== null;
   const list = (key: string, maxItems: number, maxText: number) => {
     const item = value[key];
