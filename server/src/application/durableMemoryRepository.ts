@@ -193,6 +193,7 @@ export class PostgresDurableMemoryRepository {
          JOIN app_users AS owner ON owner.id = account.owner_id
         WHERE channel.id = $1 AND owner.id = $2
           AND owner.status = 'active' AND account.revoked_at IS NULL
+          AND account.auth_status = 'active'
         LIMIT 1`,
       [channelId, ownerId],
     );
