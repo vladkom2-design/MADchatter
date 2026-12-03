@@ -594,7 +594,8 @@ export const memoryExtractionRuns = pgTable('memory_extraction_runs', {
   ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
   channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
   idempotencyKey: text('idempotency_key').notNull(),
-  status: text('status').$type<'queued' | 'running' | 'completed' | 'failed' | 'cancelled'>().notNull().default('queued'),
+  requestHash: text('request_hash').notNull().default('0'.repeat(64)),
+  status: text('status').$type<'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'indeterminate'>().notNull().default('queued'),
   sourceIds: jsonb('source_ids').notNull().default(sql`'[]'::jsonb`),
   resultCounts: jsonb('result_counts').notNull().default(sql`'{}'::jsonb`),
   providerName: text('provider_name'),
@@ -602,14 +603,85 @@ export const memoryExtractionRuns = pgTable('memory_extraction_runs', {
   inputTokens: integer('input_tokens'),
   outputTokens: integer('output_tokens'),
   safeErrorCode: text('safe_error_code'),
+  claimToken: uuid('claim_token'),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  providerCallStartedAt: timestamp('provider_call_started_at', { withTimezone: true }),
+  resultHash: text('result_hash'),
+  indeterminateAt: timestamp('indeterminate_at', { withTimezone: true }),
   startedAt: timestamp('started_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   ...timestamps,
 }, (table) => [
   uniqueIndex('memory_extraction_runs_idempotency_uq').on(table.ownerId, table.channelId, table.idempotencyKey),
+  uniqueIndex('memory_extraction_runs_one_active_uq').on(table.ownerId, table.channelId)
+    .where(sql`${table.status} = 'running'`),
   index('memory_extraction_runs_scope_idx').on(table.ownerId, table.channelId, table.createdAt.desc()),
-  check('memory_extraction_runs_status_check', sql`${table.status} IN ('queued', 'running', 'completed', 'failed', 'cancelled')`),
+  index('memory_extraction_runs_expired_lease_idx').on(table.leaseUntil)
+    .where(sql`${table.status} = 'running'`),
+  check('memory_extraction_runs_status_check', sql`${table.status} IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'indeterminate')`),
   check('memory_extraction_runs_tokens_check', sql`(${table.inputTokens} IS NULL OR ${table.inputTokens} >= 0) AND (${table.outputTokens} IS NULL OR ${table.outputTokens} >= 0)`),
+  check('memory_extraction_runs_request_hash_check', sql`${table.requestHash} ~ '^[a-f0-9]{64}
+
+export const memoryImportBatches = pgTable('memory_import_batches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  domain: text('domain').$type<'memories' | 'profiles' | 'jokes' | 'personality' | 'episodes'>().notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  sourceDatabase: text('source_database').notNull().default('madchatter-memory'),
+  sourceVersion: integer('source_version').notNull().default(2),
+  manifestChecksum: text('manifest_checksum').notNull(),
+  status: text('status').$type<'created' | 'uploading' | 'uploaded' | 'previewed' | 'applying' | 'verifying' | 'completed' | 'paused' | 'failed' | 'rolled_back'>().notNull().default('created'),
+  sourceCount: integer('source_count').notNull().default(0),
+  acceptedCount: integer('accepted_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  conflictCount: integer('conflict_count').notNull().default(0),
+  cursor: jsonb('cursor').notNull().default(sql`'{}'::jsonb`),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('memory_import_batches_idempotency_uq').on(table.ownerId, table.channelId, table.idempotencyKey),
+  index('memory_import_batches_scope_idx').on(table.ownerId, table.channelId, table.createdAt.desc()),
+  check('memory_import_batches_source_version_check', sql`${table.sourceVersion} >= 1`),
+  check('memory_import_batches_checksum_check', sql`length(${table.manifestChecksum}) = 64`),
+  check('memory_import_batches_status_check', sql`${table.status} IN ('created', 'uploading', 'uploaded', 'previewed', 'applying', 'verifying', 'completed', 'paused', 'failed', 'rolled_back')`),
+]);
+
+export const schema = { durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, memoryExtractionRuns, memoryImportBatches, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+`),
+  check('memory_extraction_runs_result_hash_check', sql`${table.resultHash} IS NULL OR ${table.resultHash} ~ '^[a-f0-9]{64}
+
+export const memoryImportBatches = pgTable('memory_import_batches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  domain: text('domain').$type<'memories' | 'profiles' | 'jokes' | 'personality' | 'episodes'>().notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  sourceDatabase: text('source_database').notNull().default('madchatter-memory'),
+  sourceVersion: integer('source_version').notNull().default(2),
+  manifestChecksum: text('manifest_checksum').notNull(),
+  status: text('status').$type<'created' | 'uploading' | 'uploaded' | 'previewed' | 'applying' | 'verifying' | 'completed' | 'paused' | 'failed' | 'rolled_back'>().notNull().default('created'),
+  sourceCount: integer('source_count').notNull().default(0),
+  acceptedCount: integer('accepted_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  conflictCount: integer('conflict_count').notNull().default(0),
+  cursor: jsonb('cursor').notNull().default(sql`'{}'::jsonb`),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex('memory_import_batches_idempotency_uq').on(table.ownerId, table.channelId, table.idempotencyKey),
+  index('memory_import_batches_scope_idx').on(table.ownerId, table.channelId, table.createdAt.desc()),
+  check('memory_import_batches_source_version_check', sql`${table.sourceVersion} >= 1`),
+  check('memory_import_batches_checksum_check', sql`length(${table.manifestChecksum}) = 64`),
+  check('memory_import_batches_status_check', sql`${table.status} IN ('created', 'uploading', 'uploaded', 'previewed', 'applying', 'verifying', 'completed', 'paused', 'failed', 'rolled_back')`),
+]);
+
+export const schema = { durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, memoryExtractionRuns, memoryImportBatches, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+`),
+  check('memory_extraction_runs_attempt_count_check', sql`${table.attemptCount} BETWEEN 0 AND 1`),
+  check('memory_extraction_runs_lease_check', sql`(${table.status} = 'running' AND ${table.claimToken} IS NOT NULL AND ${table.leaseOwner} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL AND ${table.attemptCount} = 1) OR (${table.status} <> 'running' AND ${table.claimToken} IS NULL AND ${table.leaseOwner} IS NULL AND ${table.leaseUntil} IS NULL)`),
+  check('memory_extraction_runs_indeterminate_check', sql`(${table.status} = 'indeterminate' AND ${table.indeterminateAt} IS NOT NULL) OR (${table.status} <> 'indeterminate' AND ${table.indeterminateAt} IS NULL)`),
+  check('memory_extraction_runs_provider_started_check', sql`${table.providerCallStartedAt} IS NULL OR ${table.startedAt} IS NOT NULL`),
 ]);
 
 export const memoryImportBatches = pgTable('memory_import_batches', {
