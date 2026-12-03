@@ -62,6 +62,10 @@ function fakePool() {
         item.import_id === values[2]);
       return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
     }
+    if (sql.includes('SELECT id, status, expected_chunk_count')) {
+      const row = [...batches.values()].find((item) => item.import_id === values[2] && item.domain === values[3]);
+      return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+    }
     if (sql.includes('SELECT id, import_id, domain, status, source_count')) {
       const rows = [...batches.values()].filter((item) =>
         item.import_id === values[2] && item.domain === values[3] || item.import_id === values[2]);
@@ -91,6 +95,10 @@ function fakePool() {
         });
       }
       return { rows: [], rowCount: 0 };
+    }
+    if (sql.includes('SELECT chunk_index, payload_checksum, payload, record_count')) {
+      const rows = [...chunks.values()].filter((item) => item.batch_id === values[2]);
+      return { rows, rowCount: rows.length };
     }
     if (sql.includes('SELECT payload_checksum, record_count')) {
       const item = chunks.get(String(values[2]) + ':' + String(values[3]));
