@@ -48,6 +48,19 @@ test('durable memory repository pins Golden Memory and scopes reads to active un
   const pool = fakePool((sql, values) => {
     calls.push({ sql, values });
     if (sql.includes('FROM channels AS channel')) return scopeOk;
+    if (sql.includes('INSERT INTO durable_memories')) {
+      return {
+        rows: [{
+          id: 'memory-created', kind: values?.[2], subject_user_id: values?.[3], subject_login: values?.[4],
+          content: values?.[5], summary: values?.[6], tags: values?.[7], strength: String(values?.[8]),
+          confidence: String(values?.[9]), is_verified: values?.[10], is_pinned: values?.[11],
+          status: 'active', source_type: values?.[12], source_id: values?.[13], reference_count: 0,
+          last_referenced_at: null, expires_at: null, created_at: '2026-12-03T00:00:00.000Z',
+          updated_at: '2026-12-03T00:00:00.000Z',
+        }],
+        rowCount: 1,
+      };
+    }
     if (sql.includes('FROM durable_memories')) {
       return {
         rows: [{
