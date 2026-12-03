@@ -1,14 +1,19 @@
 import type { Pool } from 'pg';
 
 export type DurableMemoryKind = 'long_term' | 'golden';
-export type DurableMemorySource = 'manual' | 'chat' | 'transcript' | 'episode' | 'import' | 'system';
+export type DurableMemorySource = 'manual' | 'chat' | 'audio' | 'visual' | 'inferred' | 'director' | 'transcript' | 'episode' | 'import' | 'system';
+export type DurableMemoryType = 'fact' | 'trait' | 'story' | 'event' | 'preference' | 'opinion' | 'milestone';
+export type DurableMemorySubject = 'streamer' | 'chatter' | 'chat_general' | 'bot_self';
 
 export interface DurableMemory {
   id: string;
   kind: DurableMemoryKind;
+  memoryType: DurableMemoryType;
+  subject: DurableMemorySubject;
   subjectUserId: string | null;
   subjectLogin: string | null;
   content: string;
+  context: string;
   summary: string;
   tags: string[];
   strength: number;
@@ -20,6 +25,7 @@ export interface DurableMemory {
   sourceId: string | null;
   referenceCount: number;
   lastReferencedAt: string | null;
+  lastDecayedAt: string | null;
   expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -27,9 +33,12 @@ export interface DurableMemory {
 
 export interface CreateDurableMemoryInput {
   kind?: DurableMemoryKind;
+  memoryType?: DurableMemoryType;
+  subject?: DurableMemorySubject;
   subjectUserId?: string | null;
   subjectLogin?: string | null;
   content: string;
+  context?: string;
   summary?: string;
   tags?: string[];
   strength?: number;
@@ -40,6 +49,7 @@ export interface CreateDurableMemoryInput {
   sourceId?: string | null;
   provenance?: Record<string, unknown>;
   expiresAt?: string | null;
+  lastDecayedAt?: string | null;
 }
 
 export class DurableMemoryRepositoryError extends Error {
@@ -50,7 +60,7 @@ export class DurableMemoryRepositoryError extends Error {
 }
 
 const SOURCE_TYPES: readonly DurableMemorySource[] =
-  ['manual', 'chat', 'transcript', 'episode', 'import', 'system'];
+  ['manual', 'chat', 'audio', 'visual', 'inferred', 'director', 'transcript', 'episode', 'import', 'system'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -72,12 +82,13 @@ function parseInput(value: unknown): Required<Omit<CreateDurableMemoryInput, 'su
   Pick<CreateDurableMemoryInput, 'subjectUserId' | 'subjectLogin' | 'sourceId' | 'expiresAt'> | null {
   if (!isRecord(value)) return null;
   const allowed = new Set([
-    'kind', 'subjectUserId', 'subjectLogin', 'content', 'summary', 'tags', 'strength',
-    'confidence', 'isVerified', 'isPinned', 'sourceType', 'sourceId', 'provenance', 'expiresAt',
+    'kind', 'memoryType', 'subject', 'subjectUserId', 'subjectLogin', 'content', 'context', 'summary', 'tags', 'strength',
+    'confidence', 'isVerified', 'isPinned', 'sourceType', 'sourceId', 'provenance', 'expiresAt', 'lastDecayedAt',
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) return null;
 
   const content = boundedString(value.content, 4_000, true);
+  const context = boundedString(value.context ?? '', 4_000);
   const summary = boundedString(value.summary ?? '', 1_000);
   const subjectUserId = value.subjectUserId === undefined || value.subjectUserId === null
     ? null : boundedString(value.subjectUserId, 64, true);
@@ -86,6 +97,8 @@ function parseInput(value: unknown): Required<Omit<CreateDurableMemoryInput, 'su
   const sourceId = value.sourceId === undefined || value.sourceId === null
     ? null : boundedString(value.sourceId, 200, true);
   const kind = value.kind ?? 'long_term';
+  const memoryType = value.memoryType ?? 'fact';
+  const subject = value.subject ?? 'chat_general';
   const sourceType = value.sourceType ?? 'manual';
   const tags = value.tags ?? [];
   const strength = boundedScore(value.strength, 0.5);
@@ -93,24 +106,34 @@ function parseInput(value: unknown): Required<Omit<CreateDurableMemoryInput, 'su
   const provenance = value.provenance ?? {};
   const expiresAt = value.expiresAt === undefined || value.expiresAt === null
     ? null : boundedString(value.expiresAt, 40, true);
+  const lastDecayedAt = value.lastDecayedAt === undefined || value.lastDecayedAt === null
+    ? null : boundedString(value.lastDecayedAt, 40, true);
 
-  if (!content || summary === null || subjectUserId === null && value.subjectUserId != null ||
+  if (!content || context === null || summary === null || subjectUserId === null && value.subjectUserId != null ||
       subjectLogin === null && value.subjectLogin != null || sourceId === null && value.sourceId != null ||
-      !['long_term', 'golden'].includes(String(kind)) || !SOURCE_TYPES.includes(sourceType as DurableMemorySource) ||
+      !['long_term', 'golden'].includes(String(kind)) ||
+      !['fact', 'trait', 'story', 'event', 'preference', 'opinion', 'milestone'].includes(String(memoryType)) ||
+      !['streamer', 'chatter', 'chat_general', 'bot_self'].includes(String(subject)) ||
+      !SOURCE_TYPES.includes(sourceType as DurableMemorySource) ||
       !Array.isArray(tags) || tags.length > 20 ||
       tags.some((tag) => typeof tag !== 'string' || !tag.trim() || tag.trim().length > 40) ||
       strength === null || confidence === null ||
       (value.isVerified !== undefined && typeof value.isVerified !== 'boolean') ||
       (value.isPinned !== undefined && typeof value.isPinned !== 'boolean') ||
       !isRecord(provenance) || JSON.stringify(provenance).length > 4_000 ||
-      expiresAt === null && value.expiresAt != null) return null;
+      expiresAt === null && value.expiresAt != null ||
+      lastDecayedAt === null && value.lastDecayedAt != null) return null;
 
-  if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) return null;
+  if ((expiresAt && !Number.isFinite(Date.parse(expiresAt))) ||
+      (lastDecayedAt && !Number.isFinite(Date.parse(lastDecayedAt)))) return null;
   return {
     kind: kind as DurableMemoryKind,
+    memoryType: memoryType as DurableMemoryType,
+    subject: subject as DurableMemorySubject,
     subjectUserId,
     subjectLogin,
     content,
+    context,
     summary,
     tags: tags.map((tag) => (tag as string).trim()),
     strength,
@@ -121,6 +144,7 @@ function parseInput(value: unknown): Required<Omit<CreateDurableMemoryInput, 'su
     sourceId,
     provenance,
     expiresAt,
+    lastDecayedAt,
   };
 }
 
@@ -128,9 +152,12 @@ function toMemory(row: Record<string, unknown>): DurableMemory {
   return {
     id: String(row.id),
     kind: row.kind as DurableMemoryKind,
+    memoryType: row.memory_type as DurableMemoryType,
+    subject: row.subject as DurableMemorySubject,
     subjectUserId: row.subject_user_id == null ? null : String(row.subject_user_id),
     subjectLogin: row.subject_login == null ? null : String(row.subject_login),
     content: String(row.content),
+    context: String(row.context ?? ''),
     summary: String(row.summary ?? ''),
     tags: Array.isArray(row.tags) ? row.tags.filter((tag): tag is string => typeof tag === 'string') : [],
     strength: Number(row.strength),
@@ -142,6 +169,7 @@ function toMemory(row: Record<string, unknown>): DurableMemory {
     sourceId: row.source_id == null ? null : String(row.source_id),
     referenceCount: Number(row.reference_count),
     lastReferencedAt: row.last_referenced_at ? new Date(row.last_referenced_at as string | Date).toISOString() : null,
+    lastDecayedAt: row.last_decayed_at ? new Date(row.last_decayed_at as string | Date).toISOString() : null,
     expiresAt: row.expires_at ? new Date(row.expires_at as string | Date).toISOString() : null,
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
@@ -177,9 +205,9 @@ export class PostgresDurableMemoryRepository {
     }
     await this.assertChannelScope(ownerId, channelId);
     const result = await this.pool.query(
-      `SELECT id, kind, subject_user_id, subject_login, content, summary, tags,
+      `SELECT id, kind, memory_type, subject, subject_user_id, subject_login, content, context, summary, tags,
               strength, confidence, is_verified, is_pinned, status, source_type,
-              source_id, reference_count, last_referenced_at, expires_at, created_at, updated_at
+              source_id, reference_count, last_referenced_at, last_decayed_at, expires_at, created_at, updated_at
          FROM durable_memories
         WHERE owner_id = $1 AND channel_id = $2 AND status = 'active'
           AND (expires_at IS NULL OR expires_at > NOW())
@@ -198,15 +226,16 @@ export class PostgresDurableMemoryRepository {
       `INSERT INTO durable_memories (
          owner_id, channel_id, kind, subject_user_id, subject_login, content, summary,
          tags, strength, confidence, is_verified, is_pinned, source_type, source_id,
-         provenance, expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16)
-       RETURNING id, kind, subject_user_id, subject_login, content, summary, tags,
+         provenance, expires_at, memory_type, subject, context, last_decayed_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20)
+       RETURNING id, kind, memory_type, subject, subject_user_id, subject_login, content, context, summary, tags,
                  strength, confidence, is_verified, is_pinned, status, source_type,
-                 source_id, reference_count, last_referenced_at, expires_at, created_at, updated_at`,
+                 source_id, reference_count, last_referenced_at, last_decayed_at, expires_at, created_at, updated_at`,
       [
         ownerId, channelId, input.kind, input.subjectUserId, input.subjectLogin, input.content,
         input.summary, input.tags, input.strength, input.confidence, input.isVerified,
         input.isPinned, input.sourceType, input.sourceId, JSON.stringify(input.provenance), input.expiresAt,
+        input.memoryType, input.subject, input.context, input.lastDecayedAt,
       ],
     );
     const row = result.rows[0];
