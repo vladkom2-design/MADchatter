@@ -25,13 +25,16 @@ function makeGateway(configured = true, candidate = 'That recovery was clean.'):
   decisionModel: LocalDecisionModelGateway;
   generationGateway: ChannelGenerationGateway;
   get requests(): number;
+  get contexts(): string[];
 } {
   let requests = 0;
+  const contexts: string[] = [];
   const decisionModel: LocalDecisionModelGateway = {
     isConfigured: true,
-    async evaluate(_request, signal) {
+    async evaluate(request, signal) {
       if (signal?.aborted) throw new Error('cancelled');
       requests += 1;
+      contexts.push(String(request.messages[0]?.content ?? ''));
       return {
         model: 'qwen3:1.7b',
         json: {
@@ -47,9 +50,10 @@ function makeGateway(configured = true, candidate = 'That recovery was clean.'):
   };
   const generationGateway: ChannelGenerationGateway = {
     isConfigured: configured,
-    async generate(_request, signal) {
+    async generate(request, signal) {
       if (signal?.aborted) throw new Error('cancelled');
       requests += 1;
+      contexts.push(String(request.messages[0]?.content ?? ''));
       const json = { candidates: [candidate] };
       const result: AIProviderResult = {
         provider: 'openai',
@@ -66,6 +70,7 @@ function makeGateway(configured = true, candidate = 'That recovery was clean.'):
     decisionModel,
     generationGateway,
     get requests() { return requests; },
+    get contexts() { return [...contexts]; },
   };
 }
 
@@ -182,6 +187,17 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     [channelId],
   );
 
+  await pool.query(
+    `INSERT INTO durable_memories (
+       owner_id, channel_id, kind, memory_type, subject, subject_user_id, subject_login,
+       content, context, tags, strength, confidence, source_type, provenance
+     ) VALUES ($1, $2, 'long_term', 'fact', 'chatter', $3, 'viewer1',
+               'Viewer 1 enjoys callbacks about horror games',
+               'Learned in earlier streams', ARRAY['horror', 'callbacks'], 0.85, 0.9,
+               'chat', '{}'::jsonb)`,
+    [ownerId, channelId, 'viewer-1-' + suffix],
+  );
+
   // The integration fixture represents a confirmed offline channel. Unknown or
   // uncollected metadata must fail closed before paid generation without a frame.
   await pool.query(
@@ -214,6 +230,11 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
   assert.equal(evaluatedBatch.claimed, 1);
   assert.equal(evaluatedBatch.delivered, 1);
   assert.equal(fake.requests, 2, 'local decision and paid generation are separate calls');
+  assert.equal(fake.contexts.length, 2);
+  assert.ok(fake.contexts.every((content) => content.includes('Viewer 1 enjoys callbacks about horror games')),
+    'both the local decision model and paid generation receive the bounded server memory context');
+  assert.ok(fake.contexts.every((content) => !content.includes(ownerId)),
+    'the internal owner scope is never forwarded to either model');
 
   const decision = await pool.query<{ status: string; reason_code: string }>(
     `SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1`,
