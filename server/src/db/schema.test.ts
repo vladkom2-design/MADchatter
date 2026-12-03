@@ -230,6 +230,7 @@ test('Stage 11 owner generation provider migration and Drizzle schema protect en
 
 
 const durableMemoryMigrationPath = join(currentDirectory, '../../migrations/0011_durable_memory_foundation.sql');
+const durableMemoryLifecycleMigrationPath = join(currentDirectory, '../../migrations/0012_memory_extraction_lifecycle.sql');
 
 test('Stage 12 durable memory migration and Drizzle schema define scoped stores and resumable import metadata', async () => {
   const sql = await readFile(durableMemoryMigrationPath, 'utf8');
@@ -277,4 +278,25 @@ test('Stage 12 durable memory migration and Drizzle schema define scoped stores 
   }
   assert.ok(drizzleSchema.includes('durableMemories, durableUserProfiles, durableInsideJokes'));
   assert.ok(drizzleSchema.includes('memoryExtractionRuns, memoryImportBatches'));
+});
+
+test('Stage 12.4 extraction lifecycle is durable, single-attempt and non-retriable after ambiguity', async () => {
+  const sql = await readFile(durableMemoryLifecycleMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  for (const column of [
+    'request_hash TEXT NOT NULL', 'claim_token UUID', 'lease_owner TEXT',
+    'lease_until TIMESTAMPTZ', 'attempt_count INTEGER NOT NULL DEFAULT 0',
+    'provider_call_started_at TIMESTAMPTZ', 'indeterminate_at TIMESTAMPTZ', 'result_hash TEXT',
+  ]) assert.ok(sql.includes(column), 'Missing extraction lifecycle field: ' + column);
+  assert.ok(sql.includes("status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'indeterminate')"));
+  assert.ok(sql.includes('attempt_count BETWEEN 0 AND 1'));
+  assert.ok(sql.includes('memory_extraction_runs_one_active_uq'));
+  assert.ok(sql.includes('memory_extraction_runs_expired_lease_idx'));
+  assert.ok(sql.includes("status = 'running' AND claim_token IS NOT NULL AND lease_owner IS NOT NULL AND lease_until IS NOT NULL"));
+  assert.ok(sql.includes("status = 'indeterminate' AND indeterminate_at IS NOT NULL"));
+  assert.ok(drizzleSchema.includes("status: text('status').$type<'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'indeterminate'>()"));
+  assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
+  assert.ok(drizzleSchema.includes("attemptCount: integer('attempt_count')"));
+  assert.ok(drizzleSchema.includes("uniqueIndex('memory_extraction_runs_one_active_uq')"));
+  assert.ok(drizzleSchema.includes("check('memory_extraction_runs_indeterminate_check'"));
 });

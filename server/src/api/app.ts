@@ -20,6 +20,8 @@ import { PostgresGenerationProviderRepository } from '../application/generationP
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { AIProviderGateway, AIProviderGatewayError } from '../application/providerGateway.js';
+import { DurableMemoryExtractionService } from '../application/durableMemoryExtractionService.js';
+import { createMemoryExtractionRouter } from '../application/durableMemoryExtractionRouter.js';
 
 export function createApiApp() {
   const app = express();
@@ -190,6 +192,22 @@ export function createApiApp() {
     checkDecisionRuntime: (signal) => decisionModelGateway.checkHealth(signal),
     decisionRuntimeEnabled: env.DECISION_RUNTIME_ENABLED,
     decisionModel: env.DECISION_MODEL,
+  }));
+  app.use(createMemoryExtractionRouter({
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
+    service: new DurableMemoryExtractionService({
+      pool,
+      generationProviderRepository,
+      applicationEnabled: env.AI_APPLICATION_ENABLED,
+      broadcasterUserId: env.TWITCH_BROADCASTER_USER_ID,
+      botUserId: env.TWITCH_BOT_USER_ID,
+    }),
   }));
   app.use(createDashboardApplicationRouter({
     pool,

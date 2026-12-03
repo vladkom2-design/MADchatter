@@ -297,6 +297,7 @@ export class DurableMemoryExtractionService {
     if (!channel) throw new MemoryExtractionServiceError('channel_session_unavailable');
     const aiConfig = asRecord(channel.ai_config);
     if (aiConfig?.enabled !== true) throw new MemoryExtractionServiceError('channel_ai_disabled');
+    await this.expireStaleChannelRuns(ownerId, channel.id);
     const messages = await this.loadMessages(ownerId, channel, input.sourceEventIds);
     const run = await this.createOrLoadRun(ownerId, channel.id, input);
     const hash = hashIds(input.sourceEventIds);
@@ -324,13 +325,21 @@ export class DurableMemoryExtractionService {
     const claimToken = randomUUID();
     const leaseOwner = 'memory-extraction:' + randomUUID();
     const leaseMs = Math.max(60_000, configured.configuration.timeoutMs ?? 45_000) + 30_000;
-    const claim = await this.options.pool.query(
+    let claim;
+    try {
+      claim = await this.options.pool.query(
       'UPDATE memory_extraction_runs SET status = \'running\', claim_token = $3, lease_owner = $4, ' +
       'lease_until = NOW() + ($5::bigint * INTERVAL \'1 millisecond\'), attempt_count = 1, ' +
       'started_at = COALESCE(started_at, NOW()), provider_call_started_at = NOW(), updated_at = NOW() ' +
       'WHERE owner_id = $1 AND id = $2 AND status = \'queued\' AND attempt_count = 0 RETURNING id',
-      [ownerId, run.id, claimToken, leaseOwner, leaseMs],
-    );
+        [ownerId, run.id, claimToken, leaseOwner, leaseMs],
+      );
+    } catch (error) {
+      if (isRecord(error) && error.code === '23505') {
+        throw new MemoryExtractionServiceError('extraction_in_progress');
+      }
+      throw error;
+    }
     if (claim.rowCount !== 1) {
       const refreshed = await this.readRow(ownerId, run.id);
       if (!refreshed) throw new MemoryExtractionServiceError('database_unavailable');
@@ -356,8 +365,9 @@ export class DurableMemoryExtractionService {
       });
     } catch (error) {
       const code = error instanceof AIProviderGatewayError ? error.code : 'provider_request_failed';
-      const ambiguous = ['timeout', 'network_error', 'rate_limited', 'provider_unavailable', 'cancelled'].includes(code);
-      await this.finishClaim(run.id, claimToken, ambiguous ? 'indeterminate' : 'failed', code);
+      // The provider request has crossed the external boundary. Even a nominal
+      // provider error may follow upstream execution/billing, so never retry it.
+      await this.finishClaim(run.id, claimToken, 'indeterminate', code);
       const refreshed = await this.readRow(ownerId, run.id);
       if (!refreshed) throw new MemoryExtractionServiceError('database_unavailable');
       return toReadModel(refreshed);
@@ -419,6 +429,15 @@ export class DurableMemoryExtractionService {
       [ownerId, this.options.botUserId, this.options.broadcasterUserId],
     );
     return result.rows[0] ?? null;
+  }
+
+  private async expireStaleChannelRuns(ownerId: string, channelId: string): Promise<void> {
+    await this.options.pool.query(
+      'UPDATE memory_extraction_runs SET status = \'indeterminate\', indeterminate_at = NOW(), completed_at = NOW(), ' +
+      'safe_error_code = \'extraction_lease_expired\', claim_token = NULL, lease_owner = NULL, lease_until = NULL, updated_at = NOW() ' +
+      'WHERE owner_id = $1 AND channel_id = $2 AND status = \'running\' AND lease_until <= NOW()',
+      [ownerId, channelId],
+    );
   }
 
   private async loadMessages(ownerId: string, channel: ChannelRow, ids: string[]): Promise<SourceMessage[]> {

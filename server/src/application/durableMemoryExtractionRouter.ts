@@ -85,7 +85,7 @@ export function createMemoryExtractionRouter(options: MemoryExtractionRouterOpti
   }
   const router = express.Router();
 
-  router.post('/api/v1/memory/extractions', async (req: Request, res: Response) => {
+  router.post('/api/v1/ai/memory/extractions', async (req: Request, res: Response) => {
     noStore(res);
     if (!originAllowed(req, options.dashboardOrigin)) {
       sendError(res, 403, 'origin_not_allowed', 'Origin не разрешён.');
@@ -104,7 +104,7 @@ export function createMemoryExtractionRouter(options: MemoryExtractionRouterOpti
     }
   });
 
-  router.get('/api/v1/memory/extractions/:id', async (req: Request, res: Response) => {
+  router.get('/api/v1/ai/memory/extractions/:id', async (req: Request, res: Response) => {
     noStore(res);
     if (!originAllowed(req, options.dashboardOrigin)) {
       sendError(res, 403, 'origin_not_allowed', 'Origin не разрешён.');
