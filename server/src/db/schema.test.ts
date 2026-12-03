@@ -230,6 +230,7 @@ test('Stage 11 owner generation provider migration and Drizzle schema protect en
 
 
 const durableMemoryMigrationPath = join(currentDirectory, '../../migrations/0011_durable_memory_foundation.sql');
+const durableMemoryImportMigrationPath = join(currentDirectory, '../../migrations/0013_resumable_memory_import_journal.sql');
 const durableMemoryLifecycleMigrationPath = join(currentDirectory, '../../migrations/0012_memory_extraction_lifecycle.sql');
 
 test('Stage 12 durable memory migration and Drizzle schema define scoped stores and resumable import metadata', async () => {
@@ -299,4 +300,24 @@ test('Stage 12.4 extraction lifecycle is durable, single-attempt and non-retriab
   assert.ok(drizzleSchema.includes("attemptCount: integer('attempt_count')"));
   assert.ok(drizzleSchema.includes("uniqueIndex('memory_extraction_runs_one_active_uq')"));
   assert.ok(drizzleSchema.includes("check('memory_extraction_runs_indeterminate_check'"));
+});
+
+test('Stage 12.5 migration and Drizzle schema define resumable chunks, rollback journal and channel notes', async () => {
+  const sql = await readFile(durableMemoryImportMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  for (const table of ['durable_channel_memory_notes', 'memory_import_chunks', 'memory_import_operations']) {
+    assert.ok(sql.includes('CREATE TABLE ' + table + ' ('), 'SQL migration missing: ' + table);
+    assert.ok(drizzleSchema.includes("pgTable('" + table + "'"), 'Drizzle schema missing: ' + table);
+  }
+  assert.ok(sql.includes('UNIQUE (owner_id, channel_id, import_id, domain)'));
+  assert.ok(sql.includes('UNIQUE (batch_id, chunk_index)'));
+  assert.ok(sql.includes('payload_checksum TEXT NOT NULL'));
+  assert.ok(sql.includes('before_snapshot JSONB'));
+  assert.ok(sql.includes("rollback_state IN ('not_required', 'pending', 'rolled_back', 'conflict')"));
+  assert.ok(sql.includes('FOREIGN KEY (batch_id, owner_id, channel_id)'));
+  assert.ok(sql.includes('FOREIGN KEY (chunk_id, owner_id, channel_id)'));
+  assert.ok(drizzleSchema.includes('memoryImportChunks'));
+  assert.ok(drizzleSchema.includes('memoryImportOperations'));
+  assert.ok(drizzleSchema.includes('durableChannelMemoryNotes'));
+  assert.ok(drizzleSchema.includes('memory_import_operations_rollback_check'));
 });
