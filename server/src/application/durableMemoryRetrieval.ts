@@ -290,7 +290,7 @@ export class DurableMemoryRetrievalService {
     const scoredMemories = allMemories
       .map((memory) => scoreMemory(memory, activeUserIds, activeLogins, queryTokens,
         typeof personality?.mood === 'string' ? personality.mood : null, now))
-      .filter((item) => item.score >= 0.2)
+      .filter((item) => item.score >= 0.2 || item.record.kind === 'golden' || item.record.isPinned)
       .sort((a, b) => b.score - a.score);
     const profiles = allProfiles.filter((profile) => profile.isBlocked !== true &&
       (activeUserIds.has(String(profile.twitchUserId)) ||
