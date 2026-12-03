@@ -292,7 +292,7 @@ test('Stage 12.4 extraction lifecycle is durable, single-attempt and non-retriab
   assert.ok(sql.includes('attempt_count BETWEEN 0 AND 1'));
   assert.ok(sql.includes('memory_extraction_runs_one_active_uq'));
   assert.ok(sql.includes('memory_extraction_runs_expired_lease_idx'));
-  assert.match(sql, /status = 'running'\\s+AND claim_token IS NOT NULL\\s+AND lease_owner IS NOT NULL\\s+AND lease_until IS NOT NULL/);
+  assert.match(sql, /status = 'running'\s+AND claim_token IS NOT NULL\s+AND lease_owner IS NOT NULL\s+AND lease_until IS NOT NULL/);
   assert.ok(sql.includes("status = 'indeterminate' AND indeterminate_at IS NOT NULL"));
   assert.ok(drizzleSchema.includes("status: text('status').$type<'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'indeterminate'>()"));
   assert.ok(drizzleSchema.includes("claimToken: uuid('claim_token')"));
