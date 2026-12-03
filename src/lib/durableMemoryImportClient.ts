@@ -48,11 +48,36 @@ export interface BuiltMemoryImportPlan {
   chunks: Record<ImportDomain, unknown[][]>;
 }
 
+export interface ImportApiBatchState {
+  id: string;
+  importId: string;
+  domain: ImportDomain;
+  status: string;
+  sourceCount: number;
+  expectedChunkCount: number;
+  uploadedChunkCount: number;
+  appliedChunkCount: number;
+  acceptedCount: number;
+  skippedCount: number;
+  conflictCount: number;
+  manifestChecksum: string;
+  preview: Record<string, unknown> | null;
+  chunks: Array<{
+    index: number;
+    checksum: string;
+    recordCount: number;
+    status: string;
+    acceptedCount: number;
+    skippedCount: number;
+    conflictCount: number;
+  }>;
+}
+
 export interface ImportApiResult {
   schemaVersion: 1;
   importId: string;
   channel: string;
-  batches: Array<Record<string, unknown> & { domain: ImportDomain }>;
+  batches: ImportApiBatchState[];
 }
 
 export class DurableMemoryImportClientError extends Error {
@@ -213,10 +238,15 @@ export async function uploadMemoryImportPlan(
     method: 'POST',
     body: JSON.stringify(plan.manifest),
   });
+
+  // Replay only batches that are still accepting chunks. Immutable chunk IDs
+  // and checksums make retry safe if the browser closed after a response was lost.
   for (const domain of DOMAINS) {
+    const batch = state.batches.find((item) => item.domain === domain);
+    if (!batch || !['created', 'uploading', 'paused'].includes(batch.status)) continue;
     const domainChunks = plan.chunks[domain];
     for (let index = 0; index < domainChunks.length; index++) {
-      state = await requestJson<ImportApiResult>(
+      await requestJson<ImportApiBatchState>(
         '/api/v1/memory/imports/' + encodeURIComponent(plan.manifest.importId) + '/' +
           domain + '/chunks/' + index,
         { method: 'PUT', body: JSON.stringify({ records: domainChunks[index] }) },
@@ -224,15 +254,18 @@ export async function uploadMemoryImportPlan(
       onProgress?.({ domain, uploadedChunks: index + 1, totalChunks: domainChunks.length });
     }
   }
-  for (const domain of DOMAINS) {
-    await requestJson('/api/v1/memory/imports/' + encodeURIComponent(plan.manifest.importId) + '/' + domain + '/preview', {
-      method: 'POST',
-      body: '{}',
-    });
-  }
-  return requestJson<ImportApiResult>('/api/v1/memory/imports/' + encodeURIComponent(plan.manifest.importId));
-}
 
+  state = await readMemoryImport(plan.manifest.importId);
+  for (const domain of DOMAINS) {
+    const batch = state.batches.find((item) => item.domain === domain);
+    if (!batch || !['created', 'uploading', 'uploaded', 'paused'].includes(batch.status)) continue;
+    await requestJson<ImportApiBatchState>(
+      '/api/v1/memory/imports/' + encodeURIComponent(plan.manifest.importId) + '/' + domain + '/preview',
+      { method: 'POST', body: '{}' },
+    );
+  }
+  return readMemoryImport(plan.manifest.importId);
+}
 export function applyMemoryImport(importId: string): Promise<ImportApiResult> {
   return requestJson('/api/v1/memory/imports/' + encodeURIComponent(importId) + '/apply', {
     method: 'POST', body: '{}',
