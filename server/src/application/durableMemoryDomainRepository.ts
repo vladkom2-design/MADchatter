@@ -100,6 +100,10 @@ function boundedArray(value: unknown, maxItems: number, maxText: number): string
   const items = value.map((item) => boundedText(item, maxText, true));
   return items.some((item) => item === null) ? null : items as string[];
 }
+function finiteNumber(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
 function boundedScore(value: unknown, fallback: number): number | null {
   if (value === undefined) return fallback;
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
@@ -153,7 +157,10 @@ export class PostgresDurableMemoryDomainRepository {
         LIMIT $3`,
       [ownerId, channelId, limit],
     );
-    return result.rows;
+    return result.rows.map((row) => ({
+      ...row,
+      rapportScore: finiteNumber(row.rapportScore, 50),
+    }));
   }
 
   async upsertProfile(ownerId: string, channelId: string, value: unknown): Promise<Record<string, unknown>> {
@@ -424,7 +431,11 @@ export class PostgresDurableMemoryDomainRepository {
         LIMIT $4`,
       [ownerId, channelId, currentSessionKey ?? null, limit],
     );
-    return result.rows;
+    return result.rows.map((row) => ({
+      ...row,
+      significance: finiteNumber(row.significance, 0.5),
+      confidence: finiteNumber(row.confidence, 0.5),
+    }));
   }
 
   async markEpisodeRecalled(ownerId: string, channelId: string, episodeId: string): Promise<boolean> {
