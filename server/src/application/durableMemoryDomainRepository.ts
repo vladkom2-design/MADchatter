@@ -380,6 +380,87 @@ export class PostgresDurableMemoryDomainRepository {
     return row;
   }
 
+  async listJokes(ownerId: string, channelId: string, limit = 12): Promise<Record<string, unknown>[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      throw new DurableMemoryDomainError('invalid_input');
+    }
+    await this.assertChannelScope(ownerId, channelId);
+    const result = await this.pool.query(
+      `SELECT id, origin, origin_timestamp AS "originTimestamp", punchline, context,
+              participants, variations, usage_count AS "usageCount", last_used_at AS "lastUsedAt",
+              last_decayed_at AS "lastDecayedAt", strength, status, provenance,
+              created_at AS "createdAt", updated_at AS "updatedAt"
+         FROM durable_inside_jokes
+        WHERE owner_id = $1 AND channel_id = $2 AND status <> 'retired'
+        ORDER BY (status = 'active') DESC, strength DESC, last_used_at DESC NULLS LAST
+        LIMIT $3`,
+      [ownerId, channelId, limit],
+    );
+    return result.rows;
+  }
+
+  async listEpisodes(
+    ownerId: string, channelId: string, currentSessionKey?: string, limit = 12,
+  ): Promise<Record<string, unknown>[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
+        (currentSessionKey !== undefined && (typeof currentSessionKey !== 'string' || currentSessionKey.length > 200))) {
+      throw new DurableMemoryDomainError('invalid_input');
+    }
+    await this.assertChannelScope(ownerId, channelId);
+    const result = await this.pool.query(
+      `SELECT id, session_key AS "sessionKey", title, summary, topics, participants, kind,
+              started_at AS "startedAt", ended_at AS "endedAt", significance, confidence,
+              human_evidence AS "humanEvidence", streamer_involved AS "streamerInvolved",
+              agent_role AS "agentRole", evidence_moment_ids AS "evidenceMomentIds",
+              evidence_lines AS "evidenceLines", related_episode_ids AS "relatedEpisodeIds",
+              event_data AS "eventData", retention, state, is_pinned AS "isPinned",
+              provenance, recall_count AS "recallCount", last_recalled_at AS "lastRecalledAt",
+              created_at AS "createdAt", updated_at AS "updatedAt"
+         FROM durable_episodes
+        WHERE owner_id = $1 AND channel_id = $2
+          AND state IN ('retained', 'compacted')
+          AND (retention = 'persistent' OR (retention = 'session' AND session_key = $3))
+        ORDER BY is_pinned DESC, significance DESC, ended_at DESC
+        LIMIT $4`,
+      [ownerId, channelId, currentSessionKey ?? null, limit],
+    );
+    return result.rows;
+  }
+
+  async markEpisodeRecalled(ownerId: string, channelId: string, episodeId: string): Promise<boolean> {
+    await this.assertChannelScope(ownerId, channelId);
+    const result = await this.pool.query(
+      `UPDATE durable_episodes
+          SET recall_count = recall_count + 1, last_recalled_at = NOW(), updated_at = NOW()
+        WHERE id = $1 AND owner_id = $2 AND channel_id = $3
+          AND state IN ('retained', 'compacted')`,
+      [episodeId, ownerId, channelId],
+    );
+    return result.rowCount === 1;
+  }
+
+  async retireJoke(ownerId: string, channelId: string, jokeId: string): Promise<boolean> {
+    await this.assertChannelScope(ownerId, channelId);
+    const result = await this.pool.query(
+      `UPDATE durable_inside_jokes
+          SET status = 'retired', updated_at = NOW()
+        WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND status <> 'retired'`,
+      [jokeId, ownerId, channelId],
+    );
+    return result.rowCount === 1;
+  }
+
+  async archiveEpisode(ownerId: string, channelId: string, episodeId: string): Promise<boolean> {
+    await this.assertChannelScope(ownerId, channelId);
+    const result = await this.pool.query(
+      `UPDATE durable_episodes
+          SET state = 'archived', updated_at = NOW()
+        WHERE id = $1 AND owner_id = $2 AND channel_id = $3 AND state <> 'archived'`,
+      [episodeId, ownerId, channelId],
+    );
+    return result.rowCount === 1;
+  }
+
   async createMemoryLink(
     ownerId: string, channelId: string,
     sourceMemoryId: string, targetMemoryId: string,
