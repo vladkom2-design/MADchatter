@@ -186,7 +186,7 @@ export class PostgresDurableMemoryDomainRepository {
     const numberValid = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
     if (!twitchUserId || !username || displayName === null || firstSeenAt === undefined || lastSeenAt === undefined ||
         !traits || !interests || !knownFacts || !sharedJokes || notes === null || !provenance ||
-        importedFromId === null || !RELATIONSHIPS.includes(relationship as MemoryRelationship) ||
+        value.importedFromId != null && importedFromId === null || !RELATIONSHIPS.includes(relationship as MemoryRelationship) ||
         typeof rapportScore !== 'number' || !Number.isFinite(rapportScore) || rapportScore < 0 || rapportScore > 100 ||
         !numberValid(totalMessages) || !numberValid(messagesThisSession) || !Array.isArray(history) || history.length > 50 ||
         !history.every((item) => isRecord(item) && typeof item.type === 'string' && item.type.length <= 40 &&
@@ -280,7 +280,7 @@ export class PostgresDurableMemoryDomainRepository {
           isoOrNull(item.timestamp) !== undefined && isoOrNull(item.timestamp) !== null) ||
         typeof usageCount !== 'number' || !Number.isSafeInteger(usageCount) || usageCount < 0 ||
         lastUsedAt === undefined || lastDecayedAt === undefined || strength === null ||
-        !JOKE_STATUSES.includes(status as MemoryJokeStatus) || !provenance || importedFromId === null) {
+        !JOKE_STATUSES.includes(status as MemoryJokeStatus) || !provenance || value.importedFromId != null && importedFromId === null) {
       throw new DurableMemoryDomainError('invalid_input');
     }
     await this.assertChannelScope(ownerId, channelId);
@@ -346,7 +346,7 @@ export class PostgresDurableMemoryDomainRepository {
         (value.humanEvidence !== undefined && typeof value.humanEvidence !== 'boolean') ||
         (value.streamerInvolved !== undefined && typeof value.streamerInvolved !== 'boolean') ||
         (value.isPinned !== undefined && typeof value.isPinned !== 'boolean') ||
-        importedFromId === null) throw new DurableMemoryDomainError('invalid_input');
+        value.importedFromId != null && importedFromId === null) throw new DurableMemoryDomainError('invalid_input');
 
     await this.assertChannelScope(ownerId, channelId);
     const result = await this.pool.query(
