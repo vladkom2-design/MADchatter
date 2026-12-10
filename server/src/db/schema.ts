@@ -786,9 +786,9 @@ export const aiOperations = pgTable('ai_operations', {
   index('ai_operations_lease_expiry_idx').on(table.leaseUntil).where(sql.raw("status IN ('running', 'cancel_requested')")),
   check('ai_operations_session_generation_check', sql.raw('session_generation >= 1')),
   check('ai_operations_type_check', sql.raw("operation_type IN ('forge.generate', 'forge.refine')")),
-  check('ai_operations_idempotency_key_check', sql.raw("length(idempotency_key) BETWEEN 16 AND 128 AND idempotency_key ~ '^[A-Za-z0-9._:-]+ durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+  check('ai_operations_idempotency_key_check', sql.raw("length(idempotency_key) BETWEEN 16 AND 128 AND idempotency_key ~ '^[A-Za-z0-9._:-]+$'")),
 ")),
-  check('ai_operations_request_hash_check', sql.raw("request_hash ~ '^[a-f0-9]{64} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+  check('ai_operations_request_hash_check', sql.raw("request_hash ~ '^[a-f0-9]{64}$'")),
 ")),
   check('ai_operations_status_check', sql.raw("status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
   check('ai_operations_request_payload_check', sql.raw("jsonb_typeof(request_payload) = 'object' AND octet_length(request_payload::text) <= 32768")),
@@ -796,7 +796,7 @@ export const aiOperations = pgTable('ai_operations', {
   check('ai_operations_provider_check', sql.raw("provider_name IS NULL OR provider_name IN ('openai', 'openai-compatible', 'gemini', 'anthropic')")),
   check('ai_operations_model_check', sql.raw("model_name IS NULL OR length(model_name) BETWEEN 1 AND 200")),
   check('ai_operations_usage_check', sql.raw("(input_tokens IS NULL OR input_tokens >= 0) AND (output_tokens IS NULL OR output_tokens >= 0)")),
-  check('ai_operations_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+  check('ai_operations_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80}$'")),
 ")),
   check('ai_operations_lease_check', sql.raw("(status IN ('running', 'cancel_requested') AND claim_token IS NOT NULL AND lease_owner IS NOT NULL AND length(btrim(lease_owner)) BETWEEN 1 AND 160 AND lease_until IS NOT NULL AND attempt_count = 1 AND lease_epoch >= 1) OR (status NOT IN ('running', 'cancel_requested') AND claim_token IS NULL AND lease_owner IS NULL AND lease_until IS NULL)")),
   check('ai_operations_attempt_count_check', sql.raw('attempt_count BETWEEN 0 AND 1')),
@@ -826,7 +826,7 @@ export const aiOperationEvents = pgTable('ai_operation_events', {
   check('ai_operation_events_type_check', sql.raw("event_type IN ('created', 'claimed', 'provider_call_started', 'cancellation_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
   check('ai_operation_events_from_status_check', sql.raw("from_status IS NULL OR from_status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
   check('ai_operation_events_to_status_check', sql.raw("to_status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
-  check('ai_operation_events_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+  check('ai_operation_events_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80}$'")),
 ")),
   check('ai_operation_events_metadata_check', sql.raw("jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 16384")),
 ]);
