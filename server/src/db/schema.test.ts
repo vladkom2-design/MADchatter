@@ -16,6 +16,7 @@ const applicationClaimFencingMigrationPath = join(currentDirectory, '../../migra
 const durableTwitchSendQueueMigrationPath = join(currentDirectory, '../../migrations/0009_durable_twitch_send_queue.sql');
 const ownerGenerationProviderMigrationPath = join(currentDirectory, '../../migrations/0010_owner_generation_provider.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
+const aiOperationRuntimeMigrationPath = join(currentDirectory, '../../migrations/0016_ai_operation_runtime_claims.sql');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
   const sql = await readFile(migrationPath, 'utf8');
@@ -356,4 +357,22 @@ test('Stage 13.1 operation migration and Drizzle schema provide owner/session-sc
   assert.ok(drizzleSchema.includes("check('ai_operations_lease_check'"));
   assert.ok(drizzleSchema.includes("foreignKey({ name: 'ai_operation_events_operation_scope_fk'"));
   assert.ok(drizzleSchema.includes('aiOperations, aiOperationEvents'));
+});
+
+
+test('AI operation claims separate worker leases from the one-shot provider attempt marker', async () => {
+  const sql = await readFile(aiOperationRuntimeMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+
+  assert.ok(sql.includes('DROP CONSTRAINT ai_operations_lease_check'));
+  assert.ok(sql.includes('attempt_count BETWEEN 0 AND 1'));
+  assert.ok(sql.includes('ai_operations_attempt_marker_check'));
+  assert.ok(sql.includes('provider_call_started_at IS NOT NULL'));
+  assert.ok(sql.includes("'requeued'"));
+  assert.ok(sql.includes('ai_operations_session_queue_idx'));
+
+  assert.ok(drizzleSchema.includes("check('ai_operations_attempt_marker_check'"));
+  assert.ok(drizzleSchema.includes("check('ai_operations_terminal_attempt_check'"));
+  assert.ok(drizzleSchema.includes("index('ai_operations_session_queue_idx')"));
+  assert.ok(drizzleSchema.includes("'requeued', 'succeeded'"));
 });

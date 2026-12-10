@@ -196,7 +196,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Runtime worker and paid generation execution remain pending. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel is in implementation; CI acceptance pending. Worker is not wired to Runtime and no paid executor is present. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
@@ -215,7 +215,7 @@ Acceptance:
 - Idempotent retry replays the original job across Runtime restart/session generation change.
 
 Остаётся:
-- Runtime claim/lease/fencing worker; cooperative cancellation and indeterminate state after uncertain provider handoff.
+- Stage 13.2b Runtime claim/lease/fencing worker is in implementation; acceptance awaits CI. Production Runtime wiring remains deferred to Stage 13.3 so no job can be claimed without a real executor.
 - Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
 - Refine/Vision execution and bounded one-shot image handling.
 - Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.

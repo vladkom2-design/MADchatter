@@ -6,6 +6,7 @@ import {
   AIOperationRepositoryError,
   PostgresAIOperationRepository,
 } from './aiOperationRepository.js';
+import { PostgresAIOperationRuntimeRepository } from './aiOperationRuntimeRepository.js';
 
 const suffix = randomUUID().replaceAll('-', '');
 const ownerTwitchId = 'ai-operation-owner-' + suffix;
@@ -172,7 +173,7 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
   await pool.query(
     "UPDATE ai_operations SET status = 'running', claim_token = gen_random_uuid(), " +
       "lease_owner = 'ai-operation-integration', lease_until = NOW() + INTERVAL '2 minutes', " +
-      'lease_epoch = 1, attempt_count = 1, started_at = NOW() WHERE id = $1',
+      'lease_epoch = 1, attempt_count = 0, started_at = NOW() WHERE id = $1',
     [refine.operation.id],
   );
   const runningCancellation = await repository.requestCancellation(ownerId!, refine.operation.id);
@@ -205,4 +206,122 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
     (error: unknown) =>
       error instanceof AIOperationRepositoryError && error.code === 'channel_session_unavailable',
   );
+});
+
+
+test('PostgreSQL AI operation worker claims are fenced and never confuse a claim with a paid attempt', async () => {
+  assert.ok(ownerId && accountId && channelId && sessionId);
+
+  await pool.query(
+    "UPDATE twitch_accounts SET auth_status = 'active', revoked_at = NULL WHERE id = $1",
+    [accountId],
+  );
+  await pool.query(
+    "UPDATE channel_sessions SET desired_state = 'running', runtime_status = 'running', chat_status = 'connected', " +
+      "generation = 1, lease_owner = 'ai-operation-integration', lease_until = NOW() + INTERVAL '10 minutes' WHERE id = $1",
+    [sessionId],
+  );
+
+  const operations = new PostgresAIOperationRepository(pool);
+  const runtime = new PostgresAIOperationRuntimeRepository(pool);
+  const session = {
+    id: sessionId,
+    channelId: channelId,
+    generation: 1,
+    leaseOwner: 'ai-operation-integration',
+  };
+  const makeOperation = async (key: string) => operations.createForOwner({
+    ownerId: ownerId!,
+    operationType: 'forge.generate',
+    idempotencyKey: key,
+    input: {
+      instruction: 'Produce one short greeting for the chat',
+      contextMode: 'recent_chat',
+      candidateCount: 1,
+    },
+  });
+
+  const uncertain = await makeOperation('integration-claim-uncertain-' + suffix.slice(0, 16));
+  const firstClaim = await runtime.claimNext(session, 'ai-operation-worker-a', 5_000);
+  assert.ok(firstClaim);
+  assert.equal(firstClaim.id, uncertain.operation.id);
+  assert.equal(firstClaim.attemptCount, 0);
+  assert.equal(firstClaim.providerCallStartedAt, null);
+  assert.equal(await runtime.beginProviderCall(firstClaim), true);
+  assert.equal(await runtime.beginProviderCall(firstClaim), false);
+
+  await pool.query(
+    "UPDATE ai_operations SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1",
+    [uncertain.operation.id],
+  );
+  const uncertainRecovery = await runtime.recoverExpiredClaims(session);
+  assert.equal(uncertainRecovery.expiredIndeterminate, 1);
+  const uncertainRow = await pool.query<{
+    status: string;
+    attempt_count: number;
+    provider_call_started_at: Date | null;
+    indeterminate_at: Date | null;
+  }>(
+    'SELECT status, attempt_count, provider_call_started_at, indeterminate_at FROM ai_operations WHERE id = $1',
+    [uncertain.operation.id],
+  );
+  assert.equal(uncertainRow.rows[0]?.status, 'indeterminate');
+  assert.equal(uncertainRow.rows[0]?.attempt_count, 1);
+  assert.ok(uncertainRow.rows[0]?.provider_call_started_at);
+  assert.ok(uncertainRow.rows[0]?.indeterminate_at);
+
+  const requeue = await makeOperation('integration-claim-requeue-' + suffix.slice(0, 16));
+  const secondClaim = await runtime.claimNext(session, 'ai-operation-worker-a', 5_000);
+  assert.ok(secondClaim);
+  assert.equal(secondClaim.id, requeue.operation.id);
+  await pool.query(
+    "UPDATE ai_operations SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1",
+    [requeue.operation.id],
+  );
+  const requeueRecovery = await runtime.recoverExpiredClaims(session);
+  assert.equal(requeueRecovery.expiredRequeued, 1);
+  const requeuedRow = await pool.query<{ status: string; attempt_count: number }>(
+    'SELECT status, attempt_count FROM ai_operations WHERE id = $1',
+    [requeue.operation.id],
+  );
+  assert.equal(requeuedRow.rows[0]?.status, 'queued');
+  assert.equal(requeuedRow.rows[0]?.attempt_count, 0);
+
+  const secondClaimEpoch = await runtime.claimNext(session, 'ai-operation-worker-b', 5_000);
+  assert.ok(secondClaimEpoch);
+  assert.equal(secondClaimEpoch.id, requeue.operation.id);
+  assert.equal(secondClaimEpoch.leaseEpoch, secondClaim.leaseEpoch + 1);
+  assert.notEqual(secondClaimEpoch.claimToken, secondClaim.claimToken);
+
+  const cancellation = await operations.requestCancellation(ownerId!, requeue.operation.id);
+  assert.equal(cancellation?.status, 'cancel_requested');
+  assert.equal(await runtime.releaseClaim(secondClaimEpoch), true);
+  const cancelledRow = await pool.query<{ status: string; attempt_count: number }>(
+    'SELECT status, attempt_count FROM ai_operations WHERE id = $1',
+    [requeue.operation.id],
+  );
+  assert.equal(cancelledRow.rows[0]?.status, 'cancelled');
+  assert.equal(cancelledRow.rows[0]?.attempt_count, 0);
+
+  const stale = await makeOperation('integration-claim-stale-' + suffix.slice(0, 16));
+  await pool.query(
+    'UPDATE channel_sessions SET generation = 2 WHERE id = $1',
+    [sessionId],
+  );
+  const nextSession = { ...session, generation: 2 };
+  const staleRecovery = await runtime.recoverExpiredClaims(nextSession);
+  assert.ok(staleRecovery.staleFailed >= 1);
+  const staleRow = await pool.query<{ status: string; safe_error_code: string | null }>(
+    'SELECT status, safe_error_code FROM ai_operations WHERE id = $1',
+    [stale.operation.id],
+  );
+  assert.equal(staleRow.rows[0]?.status, 'failed');
+  assert.equal(staleRow.rows[0]?.safe_error_code, 'session_generation_stale');
+
+  assert.equal(await runtime.claimNext({ ...nextSession, leaseOwner: 'stale-runtime-owner' }, 'worker-stale', 5_000), null);
+  await pool.query(
+    "UPDATE channel_sessions SET lease_until = NOW() - INTERVAL '1 second' WHERE id = $1",
+    [sessionId],
+  );
+  assert.equal(await runtime.claimNext(nextSession, 'worker-expired-parent', 5_000), null);
 });

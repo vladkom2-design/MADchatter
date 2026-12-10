@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) принят по CI #441. Runtime worker и платное выполнение генерации пока не включены.
+**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) принят по CI #441. Stage 13.2b реализуется; acceptance ожидает CI. Worker пока не подключён к Runtime и не вызывает платного провайдера.
 
 ## 1. Цель и границы
 
@@ -49,21 +49,30 @@ Security and queue safeguards:
 - A retry with an existing key and identical normalized payload returns the original job before requiring a new Runtime session. A changed payload returns 409.
 - No paid generation provider, local decision model or worker is called by this API slice. CI #441 passed typecheck, all server unit tests, production build, Docker image build, all PostgreSQL/Redis integration tests, migration apply and idempotent rerun, API/Runtime readiness, 15 migrations, 31 Foundation tables, Stage 9.4 chaos regression and aggregate Validate server Foundation.
 
-## 4. Remaining Stage 13 slices
+## 4. Stage 13.2b — Runtime operation worker (реализуется; CI acceptance pending)
 
-1. **Stage 13.2b — Runtime operation worker:** PostgreSQL claim/lease/fencing, atomic event transitions, cancellation cooperation, graceful shutdown, lease expiry and indeterminate outcome after a possible provider side effect. Do not retry an uncertain paid request.
-2. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads.
+- Migration `0016_ai_operation_runtime_claims.sql` отделяет lease задания от факта платного вызова. Захват переводит operation в `running`, но оставляет `attempt_count = 0`.
+- Отдельная транзакция `beginProviderCall` выставляет единственный durable marker и `attempt_count = 1`. Любой будущий paid executor обязан await-ить этот gate непосредственно перед внешним network handoff.
+- Worker lease fenced тройкой claim token + worker identity + monotonic lease epoch. Продление ограничено актуальным parent Runtime lease и точным session ID/channel/generation.
+- До provider marker отмена/потеря claim может безопасно завершиться `cancelled` или `queued`; после marker ошибка/потеря lease становится `indeterminate`, автоматического повторного paid запроса нет.
+- Recovery отделяет same-generation expired claims от старых session generations: старые jobs никогда не перепривязываются к новой сессии.
+- Worker single-flight, поддерживает AbortSignal, renewal примерно на одной трети lease TTL и cooperative shutdown. Executor инжектируется; production executor, Runtime polling и платный вызов в Stage 13.2b не добавляются.
+- Stage 13.2b остаётся **непринятым** до typecheck, unit, PostgreSQL/Redis/Compose, migration idempotency, readiness и aggregate CI.
+
+## 5. Remaining Stage 13 slices
+
+1. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads.
 3. **Stage 13.4 — Refine and Vision:** refine execution, one-shot image reference/upload handling, size limits and cleanup. Live frame/transcript paths remain gated and are not assumed validated by recent-chat tests.
 4. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove browser provider SDK calls only after parity and regression acceptance.
 
 Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
 
-## 5. Safety and deployment boundaries
+## 6. Safety and deployment boundaries
 
 - API keys remain in the existing encrypted provider repository and never enter operation payloads, events or read models.
 - Generated candidates remain operator-reviewed. Selection/edit/send must reuse the existing durable Twitch sender lane; no parallel sender is allowed.
 - Token/budget accounting and rate governance must be checked before every paid provider handoff in Stage 13.3; the five-pending-operation limit is not a substitute.
 - Cancellation after provider handoff may be billed and must not trigger an automatic retry. A lost worker lease after a possible side effect becomes indeterminate.
 - Vision upload is separate from operation JSON; never persist raw screenshots in that JSON.
-- Do not apply migration 0015 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
+- Do not apply migrations 0015/0016 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
 - Stage 11 live-stream smoke remains separately deferred. No live Twitch broadcast is required to develop or test the recent-chat API/worker flow.
