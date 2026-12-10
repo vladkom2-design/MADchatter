@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) реализован в коде и ожидает отдельной CI-проверки. Runtime worker и платное выполнение генерации пока не включены.
+**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) принят по CI #441. Runtime worker и платное выполнение генерации пока не включены.
 
 ## 1. Цель и границы
 
@@ -30,7 +30,7 @@ Stage 13.1 did not expose a public route, claim jobs, call a paid provider, buil
 
 ## 3. Stage 13.2a — Owner-scoped operation API
 
-**Реализовано в текущем code slice; CI pending.** API is mounted in the main API process and uses the existing BrowserSessionRepository and HttpOnly session cookie.
+**Принят. CI #441:** https://github.com/vladkom2-design/MADchatter/actions/runs/48456622603. API is mounted in the main API process and uses the existing BrowserSessionRepository and HttpOnly session cookie.
 
 Endpoints:
 
@@ -47,7 +47,7 @@ Security and queue safeguards:
 - createForOwner resolves the current active channel session on the server. It requires active owner/account, desired_state=running, runtime_status=running, chat_status=connected and an unexpired Runtime lease. The transaction rechecks exact session ID+generation and locks owner/session before insert.
 - A per-owner limit of five queued/running/cancel-requested operations is enforced while holding the owner row lock. Capacity returns HTTP 429 with Retry-After: 30. This protects the durable queue; it is not a token/cost budget.
 - A retry with an existing key and identical normalized payload returns the original job before requiring a new Runtime session. A changed payload returns 409.
-- No paid generation provider, local decision model or worker is called by this API slice.
+- No paid generation provider, local decision model or worker is called by this API slice. CI #441 passed typecheck, all server unit tests, production build, Docker image build, all PostgreSQL/Redis integration tests, migration apply and idempotent rerun, API/Runtime readiness, 15 migrations, 31 Foundation tables, Stage 9.4 chaos regression and aggregate Validate server Foundation.
 
 ## 4. Remaining Stage 13 slices
 

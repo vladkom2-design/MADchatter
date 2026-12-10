@@ -219,4 +219,9 @@ Stage 13 начат. Stage 13.1 добавляет PostgreSQL durable operation 
 
 Stage 13.1 принят по CI #439: PostgreSQL operation ledger, реальный DB integration test, 15 migrations, 31 Foundation tables, API/Runtime readiness и Stage 9.4 chaos regression прошли.
 
-Stage 13.2a реализует owner-scoped HTTP API для создания/чтения/истории/отмены Forge Generate/Refine operations. Owner берётся из HttpOnly browser session; active channel session и generation разрешаются сервером; exact Dashboard Origin требуется для writes; queue cap — пять pending operations на владельца. Текущий code slice не вызывает paid provider и не включает Runtime worker. См. Stage 13 documentation.
+Stage 13.2a принят по CI #441: owner-scoped HTTP API для создания/чтения/истории/отмены Forge Generate/Refine operations. Owner берётся из HttpOnly browser session; active channel session и generation разрешаются сервером; exact Dashboard Origin требуется для writes; queue cap — пять pending operations на владельца. Текущий code slice не вызывает paid provider и не включает Runtime worker. См. Stage 13 documentation.
+
+
+## Обновление 2026-12-10 — Stage 13.2a acceptance
+
+Stage 13.2a accepted on commit 3d908df; GitHub Actions #441 passed. API endpoints, owner-derived authorization, exact Dashboard Origin, server-side active-session resolution, idempotency replay across Runtime restart, bounded history, cancellation and five-pending-operation owner cap are covered by unit and PostgreSQL/Redis integration tests. No worker or paid provider execution was enabled.

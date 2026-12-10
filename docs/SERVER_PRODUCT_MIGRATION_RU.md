@@ -196,7 +196,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API implemented in code; awaiting CI. Runtime worker and paid generation execution remain pending. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Runtime worker and paid generation execution remain pending. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
