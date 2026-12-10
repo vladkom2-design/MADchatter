@@ -92,7 +92,7 @@ export class ManualForgeContextAssembler {
               "outbox.payload, outbox.created_at " +
             "FROM outbox_events AS outbox " +
             "WHERE outbox.aggregate_type = 'channel_session' " +
-              "AND outbox.aggregate_id = session.id::text " +
+              "AND outbox.aggregate_id = session.id " +
               "AND outbox.event_type = 'twitch.chat.message.received' " +
               "AND outbox.payload->>'generation' = session.generation::text " +
             "ORDER BY outbox.created_at DESC, outbox.id DESC LIMIT 1" +
