@@ -384,7 +384,7 @@ jobs:
         run: docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T migrate
 
       # Stage13.2b adds migration 0016 and validates the fenced operation-claim kernel.
-  - name: Verify PostgreSQL migration runner is idempotent
+      - name: Verify PostgreSQL migration runner is idempotent
         run: |
           docker compose --profile tools --env-file deploy/.env -f deploy/docker-compose.foundation.yml run --rm --no-deps -T migrate
           migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
