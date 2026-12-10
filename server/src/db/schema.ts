@@ -130,6 +130,7 @@ export const channelSessions = pgTable('channel_sessions', {
 }, (table) => [
   index('channel_sessions_desired_lease_idx').on(table.desiredState, table.leaseUntil),
   index('channel_sessions_channel_created_idx').on(table.channelId, table.createdAt),
+  uniqueIndex('channel_sessions_id_channel_uq').on(table.id, table.channelId),
   uniqueIndex('channel_sessions_one_running_per_channel_uq').on(table.channelId).where(sql`${table.desiredState} = 'running'`),
   check('channel_sessions_desired_state_check', sql`${table.desiredState} IN ('running', 'stopped')`),
   check('channel_sessions_generation_check', sql`${table.generation} >= 0`),
@@ -747,4 +748,87 @@ export const memoryImportOperations = pgTable('memory_import_operations', {
   check('memory_import_operations_rolled_back_check', sql`(${table.rollbackState} = 'rolled_back' AND ${table.rolledBackAt} IS NOT NULL) OR (${table.rollbackState} <> 'rolled_back' AND ${table.rolledBackAt} IS NULL)`),
 ]);
 
-export const schema = { durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+
+export const aiOperations = pgTable('ai_operations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  channelSessionId: uuid('channel_session_id').notNull(),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  operationType: text('operation_type').$type<'forge.generate' | 'forge.refine'>().notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  requestHash: text('request_hash').notNull(),
+  status: text('status').$type<'queued' | 'running' | 'cancel_requested' | 'succeeded' | 'failed' | 'cancelled' | 'indeterminate'>().notNull().default('queued'),
+  requestPayload: jsonb('request_payload').notNull(),
+  resultPayload: jsonb('result_payload'),
+  providerName: text('provider_name'),
+  modelName: text('model_name'),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  safeErrorCode: text('safe_error_code'),
+  claimToken: uuid('claim_token'),
+  leaseOwner: text('lease_owner'),
+  leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default('0'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  providerCallStartedAt: timestamp('provider_call_started_at', { withTimezone: true }),
+  cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+  indeterminateAt: timestamp('indeterminate_at', { withTimezone: true }),
+  ...timestamps,
+}, (table) => [
+  foreignKey({ name: 'ai_operations_session_scope_fk', columns: [table.channelSessionId, table.channelId], foreignColumns: [channelSessions.id, channelSessions.channelId] }).onDelete('cascade'),
+  uniqueIndex('ai_operations_owner_scope_uq').on(table.id, table.ownerId, table.channelId),
+  uniqueIndex('ai_operations_idempotency_uq').on(table.ownerId, table.operationType, table.idempotencyKey),
+  index('ai_operations_pending_idx').on(table.status, table.createdAt, table.id).where(sql.raw("status = 'queued'")),
+  index('ai_operations_owner_history_idx').on(table.ownerId, table.channelId, table.createdAt.desc(), table.id.desc()),
+  index('ai_operations_lease_expiry_idx').on(table.leaseUntil).where(sql.raw("status IN ('running', 'cancel_requested')")),
+  check('ai_operations_session_generation_check', sql.raw('session_generation >= 1')),
+  check('ai_operations_type_check', sql.raw("operation_type IN ('forge.generate', 'forge.refine')")),
+  check('ai_operations_idempotency_key_check', sql.raw("length(idempotency_key) BETWEEN 16 AND 128 AND idempotency_key ~ '^[A-Za-z0-9._:-]+ durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+")),
+  check('ai_operations_request_hash_check', sql.raw("request_hash ~ '^[a-f0-9]{64} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+")),
+  check('ai_operations_status_check', sql.raw("status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
+  check('ai_operations_request_payload_check', sql.raw("jsonb_typeof(request_payload) = 'object' AND octet_length(request_payload::text) <= 32768")),
+  check('ai_operations_result_payload_check', sql.raw("result_payload IS NULL OR (jsonb_typeof(result_payload) = 'object' AND octet_length(result_payload::text) <= 65536)")),
+  check('ai_operations_provider_check', sql.raw("provider_name IS NULL OR provider_name IN ('openai', 'openai-compatible', 'gemini', 'anthropic')")),
+  check('ai_operations_model_check', sql.raw("model_name IS NULL OR length(model_name) BETWEEN 1 AND 200")),
+  check('ai_operations_usage_check', sql.raw("(input_tokens IS NULL OR input_tokens >= 0) AND (output_tokens IS NULL OR output_tokens >= 0)")),
+  check('ai_operations_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+")),
+  check('ai_operations_lease_check', sql.raw("(status IN ('running', 'cancel_requested') AND claim_token IS NOT NULL AND lease_owner IS NOT NULL AND length(btrim(lease_owner)) BETWEEN 1 AND 160 AND lease_until IS NOT NULL AND attempt_count = 1 AND lease_epoch >= 1) OR (status NOT IN ('running', 'cancel_requested') AND claim_token IS NULL AND lease_owner IS NULL AND lease_until IS NULL)")),
+  check('ai_operations_attempt_count_check', sql.raw('attempt_count BETWEEN 0 AND 1')),
+  check('ai_operations_lease_epoch_check', sql.raw('lease_epoch >= 0')),
+  check('ai_operations_finished_check', sql.raw("(status IN ('succeeded', 'failed', 'cancelled', 'indeterminate') AND finished_at IS NOT NULL) OR (status IN ('queued', 'running', 'cancel_requested') AND finished_at IS NULL)")),
+  check('ai_operations_indeterminate_check', sql.raw("(status = 'indeterminate' AND indeterminate_at IS NOT NULL) OR (status <> 'indeterminate' AND indeterminate_at IS NULL)")),
+  check('ai_operations_provider_started_check', sql.raw('provider_call_started_at IS NULL OR started_at IS NOT NULL')),
+]);
+
+export const aiOperationEvents = pgTable('ai_operation_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  operationId: uuid('operation_id').notNull(),
+  ownerId: uuid('owner_id').notNull(),
+  channelId: uuid('channel_id').notNull(),
+  sequenceNumber: bigint('sequence_number', { mode: 'number' }).notNull(),
+  eventType: text('event_type').notNull(),
+  fromStatus: text('from_status'),
+  toStatus: text('to_status').notNull(),
+  safeErrorCode: text('safe_error_code'),
+  metadata: jsonb('metadata').notNull().default(sql.raw("'{}'::jsonb")),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ name: 'ai_operation_events_operation_scope_fk', columns: [table.operationId, table.ownerId, table.channelId], foreignColumns: [aiOperations.id, aiOperations.ownerId, aiOperations.channelId] }).onDelete('cascade'),
+  uniqueIndex('ai_operation_events_sequence_uq').on(table.operationId, table.sequenceNumber),
+  index('ai_operation_events_owner_history_idx').on(table.ownerId, table.channelId, table.operationId, table.sequenceNumber),
+  check('ai_operation_events_sequence_check', sql.raw('sequence_number >= 1')),
+  check('ai_operation_events_type_check', sql.raw("event_type IN ('created', 'claimed', 'provider_call_started', 'cancellation_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
+  check('ai_operation_events_from_status_check', sql.raw("from_status IS NULL OR from_status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
+  check('ai_operation_events_to_status_check', sql.raw("to_status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')")),
+  check('ai_operation_events_safe_error_check', sql.raw("safe_error_code IS NULL OR safe_error_code ~ '^[a-z0-9_]{1,80} durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+")),
+  check('ai_operation_events_metadata_check', sql.raw("jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 16384")),
+]);
+
+export const schema = { aiOperations, aiOperationEvents, durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };

@@ -196,6 +196,8 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
+**Статус:** in progress. Stage 13.1 — durable owner-scoped operation ledger — реализован в коде; public API, Runtime worker и paid generation execution ещё не подключены. Implementation record: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
 Перенос:
@@ -209,9 +211,9 @@ Acceptance:
 - Owner-scoped request API с idempotency key и durable request/job state для долгих операций.
 - Frontend отправляет параметры/снимок контекста; сервер сам собирает авторитетный context, вызывает provider и сохраняет safe result.
 - Для явного ручного Forge/Refine запроса локальный AutoForge gate не вызывается: решение уже принято оператором. Сервер напрямую создаёт paid generation job после auth/budget checks.
-- Для автономного участия Stage 14 использует отдельную local decision model; этот interactive stage не должен вводить браузерный AI runtime.
+- Для автономного участия Stage 14 использует отдельную local decision model; этот interactive stage не должен вводить browser AI runtime.
 - Cancellation должна останавливать queued/in-flight work, где это возможно. Не допускать fallback/retry после неопределённого внешнего side effect.
-- Результаты можно загрузить после refresh/reconnect; UI показывает состояние queued/running/completed/failed/cancelled.
+- Результаты можно загрузить после refresh/reconnect; UI показывает состояние queued/running/completed/failed/cancelled/indeterminate.
 - Ручная отправка выбранного варианта идёт через существующий durable sender lane и единый accounting path.
 
 Acceptance:

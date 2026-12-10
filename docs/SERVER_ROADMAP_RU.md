@@ -208,3 +208,8 @@ Stage 9.3e не включает multiple Runtime replicas и не разреш�
 Выполнена multi-container chaos matrix: тристоронняя конкуренция за parent Runtime session и media workload grant, SIGKILL/takeover/fencing, graceful release, реальная PostgreSQL row lock, sender network partition без replay, live backend disconnect/reconnect из того же worker process и Redis pre-handoff outage/recovery. CI #264 дополнительно подтвердил полный Dashboard regression (77/77 suites), Dashboard typecheck/build и все server checks; в #266 Dashboard/Media Worker jobs пропущены как незатронутые server-only изменениями. Подробные границы и ограничения зафиксированы в [Stage 9.4 acceptance report](STAGE9_4_FAILOVER_CHAOS_RU.md).
 
 Эта acceptance не включает multiple production Runtime replicas и не разрешает active-active. Production остаётся single-owner; AI activation и Streamlink/media capture остаются default-off.
+
+
+## Обновление 2026-12-10 — Stage 13
+
+Stage 13 начат. Stage 13.1 добавляет PostgreSQL durable operation ledger (ai_operations, ai_operation_events), owner/channel/session-generation scoping, idempotency и базовые переходы cancellation. Public API, Runtime worker и paid provider execution остаются следующими slices; текущий commit не запускает платную генерацию и не меняет production flags. Подробности: [Stage 13](STAGE13_SERVER_FORGE_RU.md).

@@ -334,3 +334,26 @@ test('Stage 12.5 rollback migration adds scoped batch links to all imported reco
   }
   assert.equal((sql.match(/REFERENCES memory_import_batches\(id\)/g) ?? []).length, 4);
 });
+
+const aiOperationsMigrationPath = join(currentDirectory, '../../migrations/0015_ai_operations_foundation.sql');
+
+test('Stage 13.1 operation migration and Drizzle schema provide owner/session-scoped durable jobs', async () => {
+  const sql = await readFile(aiOperationsMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  for (const table of ['ai_operations', 'ai_operation_events']) {
+    assert.ok(sql.includes('CREATE TABLE ' + table + ' ('), 'SQL migration missing: ' + table);
+    assert.ok(drizzleSchema.includes("pgTable('" + table + "'"), 'Drizzle schema missing: ' + table);
+  }
+  assert.ok(sql.includes('UNIQUE (owner_id, operation_type, idempotency_key)'));
+  assert.ok(sql.includes('FOREIGN KEY (channel_session_id, channel_id)'));
+  assert.ok(sql.includes('FOREIGN KEY (operation_id, owner_id, channel_id)'));
+  assert.ok(sql.includes('UNIQUE (operation_id, sequence_number)'));
+  assert.ok(sql.includes("status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')"));
+  assert.ok(sql.includes('octet_length(request_payload::text) <= 32768'));
+  assert.ok(sql.includes('octet_length(result_payload::text) <= 65536'));
+  assert.ok(drizzleSchema.includes("uniqueIndex('channel_sessions_id_channel_uq')"));
+  assert.ok(drizzleSchema.includes("uniqueIndex('ai_operations_idempotency_uq')"));
+  assert.ok(drizzleSchema.includes("check('ai_operations_lease_check'"));
+  assert.ok(drizzleSchema.includes("foreignKey({ name: 'ai_operation_events_operation_scope_fk'"));
+  assert.ok(drizzleSchema.includes('aiOperations, aiOperationEvents'));
+});
