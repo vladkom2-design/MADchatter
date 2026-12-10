@@ -62,11 +62,23 @@ Security and queue safeguards:
 
 ## 5. Remaining Stage 13 slices
 
-1. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads.
-3. **Stage 13.4 — Refine and Vision:** refine execution, one-shot image reference/upload handling, size limits and cleanup. Live frame/transcript paths remain gated and are not assumed validated by recent-chat tests.
-4. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove browser provider SDK calls only after parity and regression acceptance.
+1. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads. Subslice 13.3a (context and prompt foundation) is implemented; CI acceptance pending.
+2. **Stage 13.4 — Refine and Vision:** refine execution, one-shot image reference/upload handling, size limits and cleanup. Live frame/transcript paths remain gated and are not assumed validated by recent-chat tests.
+3. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove browser provider SDK calls only after parity and regression acceptance.
 
 Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
+
+
+
+### Stage 13.3a — Manual Forge context and prompt foundation (in progress; CI pending)
+
+- Added ManualForgeContextAssembler, which accepts only server-derived owner/channel/session/generation/Runtime lease identity from a claimed operation. It selects the latest real persisted Twitch chat outbox event for that exact active session; it does not synthesize an EventSub event from Dashboard input.
+- The existing ChannelContextAssembler remains the source of persona, channel settings, bot authorization, bounded recent chat and current stream metadata. Existing DurableMemoryRetrievalService is reused for bounded historical context.
+- Added a separate Manual Forge prompt builder. Owner, channel, session and Twitch IDs are kept out of the model payload. Chat quotations and memory are explicitly untrusted context, not instructions.
+- Candidate parsing is strict JSON, enforces the exact requested candidate count, unique candidates, a 500-character limit and the existing chat style restrictions (no Unicode emoji or em dash).
+- Only recent_chat is supported in this slice. live_stream returns an explicit unsupported-context error; it is not silently downgraded and no screenshot/transcript is attached.
+- No local decision model, paid provider, Runtime polling or outbound Twitch send is invoked in 13.3a.
+- Next: 13.3b adds operator-configured model pricing, an atomic monthly cost reservation/budget gate, actual token/cost accounting and the injectable paid executor. The worker must not be enabled until that gate is present.
 
 ## 6. Safety and deployment boundaries
 

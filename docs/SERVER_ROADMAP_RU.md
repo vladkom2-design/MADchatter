@@ -236,3 +236,10 @@ Stage 13.2b принят на commit `df92026eebed7d2d42ac49e367eb07c49b80e654`:
 CI #446 подтвердил 341 server unit tests, server typecheck/build, Dashboard typecheck/regression/build, 31 media-worker tests, PostgreSQL/Redis integration, apply и идемпотентный повторный запуск 16 migrations, API/Runtime readiness, 31 Foundation tables, Stage 9.4 multi-container/network chaos regression и aggregate Validate server Foundation.
 
 Migration `0016` **не применялась к production**. Не запускать migrations `0015/0016` и не включать production AI до завершения Stage 12 operator reconciliation/deployment review. Live Twitch smoke остаётся отдельно отложенным и не является блокером этой части.
+
+
+## Обновление 2026-12-10 — Stage 13.3a в работе
+
+Добавлен первый срез ручного Forge: ManualForgeContextAssembler собирает контекст только по точному owner/channel/session/generation/Runtime lease, берёт последнее реальное сохранённое Twitch-сообщение, использует существующие ChannelContextAssembler и DurableMemoryRetrievalService. manualForgePrompt строит bounded prompt без внутренних идентификаторов и проверяет точный count/уникальность/стиль кандидатов. Пока поддержан только recent_chat; live_stream, Vision и transcript остаются отдельным Stage 13.4. Платный provider и worker polling не подключены. CI acceptance pending.
+
+Следующий срез 13.3b: операторская модельная rate-card, атомарный месячный budget reservation до provider handoff, учёт фактических tokens/cost и реальный injected Forge executor. При отсутствии rate-card или положительного budget provider вызов должен оставаться заблокированным.

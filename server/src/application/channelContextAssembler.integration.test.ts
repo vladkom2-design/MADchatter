@@ -7,6 +7,7 @@ import { PostgresChannelStreamMetadataRepository, ChannelStreamMetadataRepositor
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import { RuntimeWorkloadLeaseRepository } from '../chat/runtime/workloadLeaseRepository.js';
 import { ChannelContextAssembler } from './channelContextAssembler.js';
+import { ManualForgeContextAssembler } from './manualForgeContextAssembler.js';
 
 const suffix = randomUUID().replaceAll('-', '');
 const ownerTwitchId = 'context-owner-' + suffix;
@@ -291,6 +292,37 @@ test('Channel context is assembled from persisted settings and earlier messages 
   assert.equal(context.persona.primaryProfile, 'Analyst');
   assert.equal(context.participation.manualMode, 'quiet');
   assert.equal(context.ai.enabled, true);
+
+  const manualContext = await new ManualForgeContextAssembler(pool).assemble({
+    ownerId: ownerId!,
+    channelId: channelId!,
+    sessionId: sessionId!,
+    generation: 1,
+    leaseOwner,
+  });
+  assert.equal(manualContext.ownerId, ownerId);
+  assert.equal(manualContext.channel.id, channelId);
+  assert.equal(manualContext.session.id, sessionId);
+  assert.equal(manualContext.session.generation, 1);
+  assert.equal(manualContext.bot.authorizationStatus, 'active');
+  assert.equal(manualContext.session.chatStatus, 'connected');
+  assert.equal(manualContext.recentChat.length, 2);
+  assert.equal(manualContext.memory.schemaVersion, 1);
+  assert.ok(manualContext.memory.contextBlock.length > 0);
+
+  await assert.rejects(
+    new ManualForgeContextAssembler(pool).assemble({
+      ownerId: randomUUID(),
+      channelId: channelId!,
+      sessionId: sessionId!,
+      generation: 1,
+      leaseOwner,
+    }),
+    (error: unknown) =>
+      error instanceof Error && 'code' in error &&
+      (error as { code: string }).code === 'runtime_session_unavailable',
+  );
+
   assert.equal(context.recentChat.length, 2);
   assert.equal(context.recentChat[0]?.text, 'Earlier chat message');
   assert.equal(context.recentChat[1]?.text, 'Message that triggered assembly');

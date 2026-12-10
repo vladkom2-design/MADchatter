@@ -196,7 +196,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel accepted (CI #446, commit `df92026`). Worker remains injectable; Runtime wiring and paid executor are deferred to Stage 13.3. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel accepted (CI #446, commit `df92026`). Worker remains injectable; Runtime wiring and paid executor are deferred to Stage 13.3. Stage 13.3a (manual context assembly and bounded prompt/candidate parser) is implemented; CI acceptance pending. No paid call is connected yet. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
@@ -219,7 +219,7 @@ Acceptance:
 - Injectable single-flight worker supports lease renewal, cooperative cancellation and graceful shutdown. CI #446 passed server typecheck, 341 server unit tests, production build, Dashboard checks, 31 media-worker tests, PostgreSQL/Redis/Compose, migration idempotency (16 migrations), API/Runtime readiness, 31 Foundation tables, Stage 9.4 chaos and aggregate validation.
 
 Остаётся:
-- Stage 13.3: server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history; implement the real executor and only then wire Runtime polling.
+- Stage 13.3a adds server-authoritative recent-chat/persona/memory context, bounded prompt construction and strict candidate parsing (CI pending). Stage 13.3b will add the configured model rate card, monthly budget reservation, token/cost accounting and the paid executor; Runtime polling remains disabled until that guard exists.
 - Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
 - Refine/Vision execution and bounded one-shot image handling.
 - Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.
