@@ -259,11 +259,11 @@ export class PostgresAIOperationRepository {
         await client.query('COMMIT');
         return { operation: toReadModel(row), replayed: false };
       }
-      const existing = await client.query<AIOperationRow>(
+      const reconciled = await client.query<AIOperationRow>(
         'SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2 AND idempotency_key = $3 FOR UPDATE',
         [request.ownerId, request.operationType, request.idempotencyKey],
       );
-      const row = existing.rows[0];
+      const row = reconciled.rows[0];
       if (!row) {
         throw new AIOperationRepositoryError('database_unavailable', 'The operation could not be reconciled.');
       }
