@@ -431,9 +431,9 @@ jobs:
 
           migration_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc 'SELECT COUNT(*) FROM public.schema_migrations;')"
           table_count="$(docker compose --env-file deploy/.env -f deploy/docker-compose.foundation.yml exec -T postgres psql -U madchatter -d madchatter -Atqc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('app_users','twitch_accounts','web_sessions','channels','channel_settings','channel_sessions','session_events','outbox_events','outbox_consumer_deliveries','channel_decisions','response_send_intents','channel_stream_snapshots','runtime_inbox','runtime_workload_lease_counters','runtime_workload_lease_grants','twitch_chat_send_lanes','twitch_chat_send_queue','owner_generation_provider_configs','durable_memories','durable_user_profiles','durable_inside_jokes','durable_personality_states','durable_episodes','durable_memory_links','memory_extraction_runs','memory_import_batches','durable_channel_memory_notes','memory_import_chunks','memory_import_operations','ai_operations','ai_operation_events');")"
-          test "$migration_count" = "15"
+          test "$migration_count" = "16"
           test "$table_count" = "31"
-          echo "API and Runtime are ready; fifteen migrations and thirty-one Foundation tables are present."
+          echo "API and Runtime are ready; sixteen migrations and thirty-one Foundation tables are present."
 
       - name: Validate chaos Compose profile
         run: docker compose --profile chaos --env-file deploy/.env -f deploy/docker-compose.foundation.yml config -q
