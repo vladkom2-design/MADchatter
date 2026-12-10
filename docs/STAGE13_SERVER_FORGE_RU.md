@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) принят по CI #441. Stage 13.2b реализуется; acceptance ожидает CI. Worker пока не подключён к Runtime и не вызывает платного провайдера.
+**Статус на 2026-12-10:** Stage 13.1 принят по CI #439, Stage 13.2a — по CI #441, Stage 13.2b — по CI #446 (commit `df92026`). Принят только worker/lease kernel; Runtime polling и платный executor остаются следующими срезами.
 
 ## 1. Цель и границы
 
@@ -49,7 +49,7 @@ Security and queue safeguards:
 - A retry with an existing key and identical normalized payload returns the original job before requiring a new Runtime session. A changed payload returns 409.
 - No paid generation provider, local decision model or worker is called by this API slice. CI #441 passed typecheck, all server unit tests, production build, Docker image build, all PostgreSQL/Redis integration tests, migration apply and idempotent rerun, API/Runtime readiness, 15 migrations, 31 Foundation tables, Stage 9.4 chaos regression and aggregate Validate server Foundation.
 
-## 4. Stage 13.2b — Runtime operation worker (реализуется; CI acceptance pending)
+## 4. Stage 13.2b — Runtime operation worker (принят по CI #446)
 
 - Migration `0016_ai_operation_runtime_claims.sql` отделяет lease задания от факта платного вызова. Захват переводит operation в `running`, но оставляет `attempt_count = 0`.
 - Отдельная транзакция `beginProviderCall` выставляет единственный durable marker и `attempt_count = 1`. Любой будущий paid executor обязан await-ить этот gate непосредственно перед внешним network handoff.
@@ -57,7 +57,8 @@ Security and queue safeguards:
 - До provider marker отмена/потеря claim может безопасно завершиться `cancelled` или `queued`; после marker ошибка/потеря lease становится `indeterminate`, автоматического повторного paid запроса нет.
 - Recovery отделяет same-generation expired claims от старых session generations: старые jobs никогда не перепривязываются к новой сессии.
 - Worker single-flight, поддерживает AbortSignal, renewal примерно на одной трети lease TTL и cooperative shutdown. Executor инжектируется; production executor, Runtime polling и платный вызов в Stage 13.2b не добавляются.
-- Stage 13.2b остаётся **непринятым** до typecheck, unit, PostgreSQL/Redis/Compose, migration idempotency, readiness и aggregate CI.
+- **Acceptance:** commit `df92026eebed7d2d42ac49e367eb07c49b80e654`; [GitHub Actions #446 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48496626020). Успешны server typecheck, 341 unit tests, production build, Dashboard typecheck/regression/build, 31 media-worker tests, PostgreSQL/Redis integration, apply + idempotent rerun всех 16 migrations, API/Runtime readiness, 31 Foundation tables, Stage 9.4 multi-container/network chaos regression и aggregate Validate server Foundation.
+- Worker intentionally remains injectable and is not polled from Runtime in this slice. No paid provider executor, production AI activation or production migration apply was added.
 
 ## 5. Remaining Stage 13 slices
 

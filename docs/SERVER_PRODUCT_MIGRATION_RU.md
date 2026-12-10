@@ -196,7 +196,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel is in implementation; CI acceptance pending. Worker is not wired to Runtime and no paid executor is present. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel accepted (CI #446, commit `df92026`). Worker remains injectable; Runtime wiring and paid executor are deferred to Stage 13.3. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
@@ -213,9 +213,13 @@ Acceptance:
 - Сервер самостоятельно разрешает active channel session; scope не принимается от браузера.
 - Per-owner queue cap: five pending operations; это storage/queue guardrail, не paid-token budget.
 - Idempotent retry replays the original job across Runtime restart/session generation change.
+- PostgreSQL claim/lease/fencing kernel with parent Runtime-session validation, claim token, worker identity and monotonic lease epoch.
+- Provider handoff is a separate one-shot durable marker; claiming does not increment the paid-attempt count. Uncertain post-marker outcomes become `indeterminate`, never auto-retried.
+- Expired same-generation leases recover safely; old-generation work is failed or marked indeterminate and is never rebound to a new session.
+- Injectable single-flight worker supports lease renewal, cooperative cancellation and graceful shutdown. CI #446 passed server typecheck, 341 server unit tests, production build, Dashboard checks, 31 media-worker tests, PostgreSQL/Redis/Compose, migration idempotency (16 migrations), API/Runtime readiness, 31 Foundation tables, Stage 9.4 chaos and aggregate validation.
 
 Остаётся:
-- Stage 13.2b Runtime claim/lease/fencing worker is in implementation; acceptance awaits CI. Production Runtime wiring remains deferred to Stage 13.3 so no job can be claimed without a real executor.
+- Stage 13.3: server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history; implement the real executor and only then wire Runtime polling.
 - Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
 - Refine/Vision execution and bounded one-shot image handling.
 - Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.

@@ -225,3 +225,14 @@ Stage 13.2a принят по CI #441: owner-scoped HTTP API для создан
 ## Обновление 2026-12-10 — Stage 13.2a acceptance
 
 Stage 13.2a accepted on commit 3d908df; GitHub Actions #441 passed. API endpoints, owner-derived authorization, exact Dashboard Origin, server-side active-session resolution, idempotency replay across Runtime restart, bounded history, cancellation and five-pending-operation owner cap are covered by unit and PostgreSQL/Redis integration tests. No worker or paid provider execution was enabled.
+
+
+## Обновление 2026-12-10 — Stage 13.2b acceptance
+
+Stage 13.2b принят на commit `df92026eebed7d2d42ac49e367eb07c49b80e654`: [GitHub Actions #446 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48496626020).
+
+Добавлен PostgreSQL worker-claim kernel с отдельным durable provider-call marker, claim-token/worker/lease-epoch fencing, lease renewal, cancellation, recovery expired claims, безопасным requeue до provider handoff и `indeterminate` после возможного внешнего side effect. Добавлен injectable single-flight worker с AbortSignal и graceful shutdown. Worker пока не подключён к Runtime polling; production executor и платная генерация остаются Stage 13.3.
+
+CI #446 подтвердил 341 server unit tests, server typecheck/build, Dashboard typecheck/regression/build, 31 media-worker tests, PostgreSQL/Redis integration, apply и идемпотентный повторный запуск 16 migrations, API/Runtime readiness, 31 Foundation tables, Stage 9.4 multi-container/network chaos regression и aggregate Validate server Foundation.
+
+Migration `0016` **не применялась к production**. Не запускать migrations `0015/0016` и не включать production AI до завершения Stage 12 operator reconciliation/deployment review. Live Twitch smoke остаётся отдельно отложенным и не является блокером этой части.
