@@ -27,7 +27,7 @@ after(async () => {
     await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   }
   if (accountId) {
-    await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
+    await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId!]).catch(() => undefined);
   }
   if (ownerId) {
     await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
@@ -85,8 +85,8 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
 
   const repository = new PostgresAIOperationRepository(pool);
   const generateRequest = {
-    ownerId,
-    channelSessionId: sessionId,
+    ownerId: ownerId!,
+    channelSessionId: sessionId!, 
     sessionGeneration: 1,
     operationType: 'forge.generate' as const,
     idempotencyKey: 'integration-forge-' + suffix.slice(0, 20),
@@ -117,17 +117,17 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
       error instanceof AIOperationRepositoryError && error.code === 'idempotency_conflict',
   );
 
-  assert.equal(await repository.readForOwner(otherOwnerId, created.operation.id), null);
-  assert.equal((await repository.readForOwner(ownerId, created.operation.id))?.id, created.operation.id);
+  assert.equal(await repository.readForOwner(otherOwnerId!, created.operation.id), null);
+  assert.equal((await repository.readForOwner(ownerId!, created.operation.id))?.id, created.operation.id);
 
-  const queuedCancellation = await repository.requestCancellation(ownerId, created.operation.id);
+  const queuedCancellation = await repository.requestCancellation(ownerId!, created.operation.id);
   assert.equal(queuedCancellation?.status, 'cancelled');
   assert.ok(queuedCancellation?.cancelRequestedAt);
   assert.ok(queuedCancellation?.finishedAt);
 
   const refine = await repository.create({
-    ownerId,
-    channelSessionId: sessionId,
+    ownerId: ownerId!,
+    channelSessionId: sessionId!, 
     sessionGeneration: 1,
     operationType: 'forge.refine',
     idempotencyKey: 'integration-refine-' + suffix.slice(0, 18),
@@ -145,7 +145,7 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
       'lease_epoch = 1, attempt_count = 1, started_at = NOW() WHERE id = $1',
     [refine.operation.id],
   );
-  const runningCancellation = await repository.requestCancellation(ownerId, refine.operation.id);
+  const runningCancellation = await repository.requestCancellation(ownerId!, refine.operation.id);
   assert.equal(runningCancellation?.status, 'cancel_requested');
   assert.ok(runningCancellation?.cancelRequestedAt);
   assert.equal(runningCancellation?.finishedAt, null);
@@ -160,7 +160,7 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
     { event_type: 'cancelled', from_status: 'queued', to_status: 'cancelled' },
   ]);
 
-  await pool.query('UPDATE twitch_accounts SET revoked_at = NOW() WHERE id = $1', [accountId]);
+  await pool.query('UPDATE twitch_accounts SET revoked_at = NOW() WHERE id = $1', [accountId!]);
   await assert.rejects(
     repository.create({
       ...generateRequest,
