@@ -164,9 +164,9 @@ async function lockParent(client: PoolClient, session: AIOperationRuntimeSession
       'JOIN twitch_accounts AS account ON account.id = session.twitch_account_id ' +
       'JOIN app_users AS owner ON owner.id = account.owner_id ' +
       'WHERE session.id = $1 AND session.channel_id = $2 AND session.generation = $3 AND session.lease_owner = $4 ' +
-      'AND session.desired_state = \\'running\\' AND session.runtime_status = \\'running\\' AND session.chat_status = \\'connected\\' ' +
-      'AND session.lease_until > clock_timestamp() AND account.auth_status = \\'active\\' ' +
-      'AND account.revoked_at IS NULL AND owner.status = \\'active\\' ' +
+      'AND session.desired_state = \'running\' AND session.runtime_status = \'running\' AND session.chat_status = \'connected\' ' +
+      'AND session.lease_until > clock_timestamp() AND account.auth_status = \'active\' ' +
+      'AND account.revoked_at IS NULL AND owner.status = \'active\' ' +
       'FOR SHARE OF session, account, owner',
     [session.id, session.channelId, session.generation, session.leaseOwner],
   );
@@ -210,17 +210,17 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       if (!parent) return null;
       const candidate = await client.query<{ id: string }>(
         'SELECT id FROM ai_operations WHERE owner_id = $1 AND channel_id = $2 AND channel_session_id = $3 ' +
-          'AND session_generation = $4 AND status = \\'queued\\' ' +
+          'AND session_generation = $4 AND status = \'queued\' ' +
           'ORDER BY created_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED',
         [parent.owner_id, session.channelId, session.id, session.generation],
       );
       const operationId = candidate.rows[0]?.id;
       if (!operationId) return null;
       const updated = await client.query<OperationRow>(
-        'UPDATE ai_operations SET status = \\'running\\', claim_token = gen_random_uuid(), lease_owner = $2, ' +
-          'lease_until = LEAST(clock_timestamp() + ($3::int * INTERVAL \\'1 millisecond\\'), $4::timestamptz), ' +
+        'UPDATE ai_operations SET status = \'running\', claim_token = gen_random_uuid(), lease_owner = $2, ' +
+          'lease_until = LEAST(clock_timestamp() + ($3::int * INTERVAL \'1 millisecond\'), $4::timestamptz), ' +
           'lease_epoch = lease_epoch + 1, started_at = COALESCE(started_at, clock_timestamp()), updated_at = clock_timestamp() ' +
-          'WHERE id = $1 AND status = \\'queued\\' RETURNING *',
+          'WHERE id = $1 AND status = \'queued\' RETURNING *',
         [operationId, workerId, ttl, parent.lease_until],
       );
       const row = updated.rows[0];
@@ -239,9 +239,9 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       const current = await lockOperation(client, claim, ['running']);
       if (!current) return null;
       const updated = await client.query<OperationRow>(
-        'UPDATE ai_operations SET lease_until = LEAST(clock_timestamp() + ($2::int * INTERVAL \\'1 millisecond\\'), $3::timestamptz), ' +
+        'UPDATE ai_operations SET lease_until = LEAST(clock_timestamp() + ($2::int * INTERVAL \'1 millisecond\'), $3::timestamptz), ' +
           'updated_at = clock_timestamp() WHERE id = $1 AND claim_token = $4 AND lease_owner = $5 ' +
-          'AND lease_epoch = $6 AND status = \\'running\\' AND lease_until > clock_timestamp() RETURNING *',
+          'AND lease_epoch = $6 AND status = \'running\' AND lease_until > clock_timestamp() RETURNING *',
         [claim.id, ttl, parent.lease_until, claim.claimToken, claim.workerId, claim.leaseEpoch],
       );
       return updated.rows[0] ? mapClaim(updated.rows[0], claim.runtimeSession) : null;
@@ -256,7 +256,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       if (!current || Number(current.attempt_count) !== 0 || current.provider_call_started_at !== null) return false;
       const updated = await client.query<OperationRow>(
         'UPDATE ai_operations SET attempt_count = 1, provider_call_started_at = clock_timestamp(), updated_at = clock_timestamp() ' +
-          'WHERE id = $1 AND status = \\'running\\' AND attempt_count = 0 AND provider_call_started_at IS NULL ' +
+          'WHERE id = $1 AND status = \'running\' AND attempt_count = 0 AND provider_call_started_at IS NULL ' +
           'AND claim_token = $2 AND lease_owner = $3 AND lease_epoch = $4 AND lease_until > clock_timestamp() RETURNING *',
         [claim.id, claim.claimToken, claim.workerId, claim.leaseEpoch],
       );
@@ -286,7 +286,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       const current = await lockOperation(client, claim, ['running', 'cancel_requested']);
       if (!current || Number(current.attempt_count) !== 1 || current.provider_call_started_at === null) return false;
       const updated = await client.query<OperationRow>(
-        'UPDATE ai_operations SET status = \\'succeeded\\', result_payload = $2::jsonb, provider_name = $3, model_name = $4, ' +
+        'UPDATE ai_operations SET status = \'succeeded\', result_payload = $2::jsonb, provider_name = $3, model_name = $4, ' +
           'input_tokens = $5, output_tokens = $6, safe_error_code = NULL, claim_token = NULL, lease_owner = NULL, lease_until = NULL, ' +
           'finished_at = clock_timestamp(), indeterminate_at = NULL, updated_at = clock_timestamp() ' +
           'WHERE id = $1 AND claim_token = $7 AND lease_owner = $8 AND lease_epoch = $9 AND status = $10 ' +
@@ -312,7 +312,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       const errorCode = uncertain ? 'provider_call_outcome_unknown' : safeErrorCode(code);
       const updated = await client.query<OperationRow>(
         'UPDATE ai_operations SET status = $2, safe_error_code = $3, claim_token = NULL, lease_owner = NULL, lease_until = NULL, ' +
-          'finished_at = clock_timestamp(), indeterminate_at = CASE WHEN $2 = \\'indeterminate\\' THEN clock_timestamp() ELSE NULL END, ' +
+          'finished_at = clock_timestamp(), indeterminate_at = CASE WHEN $2 = \'indeterminate\' THEN clock_timestamp() ELSE NULL END, ' +
           'updated_at = clock_timestamp() WHERE id = $1 AND claim_token = $4 AND lease_owner = $5 AND lease_epoch = $6 ' +
           'AND status = $7 AND lease_until > clock_timestamp() RETURNING *',
         [claim.id, next, errorCode, claim.claimToken, claim.workerId, claim.leaseEpoch, current.status],
@@ -336,8 +336,8 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
       const errorCode = next === 'indeterminate' ? 'provider_call_outcome_unknown' : null;
       const updated = await client.query<OperationRow>(
         'UPDATE ai_operations SET status = $2, safe_error_code = $3, claim_token = NULL, lease_owner = NULL, lease_until = NULL, ' +
-          'finished_at = CASE WHEN $2 = \\'queued\\' THEN NULL ELSE clock_timestamp() END, ' +
-          'indeterminate_at = CASE WHEN $2 = \\'indeterminate\\' THEN clock_timestamp() ELSE NULL END, updated_at = clock_timestamp() ' +
+          'finished_at = CASE WHEN $2 = \'queued\' THEN NULL ELSE clock_timestamp() END, ' +
+          'indeterminate_at = CASE WHEN $2 = \'indeterminate\' THEN clock_timestamp() ELSE NULL END, updated_at = clock_timestamp() ' +
           'WHERE id = $1 AND claim_token = $4 AND lease_owner = $5 AND lease_epoch = $6 AND status = $7 ' +
           'AND lease_until > clock_timestamp() RETURNING *',
         [claim.id, next, errorCode, claim.claimToken, claim.workerId, claim.leaseEpoch, current.status],
@@ -361,7 +361,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
 
       const stale = await client.query<OperationRow>(
         'SELECT * FROM ai_operations WHERE owner_id = $1 AND channel_id = $2 ' +
-          'AND status IN (\\'queued\\', \\'running\\', \\'cancel_requested\\') ' +
+          'AND status IN (\'queued\', \'running\', \'cancel_requested\') ' +
           'AND (channel_session_id <> $3 OR session_generation <> $4) ' +
           'ORDER BY created_at ASC, id ASC LIMIT $5 FOR UPDATE SKIP LOCKED',
         [parent.owner_id, session.channelId, session.id, session.generation, limit],
@@ -372,7 +372,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
         const code = uncertain ? 'provider_call_outcome_unknown' : 'session_generation_stale';
         const updated = await client.query<OperationRow>(
           'UPDATE ai_operations SET status = $2, safe_error_code = $3, claim_token = NULL, lease_owner = NULL, lease_until = NULL, ' +
-            'finished_at = clock_timestamp(), indeterminate_at = CASE WHEN $2 = \\'indeterminate\\' THEN clock_timestamp() ELSE NULL END, ' +
+            'finished_at = clock_timestamp(), indeterminate_at = CASE WHEN $2 = \'indeterminate\' THEN clock_timestamp() ELSE NULL END, ' +
             'updated_at = clock_timestamp() WHERE id = $1 RETURNING *',
           [current.id, next, code],
         );
@@ -385,7 +385,7 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
 
       const expired = await client.query<OperationRow>(
         'SELECT * FROM ai_operations WHERE owner_id = $1 AND channel_id = $2 AND channel_session_id = $3 ' +
-          'AND session_generation = $4 AND status IN (\\'running\\', \\'cancel_requested\\') ' +
+          'AND session_generation = $4 AND status IN (\'running\', \'cancel_requested\') ' +
           'AND lease_until <= clock_timestamp() ORDER BY lease_until ASC, id ASC LIMIT $5 FOR UPDATE SKIP LOCKED',
         [parent.owner_id, session.channelId, session.id, session.generation, limit],
       );
@@ -396,8 +396,8 @@ export class PostgresAIOperationRuntimeRepository implements AIOperationRuntimeR
         const code = next === 'indeterminate' ? 'provider_call_outcome_unknown' : null;
         const updated = await client.query<OperationRow>(
           'UPDATE ai_operations SET status = $2, safe_error_code = $3, claim_token = NULL, lease_owner = NULL, lease_until = NULL, ' +
-            'finished_at = CASE WHEN $2 = \\'queued\\' THEN NULL ELSE clock_timestamp() END, ' +
-            'indeterminate_at = CASE WHEN $2 = \\'indeterminate\\' THEN clock_timestamp() ELSE NULL END, ' +
+            'finished_at = CASE WHEN $2 = \'queued\' THEN NULL ELSE clock_timestamp() END, ' +
+            'indeterminate_at = CASE WHEN $2 = \'indeterminate\' THEN clock_timestamp() ELSE NULL END, ' +
             'updated_at = clock_timestamp() WHERE id = $1 RETURNING *',
           [current.id, next, code],
         );
