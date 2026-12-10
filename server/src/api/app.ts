@@ -22,6 +22,8 @@ import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { AIProviderGateway, AIProviderGatewayError } from '../application/providerGateway.js';
 import { DurableMemoryImportService } from '../application/durableMemoryImportService.js';
 import { createDurableMemoryImportRouter } from '../application/durableMemoryImportRouter.js';
+import { PostgresAIOperationRepository } from '../application/aiOperationRepository.js';
+import { createAIOperationRouter } from '../application/aiOperationRouter.js';
 import { DurableMemoryExtractionService } from '../application/durableMemoryExtractionService.js';
 import { createMemoryExtractionRouter } from '../application/durableMemoryExtractionRouter.js';
 
@@ -211,6 +213,17 @@ export function createApiApp() {
       botUserId: env.TWITCH_BOT_USER_ID,
     }),
   }));
+  app.use(createAIOperationRouter({
+    sessionRepository,
+    sessionCookie: {
+      name: env.SESSION_COOKIE_NAME,
+      secure: env.SESSION_COOKIE_SECURE,
+      ttlDays: env.SESSION_TTL_DAYS,
+    },
+    dashboardOrigin,
+    repository: new PostgresAIOperationRepository(pool),
+  }));
+
   app.use(createDurableMemoryImportRouter({
     sessionRepository,
     sessionCookie: {

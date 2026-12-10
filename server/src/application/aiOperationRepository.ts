@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 
 export const AI_OPERATION_TYPES = ['forge.generate', 'forge.refine'] as const;
+export const MAX_PENDING_OPERATIONS_PER_OWNER = 5;
 export type AIOperationType = typeof AI_OPERATION_TYPES[number];
 export type AIOperationStatus =
   | 'queued' | 'running' | 'cancel_requested'
@@ -20,7 +21,7 @@ export interface CreateAIOperationRequest {
   sessionGeneration: number;
   operationType: AIOperationType;
   idempotencyKey: string;
-  input: ManualAIOperationInput;
+  input: unknown;
 }
 export interface AIOperationReadModel {
   schemaVersion: 1;
@@ -69,7 +70,7 @@ export class AIOperationRepositoryError extends Error {
   override readonly name = 'AIOperationRepositoryError';
   constructor(
     readonly code: 'invalid_request' | 'invalid_idempotency_key' |
-      'channel_session_unavailable' | 'idempotency_conflict' | 'database_unavailable',
+      'channel_session_unavailable' | 'idempotency_conflict' | 'operation_capacity_reached' | 'database_unavailable',
     message: string,
   ) { super(message); }
 }
@@ -131,11 +132,9 @@ function canonicalJson(value: unknown): string {
 }
 export function hashAIOperationRequest(input: {
   operationType: AIOperationType;
-  channelSessionId: string;
-  sessionGeneration: number;
   request: ManualAIOperationInput;
 }): string {
-  return createHash('sha256').update(canonicalJson(input)).digest('hex');
+  return createHash('sha256').update(canonicalJson({ operationType: input.operationType, request: input.request })).digest('hex');
 }
 function toReadModel(row: AIOperationRow): AIOperationReadModel {
   const request = isRecord(row.request_payload) ? row.request_payload : {};
@@ -193,8 +192,6 @@ export class PostgresAIOperationRepository {
     const input = normalizeManualAIOperationInput(request.operationType, request.input);
     const requestHash = hashAIOperationRequest({
       operationType: request.operationType,
-      channelSessionId: request.channelSessionId,
-      sessionGeneration: request.sessionGeneration,
       request: input,
     });
     const client = await this.pool.connect();
@@ -206,14 +203,45 @@ export class PostgresAIOperationRepository {
           'JOIN twitch_accounts AS account ON account.id = session.twitch_account_id ' +
           'JOIN app_users AS owner ON owner.id = account.owner_id ' +
           'WHERE session.id = $2 AND session.generation = $3 ' +
+          "AND session.desired_state = 'running' " +
+          "AND session.runtime_status = 'running' " +
+          "AND session.chat_status = 'connected' AND session.lease_until > clock_timestamp() " +
           "AND account.owner_id = $1 AND account.auth_status = 'active' " +
-          "AND account.revoked_at IS NULL AND owner.status = 'active' FOR SHARE OF session",
+          "AND account.revoked_at IS NULL AND owner.status = 'active' FOR UPDATE OF owner, session",
         [request.ownerId, request.channelSessionId, request.sessionGeneration],
       );
+
       const channelId = scope.rows[0]?.channel_id;
       if (!channelId) {
         throw new AIOperationRepositoryError('channel_session_unavailable', 'The configured Twitch channel session is unavailable.');
       }
+
+      const existing = await client.query<AIOperationRow>(
+        'SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2 AND idempotency_key = $3 FOR UPDATE',
+        [request.ownerId, request.operationType, request.idempotencyKey],
+      );
+      const existingRow = existing.rows[0];
+      if (existingRow) {
+        if (existingRow.request_hash !== requestHash) {
+          throw new AIOperationRepositoryError('idempotency_conflict', 'This Idempotency-Key was already used for a different request.');
+        }
+        await client.query('COMMIT');
+        return { operation: toReadModel(existingRow), replayed: true };
+      }
+
+      const pending = await client.query<{ pending_count: number | string }>(
+        "SELECT COUNT(*)::int AS pending_count FROM ai_operations " +
+          "WHERE owner_id = $1 AND status IN ('queued', 'running', 'cancel_requested')",
+        [request.ownerId],
+      );
+      const pendingCount = Number(pending.rows[0]?.pending_count ?? 0);
+      if (!Number.isSafeInteger(pendingCount) || pendingCount < 0) {
+        throw new AIOperationRepositoryError('database_unavailable', 'The pending operation count is invalid.');
+      }
+      if (pendingCount >= MAX_PENDING_OPERATIONS_PER_OWNER) {
+        throw new AIOperationRepositoryError('operation_capacity_reached', 'The owner has reached the pending AI operation limit.');
+      }
+
       const inserted = await client.query<AIOperationRow>(
         'INSERT INTO ai_operations ' +
           '(owner_id, channel_id, channel_session_id, session_generation, operation_type, idempotency_key, request_hash, status, request_payload) ' +
@@ -250,6 +278,98 @@ export class PostgresAIOperationRepository {
       throw new AIOperationRepositoryError('database_unavailable', 'The operation could not be created.');
     } finally {
       client.release();
+    }
+  }
+
+  async createForOwner(request: {
+    ownerId: string;
+    operationType: AIOperationType;
+    idempotencyKey: string;
+    input: unknown;
+  }): Promise<AIOperationCreateResult> {
+    if (!request.ownerId || !AI_OPERATION_TYPES.includes(request.operationType)) {
+      throw new AIOperationRepositoryError('invalid_request', 'Operation owner or type is invalid.');
+    }
+    if (!/^[A-Za-z0-9._:-]{16,128}$/.test(request.idempotencyKey)) {
+      throw new AIOperationRepositoryError('invalid_idempotency_key', 'A valid Idempotency-Key is required.');
+    }
+    const input = normalizeManualAIOperationInput(request.operationType, request.input);
+    const requestHash = hashAIOperationRequest({
+      operationType: request.operationType,
+      request: input,
+    });
+
+    // A retry must replay the original durable job even when the Runtime
+    // session has since stopped or moved to a newer generation.
+    try {
+      const existing = await this.pool.query<AIOperationRow>(
+        'SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2 AND idempotency_key = $3',
+        [request.ownerId, request.operationType, request.idempotencyKey],
+      );
+      const row = existing.rows[0];
+      if (row) {
+        if (row.request_hash !== requestHash) {
+          throw new AIOperationRepositoryError('idempotency_conflict', 'This Idempotency-Key was already used for a different request.');
+        }
+        return { operation: toReadModel(row), replayed: true };
+      }
+    } catch (error) {
+      if (error instanceof AIOperationRepositoryError) throw error;
+      throw new AIOperationRepositoryError('database_unavailable', 'The existing operation could not be reconciled.');
+    }
+
+    let session: { id: string; generation: number | string } | undefined;
+    try {
+      const current = await this.pool.query<{ id: string; generation: number | string }>(
+        'SELECT session.id, session.generation ' +
+          'FROM channel_sessions AS session ' +
+          'JOIN twitch_accounts AS account ON account.id = session.twitch_account_id ' +
+          'JOIN app_users AS owner ON owner.id = account.owner_id ' +
+          "WHERE account.owner_id = $1 AND owner.status = 'active' " +
+          "AND account.auth_status = 'active' AND account.revoked_at IS NULL " +
+          "AND session.desired_state = 'running' " +
+          "AND session.runtime_status = 'running' " +
+          "AND session.chat_status = 'connected' AND session.lease_until > clock_timestamp() " +
+          'ORDER BY session.started_at DESC NULLS LAST, session.created_at DESC LIMIT 1',
+        [request.ownerId],
+      );
+      session = current.rows[0];
+    } catch {
+      throw new AIOperationRepositoryError('database_unavailable', 'The active channel session could not be resolved.');
+    }
+    if (!session) {
+      throw new AIOperationRepositoryError(
+        'channel_session_unavailable',
+        'The configured Twitch channel session is not running and connected.',
+      );
+    }
+    const generation = Number(session.generation);
+    if (!Number.isSafeInteger(generation) || generation < 1) {
+      throw new AIOperationRepositoryError('database_unavailable', 'The active channel session generation is invalid.');
+    }
+    return this.create({
+      ownerId: request.ownerId,
+      channelSessionId: session.id,
+      sessionGeneration: generation,
+      operationType: request.operationType,
+      idempotencyKey: request.idempotencyKey,
+      input,
+    });
+  }
+
+  async listForOwner(ownerId: string, limit = 20): Promise<AIOperationReadModel[]> {
+    if (!ownerId || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+      throw new AIOperationRepositoryError('invalid_request', 'Operation history limit must be between one and fifty.');
+    }
+    try {
+      const result = await this.pool.query<AIOperationRow>(
+        'SELECT * FROM ai_operations WHERE owner_id = $1 ' +
+          'ORDER BY created_at DESC, id DESC LIMIT $2',
+        [ownerId, limit],
+      );
+      return result.rows.map(toReadModel);
+    } catch {
+      throw new AIOperationRepositoryError('database_unavailable', 'The operation history could not be read.');
     }
   }
 

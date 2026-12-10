@@ -213,3 +213,10 @@ Stage 9.3e не включает multiple Runtime replicas и не разреш�
 ## Обновление 2026-12-10 — Stage 13
 
 Stage 13 начат. Stage 13.1 добавляет PostgreSQL durable operation ledger (ai_operations, ai_operation_events), owner/channel/session-generation scoping, idempotency и базовые переходы cancellation. Public API, Runtime worker и paid provider execution остаются следующими slices; текущий commit не запускает платную генерацию и не меняет production flags. Подробности: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+
+
+## Обновление 2026-12-10 — Stage 13.1 и 13.2a
+
+Stage 13.1 принят по CI #439: PostgreSQL operation ledger, реальный DB integration test, 15 migrations, 31 Foundation tables, API/Runtime readiness и Stage 9.4 chaos regression прошли.
+
+Stage 13.2a реализует owner-scoped HTTP API для создания/чтения/истории/отмены Forge Generate/Refine operations. Owner берётся из HttpOnly browser session; active channel session и generation разрешаются сервером; exact Dashboard Origin требуется для writes; queue cap — пять pending operations на владельца. Текущий code slice не вызывает paid provider и не включает Runtime worker. См. Stage 13 documentation.

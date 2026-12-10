@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус:** in progress. Stage 13.1 implementation is committed; no public operation endpoint or generation worker is enabled yet.
+**Статус на 2026-12-10:** Stage 13.1 принят по CI #439. Stage 13.2a (owner-scoped operation API) реализован в коде и ожидает отдельной CI-проверки. Runtime worker и платное выполнение генерации пока не включены.
 
 ## 1. Цель и границы
 
@@ -8,44 +8,62 @@
 
 Ручной Forge/Refine — явное действие оператора. Оно не запускает autonomous local decision model; сервер вызывает paid generation напрямую только после authorization, context validation and budget gates. Autonomous Twitch participation remains Stage 14 and must retain the separate local-decision → paid-generation pipeline.
 
-Stage 13 does not require a live Twitch broadcast for its recent-chat workflow. Live context and frame capture remain separately gated. No production AI/media flags are changed by this stage.
+Для recent-chat workflow не требуется реальный Twitch broadcast. Требуется работающая серверная Twitch chat session, чтобы закрепить operation за актуальным session generation и получить историю сообщений. Захват кадра и finalized transcript нужны только для соответствующих live/Vision flows и отдельно проверяются позже. Production AI/media flags не меняются.
 
 ## 2. Stage 13.1 — Durable operation ledger
 
-**Реализовано в code slice:**
+**Принят. CI #439:** https://github.com/vladkom2-design/MADchatter/actions/runs/48454643569
 
 - Migration 0015_ai_operations_foundation.sql adds owner-scoped ai_operations and append-only ai_operation_events.
 - Every operation belongs to one owner, one channel and one exact channel session generation. Database foreign keys keep operation/event links in the same owner/channel scope.
-- Supported initial operation types are forge.generate and forge.refine. Input is strict and bounded: instruction, recent/live context mode and operation-specific candidate data only. Browser-supplied provider, owner, channel, transcript, screenshot or credentials are rejected by the repository input normalizer.
-- Idempotency is enforced by PostgreSQL uniqueness on (owner_id, operation_type, idempotency_key). A matching request hash returns the existing operation; a different payload under the same key is a conflict.
-- The repository creates the operation and its initial event in one transaction, returns owner-scoped read models and records queued/running cancellation requests without inventing terminal success.
-- The schema reserves fenced claim fields and states queued, running, cancel_requested, succeeded, failed, cancelled, indeterminate. Provider-attempt count is bounded to one; the next worker slice must never automatically retry after the provider request may have started.
+- Supported initial operation types are forge.generate and forge.refine. Input is strict and bounded: instruction, recent/live context mode and operation-specific candidate data only. Browser-supplied provider, owner, channel, transcript, screenshot or credentials are rejected.
+- PostgreSQL uniqueness on owner, operation type and Idempotency-Key prevents duplicate operations.
+- Request hash is based on operation type and normalized user input, not the current Runtime session ID/generation. Therefore a retry with the same key and payload replays the original operation even after Runtime restart; a changed payload with that key is a conflict.
+- Operation creation and its initial event are transactional. Owner/channel/session-generation scope is enforced by composite foreign keys and exact server-side session resolution.
+- Queued cancellation becomes cancelled; a running operation becomes cancel_requested. A durable event is appended for each transition.
+- The schema reserves fenced claim fields and states queued, running, cancel_requested, succeeded, failed, cancelled and indeterminate. Provider-attempt count is bounded to one; the future worker must never automatically retry after the provider request may have started.
 - Request/result/event JSON payload sizes, usage fields, error codes, operation types and statuses are constrained in PostgreSQL.
 
-**Это ещё не end-to-end Forge.** Stage 13.1 does not expose a public route, claim jobs, call a paid provider, build chat context, persist generated candidates or send a Twitch message. No provider request is made by this slice.
+**Подтверждённые проверки:** server typecheck, unit tests, production build, all 15 migrations and idempotent rerun, PostgreSQL/Redis integration, the real PostgreSQL AI operation scenario, API/Runtime readiness, 31 Foundation tables and Stage 9.4 multi-container/network chaos regression — all passed in CI #439.
 
-## 3. Safety requirements carried forward
+Stage 13.1 did not expose a public route, claim jobs, call a paid provider, build chat context, persist generated candidates or send a Twitch message. No provider request was made by that slice.
 
-- Exact Dashboard Origin + HttpOnly owner session for future public routes; derive owner and channel scope server-side.
-- API keys remain in the existing encrypted provider repository and never enter operation payloads, events or read models.
-- Same Idempotency-Key + same canonical request returns the original job. Reuse with different content returns conflict.
-- Cancellation of queued work can be terminal. Cancellation after provider handoff may be billed and must not trigger an automatic retry.
-- A lost worker lease after a possible provider side effect becomes indeterminate, not a retry.
-- Generated candidates remain operator-reviewed. Selection/edit/send must reuse the existing durable Twitch sender lane; no parallel sender is allowed.
-- Vision upload is not included in 13.1. It requires a distinct bounded upload/reference contract and one-shot image handling; never store raw screenshots in operation JSON.
-- Import migrations are forward-only and must not be deployed to production before the separate Stage 12 operator reconciliation.
+## 3. Stage 13.2a — Owner-scoped operation API
+
+**Реализовано в текущем code slice; CI pending.** API is mounted in the main API process and uses the existing BrowserSessionRepository and HttpOnly session cookie.
+
+Endpoints:
+
+- POST /api/v1/ai/operations — create Forge Generate/Refine operation. Body accepts exactly operationType and input; the Idempotency-Key header is required. New operation returns 202, idempotent replay returns 200.
+- GET /api/v1/ai/operations?limit=20 — owner-scoped history, limit 1–50.
+- GET /api/v1/ai/operations/:id — owner-scoped status/result read.
+- POST /api/v1/ai/operations/:id/cancel — owner-scoped cancellation request; body must be an empty JSON object.
+
+Security and queue safeguards:
+
+- Owner identity comes exclusively from the resolved HttpOnly browser session. Browser ownerId, channel/session IDs, session generation, provider/model, transcript, screenshot and credentials are not accepted.
+- Write requests require exact Dashboard Origin. Read requests require exact Origin or Referer.
+- Every response is no-store; unknown and other-owner operation IDs both return 404.
+- createForOwner resolves the current active channel session on the server. It requires active owner/account, desired_state=running, runtime_status=running, chat_status=connected and an unexpired Runtime lease. The transaction rechecks exact session ID+generation and locks owner/session before insert.
+- A per-owner limit of five queued/running/cancel-requested operations is enforced while holding the owner row lock. Capacity returns HTTP 429 with Retry-After: 30. This protects the durable queue; it is not a token/cost budget.
+- A retry with an existing key and identical normalized payload returns the original job before requiring a new Runtime session. A changed payload returns 409.
+- No paid generation provider, local decision model or worker is called by this API slice.
 
 ## 4. Remaining Stage 13 slices
 
-1. **Stage 13.2 — Operation API and worker:** POST create, GET owner-scoped status/history, cancel route, Runtime claim/lease worker, event updates, shutdown/fencing and provider-attempt indeterminate semantics.
-2. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token usage persistence and reconnect-safe result reads.
-3. **Stage 13.4 — Refine and vision:** refine contract and safe context handling; separate upload reference if approved; one-shot vision request, size limits and cleanup.
-4. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove provider SDK calls only after parity and regression acceptance.
+1. **Stage 13.2b — Runtime operation worker:** PostgreSQL claim/lease/fencing, atomic event transitions, cancellation cooperation, graceful shutdown, lease expiry and indeterminate outcome after a possible provider side effect. Do not retry an uncertain paid request.
+2. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads.
+3. **Stage 13.4 — Refine and Vision:** refine execution, one-shot image reference/upload handling, size limits and cleanup. Live frame/transcript paths remain gated and are not assumed validated by recent-chat tests.
+4. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove browser provider SDK calls only after parity and regression acceptance.
 
-Synthesis/briefing operations remain deferred until their server-side context/data owners are available.
+Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
 
-## 5. Verification checkpoint
+## 5. Safety and deployment boundaries
 
-Stage 13.1 requires the server unit suite, TypeScript typecheck/build, migration idempotency and PostgreSQL/Redis/Compose integration. The workflow expected migration/table counts have been updated from 14/29 to 15/31.
-
-A green code CI does not mean the real owner-channel UI smoke or production migration is complete. Do not apply migration 0015 to production until the Stage 12 operator reconciliation and deployment review are complete. Stage 11 live-stream smoke remains separately deferred.
+- API keys remain in the existing encrypted provider repository and never enter operation payloads, events or read models.
+- Generated candidates remain operator-reviewed. Selection/edit/send must reuse the existing durable Twitch sender lane; no parallel sender is allowed.
+- Token/budget accounting and rate governance must be checked before every paid provider handoff in Stage 13.3; the five-pending-operation limit is not a substitute.
+- Cancellation after provider handoff may be billed and must not trigger an automatic retry. A lost worker lease after a possible side effect becomes indeterminate.
+- Vision upload is separate from operation JSON; never persist raw screenshots in that JSON.
+- Do not apply migration 0015 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
+- Stage 11 live-stream smoke remains separately deferred. No live Twitch broadcast is required to develop or test the recent-chat API/worker flow.

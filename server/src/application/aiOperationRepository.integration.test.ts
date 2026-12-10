@@ -27,7 +27,7 @@ after(async () => {
     await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   }
   if (accountId) {
-    await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId!]).catch(() => undefined);
+    await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
   }
   if (ownerId) {
     await pool.query('DELETE FROM app_users WHERE id = $1', [ownerId]).catch(() => undefined);
@@ -77,41 +77,73 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
   channelId = channel.rows[0]!.id;
 
   const session = await pool.query<{ id: string }>(
-    "INSERT INTO channel_sessions (channel_id, twitch_account_id, generation) " +
-      "VALUES ($1, $2, 1) RETURNING id",
+    "INSERT INTO channel_sessions " +
+      "(channel_id, twitch_account_id, desired_state, runtime_status, chat_status, generation, lease_owner, lease_until, started_at) " +
+      "VALUES ($1, $2, 'running', 'running', 'connected', 1, 'ai-operation-integration', NOW() + INTERVAL '5 minutes', NOW()) " +
+      "RETURNING id",
     [channelId, accountId],
   );
   sessionId = session.rows[0]!.id;
 
   const repository = new PostgresAIOperationRepository(pool);
-  const generateRequest = {
-    ownerId: ownerId!,
-    channelSessionId: sessionId!, 
-    sessionGeneration: 1,
-    operationType: 'forge.generate' as const,
-    idempotencyKey: 'integration-forge-' + suffix.slice(0, 20),
-    input: {
-      instruction: 'React to the recent chat with one short candidate',
-      contextMode: 'recent_chat' as const,
-      candidateCount: 2,
-    },
+  const generateInput = {
+    instruction: 'React to the recent chat with one short candidate',
+    contextMode: 'recent_chat' as const,
+    candidateCount: 2,
   };
+  const idempotencyKey = 'integration-forge-' + suffix.slice(0, 20);
 
-  const created = await repository.create(generateRequest);
+  const created = await repository.createForOwner({
+    ownerId: ownerId!,
+    operationType: 'forge.generate',
+    idempotencyKey,
+    input: generateInput,
+  });
   assert.equal(created.replayed, false);
   assert.equal(created.operation.status, 'queued');
   assert.equal(created.operation.operationType, 'forge.generate');
   assert.equal(created.operation.input.candidateCount, 2);
   assert.equal(created.operation.result, null);
 
-  const replay = await repository.create(generateRequest);
+  // A retry after Runtime shutdown must return the original job, not require
+  // a new current session or bind the same idempotency key to a new generation.
+  await pool.query(
+    "UPDATE channel_sessions SET desired_state = 'stopped', runtime_status = 'stopped', " +
+      "chat_status = 'disconnected', lease_until = NOW() - INTERVAL '1 second' WHERE id = $1",
+    [sessionId],
+  );
+  const replay = await repository.createForOwner({
+    ownerId: ownerId!,
+    operationType: 'forge.generate',
+    idempotencyKey,
+    input: generateInput,
+  });
   assert.equal(replay.replayed, true);
   assert.equal(replay.operation.id, created.operation.id);
 
   await assert.rejects(
-    repository.create({
-      ...generateRequest,
-      input: { ...generateRequest.input, instruction: 'A different request under the same key' },
+    repository.createForOwner({
+      ownerId: ownerId!,
+      operationType: 'forge.generate',
+      idempotencyKey: 'stopped-session-' + suffix.slice(0, 18),
+      input: generateInput,
+    }),
+    (error: unknown) =>
+      error instanceof AIOperationRepositoryError && error.code === 'channel_session_unavailable',
+  );
+
+  await pool.query(
+    "UPDATE channel_sessions SET desired_state = 'running', runtime_status = 'running', " +
+      "chat_status = 'connected', lease_until = NOW() + INTERVAL '5 minutes' WHERE id = $1",
+    [sessionId],
+  );
+
+  await assert.rejects(
+    repository.createForOwner({
+      ownerId: ownerId!,
+      operationType: 'forge.generate',
+      idempotencyKey,
+      input: { ...generateInput, instruction: 'A different request under the same key' },
     }),
     (error: unknown) =>
       error instanceof AIOperationRepositoryError && error.code === 'idempotency_conflict',
@@ -125,10 +157,8 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
   assert.ok(queuedCancellation?.cancelRequestedAt);
   assert.ok(queuedCancellation?.finishedAt);
 
-  const refine = await repository.create({
+  const refine = await repository.createForOwner({
     ownerId: ownerId!,
-    channelSessionId: sessionId!, 
-    sessionGeneration: 1,
     operationType: 'forge.refine',
     idempotencyKey: 'integration-refine-' + suffix.slice(0, 18),
     input: {
@@ -150,7 +180,11 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
   assert.ok(runningCancellation?.cancelRequestedAt);
   assert.equal(runningCancellation?.finishedAt, null);
 
-  const events = await pool.query<{ event_type: string; from_status: string | null; to_status: string }>(
+  const events = await pool.query<{
+    event_type: string;
+    from_status: string | null;
+    to_status: string;
+  }>(
     'SELECT event_type, from_status, to_status FROM ai_operation_events ' +
       'WHERE operation_id = $1 ORDER BY sequence_number',
     [created.operation.id],
@@ -162,9 +196,11 @@ test('PostgreSQL AI operation ledger enforces owner scope, idempotency and cance
 
   await pool.query('UPDATE twitch_accounts SET revoked_at = NOW() WHERE id = $1', [accountId!]);
   await assert.rejects(
-    repository.create({
-      ...generateRequest,
+    repository.createForOwner({
+      ownerId: ownerId!,
+      operationType: 'forge.generate',
       idempotencyKey: 'revoked-account-' + suffix.slice(0, 18),
+      input: generateInput,
     }),
     (error: unknown) =>
       error instanceof AIOperationRepositoryError && error.code === 'channel_session_unavailable',

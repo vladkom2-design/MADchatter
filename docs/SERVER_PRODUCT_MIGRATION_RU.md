@@ -196,7 +196,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** in progress. Stage 13.1 — durable owner-scoped operation ledger — реализован в коде; public API, Runtime worker и paid generation execution ещё не подключены. Implementation record: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API implemented in code; awaiting CI. Runtime worker and paid generation execution remain pending. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
@@ -207,17 +207,27 @@ Acceptance:
 - briefing/moment/episode synthesis, когда это нужно UI;
 - generation metadata, token usage и result history.
 
-Задачи:
-- Owner-scoped request API с idempotency key и durable request/job state для долгих операций.
-- Frontend отправляет параметры/снимок контекста; сервер сам собирает авторитетный context, вызывает provider и сохраняет safe result.
-- Для явного ручного Forge/Refine запроса локальный AutoForge gate не вызывается: решение уже принято оператором. Сервер напрямую создаёт paid generation job после auth/budget checks.
-- Для автономного участия Stage 14 использует отдельную local decision model; этот interactive stage не должен вводить browser AI runtime.
-- Cancellation должна останавливать queued/in-flight work, где это возможно. Не допускать fallback/retry после неопределённого внешнего side effect.
-- Результаты можно загрузить после refresh/reconnect; UI показывает состояние queued/running/completed/failed/cancelled/indeterminate.
+Выполнено:
+- Durable owner/channel/session-generation operation ledger с idempotency и event history.
+- Owner-scoped API: создание, history, status read и cancellation под HttpOnly browser session и exact Dashboard Origin.
+- Сервер самостоятельно разрешает active channel session; scope не принимается от браузера.
+- Per-owner queue cap: five pending operations; это storage/queue guardrail, не paid-token budget.
+- Idempotent retry replays the original job across Runtime restart/session generation change.
+
+Остаётся:
+- Runtime claim/lease/fencing worker; cooperative cancellation and indeterminate state after uncertain provider handoff.
+- Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
+- Refine/Vision execution and bounded one-shot image handling.
+- Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.
+
+Правила:
+- Для явного ручного Forge/Refine локальный AutoForge gate не вызывается: решение уже принято оператором. После auth/context/budget checks сервер напрямую запускает paid generation.
+- Для автономного участия Stage 14 использует отдельную local decision model; interactive stage не вводит browser AI runtime.
+- Cancellation не должна вызывать автоматический retry после возможного внешнего side effect.
 - Ручная отправка выбранного варианта идёт через существующий durable sender lane и единый accounting path.
 
 Acceptance:
-- Forge/Refine/vision flows работают без browser provider SDK;
+- Forge/Refine/Vision flows работают без browser provider SDK;
 - нет provider credentials и direct provider network requests из браузера;
 - ownership, idempotency, cancellation, rate/budget limits и persistence покрыты;
 - UI сохраняет возможность просмотреть, отредактировать и вручную подтвердить текст;

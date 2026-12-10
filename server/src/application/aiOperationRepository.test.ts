@@ -65,11 +65,11 @@ test('manual operation input is strict, bounded and operation-specific', () => {
 
 test('manual operation request hash is stable for equivalent JSON property order', () => {
   const first = hashAIOperationRequest({
-    operationType: 'forge.generate', channelSessionId: sessionId, sessionGeneration: 4,
+    operationType: 'forge.generate',
     request: { instruction: 'React', contextMode: 'recent_chat', candidateCount: 2 },
   });
   const second = hashAIOperationRequest({
-    operationType: 'forge.generate', channelSessionId: sessionId, sessionGeneration: 4,
+    operationType: 'forge.generate',
     request: { candidateCount: 2, contextMode: 'recent_chat', instruction: 'React' },
   });
   assert.equal(first, second);
@@ -85,8 +85,12 @@ test('create requires the correct active owner/session/account and records creat
       assert.deepEqual(values, [ownerId, sessionId, 4]);
       assert.match(sql, /account\.owner_id = \$1/);
       assert.match(sql, /account\.revoked_at IS NULL/);
+      assert.match(sql, /session\.runtime_status = 'running'/);
+      assert.match(sql, /session\.lease_until > clock_timestamp\(\)/);
       return { rows: [{ channel_id: 'channel-1' }] };
     }
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2')) return { rows: [] };
+    if (sql.includes('SELECT COUNT(*)::int AS pending_count')) return { rows: [{ pending_count: 0 }] };
     if (sql.includes('INSERT INTO ai_operations')) {
       assert.equal(values?.[0], ownerId);
       assert.equal(values?.[1], 'channel-1');
@@ -111,7 +115,7 @@ test('create requires the correct active owner/session/account and records creat
 
 test('identical idempotent replay returns the original job without another event', async () => {
   const expectedHash = hashAIOperationRequest({
-    operationType: 'forge.generate', channelSessionId: sessionId, sessionGeneration: 4,
+    operationType: 'forge.generate',
     request: { instruction: 'React briefly', contextMode: 'recent_chat', candidateCount: 2 },
   });
   const replayRow = { ...queuedRow, request_hash: expectedHash };
@@ -119,10 +123,8 @@ test('identical idempotent replay returns the original job without another event
   const repository = new PostgresAIOperationRepository(fakePool((sql) => {
     if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
     if (sql.includes('FROM channel_sessions AS session')) return { rows: [{ channel_id: 'channel-1' }] };
-    if (sql.includes('INSERT INTO ai_operations')) return { rows: [] };
-    if (sql.includes('SELECT * FROM ai_operations')) return { rows: [replayRow] };
-    if (sql.includes('INSERT INTO ai_operation_events')) eventWrites++;
-    return { rows: [] };
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2')) return { rows: [replayRow] };
+    throw new Error('unexpected query: ' + sql);
   }));
   const result = await repository.create(createRequest());
   assert.equal(result.replayed, true);
@@ -200,3 +202,116 @@ test('cancellation is idempotent for terminal operations and does not reveal unk
     assert.equal(result?.status ?? null, row?.status ?? null);
   }
 });
+
+
+
+test('createForOwner replays an existing idempotency key without depending on the current Runtime session', async () => {
+  const request = {
+    instruction: 'React briefly',
+    contextMode: 'recent_chat' as const,
+    candidateCount: 2,
+  };
+  const expectedHash = hashAIOperationRequest({
+    operationType: 'forge.generate',
+    request,
+  });
+  const calls: string[] = [];
+  const repository = new PostgresAIOperationRepository(fakePool((sql) => {
+    calls.push(sql);
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1')) {
+      return { rows: [{ ...queuedRow, request_hash: expectedHash }] };
+    }
+    throw new Error('an idempotent replay must not resolve a new Runtime session: ' + sql);
+  }));
+  const result = await repository.createForOwner({
+    ownerId,
+    operationType: 'forge.generate',
+    idempotencyKey: 'owner-forge-replay-0001',
+    input: request,
+  });
+  assert.equal(result.replayed, true);
+  assert.equal(result.operation.id, operationId);
+  assert.equal(calls.length, 1);
+});
+
+test('createForOwner resolves server-owned active channel session and history is bounded/owner-scoped', async () => {
+  const calls: string[] = [];
+  const expected = {
+    ...queuedRow,
+    request_hash: hashAIOperationRequest({
+      operationType: 'forge.generate',
+      request: { instruction: 'React briefly', contextMode: 'recent_chat', candidateCount: 2 },
+    }),
+  };
+  const repository = new PostgresAIOperationRepository(fakePool((sql, values) => {
+    calls.push(sql);
+    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2')) return { rows: [] };
+    if (sql.includes('SELECT session.id, session.generation')) {
+      assert.deepEqual(values, [ownerId]);
+      assert.match(sql, /session\.lease_until > clock_timestamp\(\)/);
+      assert.match(sql, /session\.chat_status = 'connected'/);
+      return { rows: [{ id: sessionId, generation: '4' }] };
+    }
+    if (sql.includes('FROM channel_sessions AS session')) return { rows: [{ channel_id: 'channel-1' }] };
+    if (sql.includes('SELECT COUNT(*)::int AS pending_count')) return { rows: [{ pending_count: 0 }] };
+    if (sql.includes('INSERT INTO ai_operations')) return { rows: [expected] };
+    if (sql.includes('INSERT INTO ai_operation_events')) return { rows: [] };
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1')) {
+      assert.deepEqual(values, [ownerId, 10]);
+      return { rows: [expected] };
+    }
+    throw new Error('unexpected query: ' + sql);
+  }));
+  const created = await repository.createForOwner({
+    ownerId,
+    operationType: 'forge.generate',
+    idempotencyKey: 'owner-forge-request-0001',
+    input: { instruction: 'React briefly', candidateCount: 2 },
+  });
+  assert.equal(created.operation.status, 'queued');
+  assert.equal(created.replayed, false);
+  assert.ok(calls.some((sql) => sql.includes('session.lease_until > clock_timestamp()')));
+  const history = await repository.listForOwner(ownerId, 10);
+  assert.equal(history.length, 1);
+  assert.equal(history[0]?.id, operationId);
+});
+
+test('createForOwner refuses missing active session and list rejects unbounded history before database access', async () => {
+  let queries = 0;
+  const repository = new PostgresAIOperationRepository(fakePool((sql) => {
+    queries++;
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2')) return { rows: [] };
+    if (sql.includes('SELECT session.id, session.generation')) return { rows: [] };
+    throw new Error('unexpected query: ' + sql);
+  }));
+  await assert.rejects(
+    repository.createForOwner({
+      ownerId,
+      operationType: 'forge.generate',
+      idempotencyKey: 'owner-forge-request-0002',
+      input: { instruction: 'React briefly' },
+    }),
+    (error: unknown) => error instanceof AIOperationRepositoryError && error.code === 'channel_session_unavailable',
+  );
+  await assert.rejects(
+    repository.listForOwner(ownerId, 51),
+    (error: unknown) => error instanceof AIOperationRepositoryError && error.code === 'invalid_request',
+  );
+  assert.equal(queries, 2);
+});
+test('operation creation refuses to exceed the per-owner pending limit', async () => {
+  const repository = new PostgresAIOperationRepository(fakePool((sql) => {
+    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
+    if (sql.includes('FROM channel_sessions AS session')) return { rows: [{ channel_id: 'channel-1' }] };
+    if (sql.includes('SELECT * FROM ai_operations WHERE owner_id = $1 AND operation_type = $2')) return { rows: [] };
+    if (sql.includes('SELECT COUNT(*)::int AS pending_count')) return { rows: [{ pending_count: 5 }] };
+    throw new Error('unexpected query: ' + sql);
+  }));
+  await assert.rejects(
+    repository.create(createRequest()),
+    (error: unknown) => error instanceof AIOperationRepositoryError && error.code === 'operation_capacity_reached',
+  );
+});
+
+
