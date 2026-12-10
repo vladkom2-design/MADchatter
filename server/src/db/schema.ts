@@ -769,7 +769,7 @@ export const aiOperations = pgTable('ai_operations', {
   claimToken: uuid('claim_token'),
   leaseOwner: text('lease_owner'),
   leaseUntil: timestamp('lease_until', { withTimezone: true }),
-  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default('0'),
+  leaseEpoch: bigint('lease_epoch', { mode: 'bigint' }).notNull().default(0n),
   attemptCount: integer('attempt_count').notNull().default(0),
   providerCallStartedAt: timestamp('provider_call_started_at', { withTimezone: true }),
   cancelRequestedAt: timestamp('cancel_requested_at', { withTimezone: true }),

@@ -40,7 +40,7 @@ function createRequest(overrides: Record<string, unknown> = {}) {
     idempotencyKey: 'forge-request-000001',
     input: { instruction: 'React briefly', candidateCount: 2, contextMode: 'recent_chat' as const },
     ...overrides,
-  };
+  } as unknown as Parameters<PostgresAIOperationRepository['create']>[0];
 }
 
 test('manual operation input is strict, bounded and operation-specific', () => {

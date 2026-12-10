@@ -30,7 +30,7 @@ CREATE TABLE ai_operations (
   lease_owner TEXT,
   lease_until TIMESTAMPTZ,
   lease_epoch BIGINT NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
-  attempt_count SMALLINT NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 1),
+  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 1),
   provider_call_started_at TIMESTAMPTZ,
   cancel_requested_at TIMESTAMPTZ,
   started_at TIMESTAMPTZ,
