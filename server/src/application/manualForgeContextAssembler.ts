@@ -154,18 +154,19 @@ export class ManualForgeContextAssembler {
 
     let memory: DurableMemoryRetrievalResult;
     try {
+      const liveStreamContext = context.streamMetadata.availability === 'live';
       memory = await this.memory.retrieve(scope.ownerId, scope.channelId, {
         recentMessages: context.recentChat.map((message) => ({
           userId: message.userId,
           login: message.login,
           text: message.text,
         })),
-        streamTitle: context.streamMetadata.availability === 'live'
-          ? context.streamMetadata.title ?? undefined
-          : undefined,
-        streamCategory: context.streamMetadata.availability === 'live'
-          ? context.streamMetadata.category ?? undefined
-          : undefined,
+        ...(liveStreamContext && context.streamMetadata.title
+          ? { streamTitle: context.streamMetadata.title }
+          : {}),
+        ...(liveStreamContext && context.streamMetadata.category
+          ? { streamCategory: context.streamMetadata.category }
+          : {}),
         sessionKey: scope.sessionId + ':' + scope.generation,
         tokenBudget: 1_000,
       });
