@@ -13,7 +13,7 @@ CREATE TABLE ai_operations (
   operation_type TEXT NOT NULL CHECK (operation_type IN ('forge.generate', 'forge.refine')),
   idempotency_key TEXT NOT NULL
     CHECK (length(idempotency_key) BETWEEN 16 AND 128 AND idempotency_key ~ '^[A-Za-z0-9._:-]+$'),
-  request_hash CHAR(64) NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+  request_hash TEXT NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK (status IN ('queued', 'running', 'cancel_requested', 'succeeded', 'failed', 'cancelled', 'indeterminate')),
   request_payload JSONB NOT NULL
