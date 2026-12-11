@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-10:** Stage 13.1 принят по CI #439, Stage 13.2a — по CI #441, Stage 13.2b — по CI #446 (commit `df92026`). Принят только worker/lease kernel; Runtime polling и платный executor остаются следующими срезами.
+**Статус на 2026-12-11:** Stage 13.1 принят по CI #439, Stage 13.2a — по CI #441, Stage 13.2b — по CI #446 (commit `df92026`), Stage 13.3a — по CI #451 (commit `9f58fac`). Stage 13.3b и Runtime opt-in wiring реализуются; CI acceptance pending.
 
 ## 1. Цель и границы
 
@@ -70,7 +70,7 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 
 
 
-### Stage 13.3a — Manual Forge context and prompt foundation (in progress; CI pending)
+### Stage 13.3a — Manual Forge context and prompt foundation (accepted by CI #451)
 
 - Added ManualForgeContextAssembler, which accepts only server-derived owner/channel/session/generation/Runtime lease identity from a claimed operation. It selects the latest real persisted Twitch chat outbox event for that exact active session; it does not synthesize an EventSub event from Dashboard input.
 - The existing ChannelContextAssembler remains the source of persona, channel settings, bot authorization, bounded recent chat and current stream metadata. Existing DurableMemoryRetrievalService is reused for bounded historical context.
@@ -78,7 +78,7 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Candidate parsing is strict JSON, enforces the exact requested candidate count, unique candidates, a 500-character limit and the existing chat style restrictions (no Unicode emoji or em dash).
 - Only recent_chat is supported in this slice. live_stream returns an explicit unsupported-context error; it is not silently downgraded and no screenshot/transcript is attached.
 - No local decision model, paid provider, Runtime polling or outbound Twitch send is invoked in 13.3a.
-- Next: 13.3b adds operator-configured model pricing, an atomic monthly cost reservation/budget gate, actual token/cost accounting and the injectable paid executor. The worker must not be enabled until that gate is present.
+- Acceptance: commit `9f58facd9d9b423458290a9c593a4eb9e2889ea1`; [GitHub Actions #451 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48499874573). Next 13.3b adds the operator-configured model rate-card, monthly reservation/budget gate, token/cost accounting and the injected paid executor.
 
 ## 6. Safety and deployment boundaries
 
@@ -100,4 +100,5 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - If token usage is unavailable or the provider outcome becomes ambiguous after handoff, the full reservation is charged rather than refunded. Pre-handoff cancellation releases the reservation.
 - ManualForgeExecutor reuses encrypted owner provider configuration, server context and the strict candidate parser. It waits for the durable provider marker only after cost reservation. It does not call the local decision model, does not send Twitch chat and does not attach Vision/transcript data.
 - Missing model rate card or owner/month budget fails closed before the provider marker. New rate card and monthly budget tables have no defaults, so paid requests remain blocked until an operator explicitly configures them.
-- Runtime polling/wiring is still deferred to the next Stage 13.3 slice; this change adds the tested executor and accounting primitive only.
+- Runtime polling is connected only behind `AI_MANUAL_FORGE_WORKER_ENABLED=false` by default. When explicitly enabled it is instantiated only if the existing encrypted owner-scoped provider repository is available. A PostgreSQL preflight requires exact active owner/channel/session/generation/Runtime lease, configured provider/model with an exact active rate-card and a current UTC monthly budget with positive remaining capacity before a job can be claimed. The worker timer is drained and awaited before the parent Runtime lease is released.
+- CI acceptance for 13.3b and Runtime wiring is pending. Production remains off pending Stage 12 operator reconciliation and explicit operator-managed rate/budget rows.

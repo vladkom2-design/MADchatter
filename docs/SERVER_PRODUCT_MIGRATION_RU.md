@@ -219,7 +219,7 @@ Acceptance:
 - Injectable single-flight worker supports lease renewal, cooperative cancellation and graceful shutdown. CI #446 passed server typecheck, 341 server unit tests, production build, Dashboard checks, 31 media-worker tests, PostgreSQL/Redis/Compose, migration idempotency (16 migrations), API/Runtime readiness, 31 Foundation tables, Stage 9.4 chaos and aggregate validation.
 
 Остаётся:
-- Stage 13.3a adds server-authoritative recent-chat/persona/memory context, bounded prompt construction and strict candidate parsing (CI pending). Stage 13.3b will add the configured model rate card, monthly budget reservation, token/cost accounting and the paid executor; Runtime polling remains disabled until that guard exists.
+- Stage 13.3a adds server-authoritative recent-chat/persona/memory context, bounded prompt construction and strict candidate parsing (CI pending). Stage 13.3b adds the configured model rate card, monthly budget reservation, token/cost accounting and paid executor. Runtime polling is now gated by AI_MANUAL_FORGE_WORKER_ENABLED=false by default, with PostgreSQL preflight requiring exact rate-card and budget availability before claims. CI acceptance is pending.
 - Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
 - Refine/Vision execution and bounded one-shot image handling.
 - Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.

@@ -1,6 +1,6 @@
-import { AIProviderGateway } from './providerGateway.js';
+import { AIProviderGateway, type AIProviderConfiguration } from './providerGateway.js';
 import type { AIOperationExecutor } from './aiOperationWorker.js';
-import type { PostgresGenerationProviderRepository } from './generationProviderRepository.js';
+import type { PostgresGenerationProviderRepository, GenerationProviderName } from './generationProviderRepository.js';
 import type { PostgresAIOperationCostBudgetRepository } from './aiOperationCostBudgetRepository.js';
 import { ManualForgeContextAssembler } from './manualForgeContextAssembler.js';
 import {
@@ -26,14 +26,8 @@ export interface ManualForgeExecutorOptions {
   contextAssembler: Pick<ManualForgeContextAssembler, 'assemble'>;
   generationProviderRepository: Pick<PostgresGenerationProviderRepository, 'loadForOwner'>;
   costBudgetRepository: Pick<PostgresAIOperationCostBudgetRepository,
-    'reserveForClaim' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate'>;
-  createGateway?: (configuration: {
-    provider: 'openai' | 'openai-compatible' | 'gemini' | 'anthropic';
-    model: string;
-    apiKey?: string;
-    baseUrl?: string;
-    timeoutMs?: number;
-  }) => Pick<AIProviderGateway, 'generate'>;
+    'canExecuteForSession' | 'reserveForClaim' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate'>;
+  createGateway?: (configuration: AIProviderConfiguration) => Pick<AIProviderGateway, 'generate'>;
   maxOutputTokens?: number;
 }
 
@@ -60,6 +54,7 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
   const createGateway = options.createGateway ?? ((configuration) => new AIProviderGateway(configuration));
 
   return {
+    canExecute: (session) => options.costBudgetRepository.canExecuteForSession(session),
     async execute({ claim, signal, beginProviderCall }) {
       let reservation: Awaited<ReturnType<ManualForgeExecutorOptions['costBudgetRepository']['reserveForClaim']>> | null = null;
       let providerCallStarted = false;
@@ -105,6 +100,9 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
           maxOutputTokens,
         }, signal);
 
+        if (!['openai', 'openai-compatible', 'gemini', 'anthropic'].includes(response.provider)) {
+          throw new ManualForgeExecutorError('generation_provider_unavailable');
+        }
         const settled = await options.costBudgetRepository.settleAfterProviderCall(
           reservation,
           response.usage
@@ -117,7 +115,7 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
         const candidates = parseManualForgeCandidates(response.json ?? response.text, prompt.expectedCandidateCount);
         return {
           result: { candidates },
-          providerName: response.provider,
+          providerName: response.provider as GenerationProviderName,
           modelName: response.model,
           usage: response.usage
             ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens }

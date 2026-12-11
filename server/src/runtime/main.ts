@@ -45,6 +45,11 @@ import { PostgresGenerationProviderRepository } from '../application/generationP
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 import { DurableMemoryMaintenanceService } from '../application/durableMemoryMaintenanceService.js';
+import { AIOperationWorker } from '../application/aiOperationWorker.js';
+import { PostgresAIOperationRuntimeRepository } from '../application/aiOperationRuntimeRepository.js';
+import { PostgresAIOperationCostBudgetRepository } from '../application/aiOperationCostBudgetRepository.js';
+import { ManualForgeContextAssembler } from '../application/manualForgeContextAssembler.js';
+import { createManualForgeExecutor } from '../application/manualForgeExecutor.js';
 import { MediaWorkerClient } from '../media/mediaWorkerClient.js';
 import { ChannelStreamMediaCoordinator } from '../media/channelStreamMediaCoordinator.js';
 
@@ -79,6 +84,8 @@ interface ActiveRuntimeSession {
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
+  manualForgeWorker: AIOperationWorker | null;
+  manualForgeWorkerTimer: NodeJS.Timeout | null;
   memoryMaintenanceTimer: NodeJS.Timeout;
   memoryMaintenanceTask: Promise<void> | null;
   streamMetadataPoller: ChannelStreamMetadataPoller;
@@ -349,8 +356,13 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     );
     clearInterval(session.sendDispatcherTimer);
     clearInterval(session.applicationTimer);
+    if (session.manualForgeWorkerTimer) clearInterval(session.manualForgeWorkerTimer);
     clearInterval(session.memoryMaintenanceTimer);
     session.applicationAbortController.abort();
+    await session.manualForgeWorker?.shutdown().catch((error: unknown) => {
+      logger.warn({ sessionId: session.identity.id, errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'manual_forge_worker_shutdown_failed' },
+        'Не удалось штатно завершить Manual Forge worker до освобождения Runtime lease');
+    });
     session.sendDispatcherAbortController.abort();
 
     // Stop outbound work first. This prevents a stale Runtime owner from
@@ -873,6 +885,41 @@ async function startRuntimeSession(): Promise<void> {
       }, 1_000);
       applicationTimer.unref();
 
+      let manualForgeWorker: AIOperationWorker | null = null;
+      let manualForgeWorkerTimer: NodeJS.Timeout | null = null;
+      if (env.AI_MANUAL_FORGE_WORKER_ENABLED && generationProviderRepository) {
+        manualForgeWorker = new AIOperationWorker({
+          repository: new PostgresAIOperationRuntimeRepository(pool),
+          executor: createManualForgeExecutor({
+            contextAssembler: new ManualForgeContextAssembler(pool),
+            generationProviderRepository,
+            costBudgetRepository: new PostgresAIOperationCostBudgetRepository(pool),
+          }),
+          workerId: 'manual-forge-' + workerId,
+          leaseMs: 30_000,
+        });
+        manualForgeWorkerTimer = setInterval(() => {
+          const current = activeSession;
+          if (!current || current.identity.id !== identity.id) return;
+          void current.manualForgeWorker?.runOnce({
+            id: current.identity.id,
+            channelId: current.identity.channelId,
+            generation: current.identity.generation,
+            leaseOwner: current.identity.leaseOwner,
+          }).catch((error: unknown) => {
+            logger.warn({
+              sessionId: identity.id,
+              errorCode: error instanceof Error && 'code' in error
+                ? String((error as { code: unknown }).code)
+                : 'manual_forge_worker_failed',
+            }, 'Не удалось обработать ручную Forge-операцию; платная попытка без provider marker не выполнялась');
+          });
+        }, 1_000);
+        manualForgeWorkerTimer.unref();
+      } else if (env.AI_MANUAL_FORGE_WORKER_ENABLED) {
+        logger.warn({}, 'Manual Forge worker выключен: owner-scoped encrypted generation provider repository недоступен');
+      }
+
       const memoryMaintenanceTimer = setInterval(() => {
         const current = activeSession;
         if (current?.identity.id === identity.id) runMemoryMaintenance(current);
@@ -908,6 +955,8 @@ async function startRuntimeSession(): Promise<void> {
         applicationOutboxConsumer,
         applicationAbortController,
         applicationTimer,
+        manualForgeWorker,
+        manualForgeWorkerTimer,
         memoryMaintenanceTimer,
         memoryMaintenanceTask: null,
         streamMetadataPoller,
@@ -1065,6 +1114,14 @@ const healthServer = createServer(async (req, res) => {
             enabled: false, state: 'disabled', streamId: null, starts: 0, stops: 0,
             transcriptReads: 0, frameRequests: 0, frameFailures: 0,
             lastTransitionAt: null, lastErrorCode: null,
+          }),
+        },
+        {
+          name: 'manualForgeWorker',
+          enabled: env.AI_MANUAL_FORGE_WORKER_ENABLED,
+          ...(session?.manualForgeWorker?.getSnapshot() ?? {
+            state: env.AI_MANUAL_FORGE_WORKER_ENABLED ? 'unavailable' : 'disabled',
+            inFlight: false,
           }),
         },
         {

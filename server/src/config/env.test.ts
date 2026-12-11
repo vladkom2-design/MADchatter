@@ -17,6 +17,7 @@ test('parseEnv принимает минимальную конфигураци�
   assert.equal(config.TWITCH_MEDIA_ENABLED, false);
   assert.equal(config.TWITCH_MEDIA_EXTRACTION_CONFIRMED, false);
   assert.equal(config.AI_VISION_ENABLED, false);
+  assert.equal(config.AI_MANUAL_FORGE_WORKER_ENABLED, false);
   assert.equal(config.DECISION_RUNTIME_ENABLED, false);
   assert.equal(config.DECISION_RUNTIME_URL, 'http://decision-model:11434');
   assert.equal(config.DECISION_MODEL, 'qwen3:1.7b');
@@ -411,4 +412,15 @@ test('OpenAI-compatible hostname allowlist is normalized and rejects ports, sche
       AI_PROVIDER_ALLOWED_HOSTS,
     }), /AI_PROVIDER_ALLOWED_HOSTS/);
   }
+});
+
+
+test('manual Forge worker is runtime-only and disabled by default', () => {
+  assert.equal(parseEnv(base).AI_MANUAL_FORGE_WORKER_ENABLED, false);
+  assert.throws(() => parseEnv({ ...base, AI_MANUAL_FORGE_WORKER_ENABLED: 'true' }), /только в Runtime/);
+  assert.doesNotThrow(() => parseEnv({
+    ...base,
+    SERVICE_NAME: 'madchatter-runtime',
+    AI_MANUAL_FORGE_WORKER_ENABLED: 'true',
+  }));
 });

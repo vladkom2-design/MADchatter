@@ -60,6 +60,7 @@ const reservation: AIOperationCostReservation = {
 function createHarness(blockBudget = false) {
   const calls: string[] = [];
   const costRepo = {
+    canExecuteForSession: async () => true,
     reserveForClaim: async () => {
       calls.push('reserve');
       if (blockBudget) throw Object.assign(new Error('blocked'), { code: 'monthly_budget_not_configured' });
@@ -128,6 +129,7 @@ test('manual Forge marks the full reservation indeterminate after a provider fai
     contextAssembler: { assemble: async () => context },
     generationProviderRepository: { loadForOwner: async () => ({ configuration: { provider: 'openai', model: 'gpt-test', apiKey: 'secret' }, visionEnabled: false }) } as never,
     costBudgetRepository: {
+      canExecuteForSession: async () => true,
       reserveForClaim: async () => { harness.calls.push('reserve'); return reservation; },
       releaseBeforeProviderCall: async () => { harness.calls.push('release'); return true; },
       settleAfterProviderCall: async () => { harness.calls.push('settle'); return true; },

@@ -170,3 +170,18 @@ test('worker dispatch is single-flight and does not overlap claims', async () =>
   assert.equal(repository.claimCalls, 1);
   assert.equal(repository.completeCalls, 1);
 });
+
+
+test('worker does not claim queued operations while executor preflight is closed', async () => {
+  const repository = new FakeRepository();
+  const worker = new AIOperationWorker({
+    repository,
+    executor: { canExecute: async () => false, execute: async () => completion },
+    workerId: 'worker-test',
+    leaseMs: 9_000,
+  });
+  assert.equal(await worker.runOnce(session), false);
+  assert.equal(repository.recoverCalls, 1);
+  assert.equal(repository.claimCalls, 0);
+  assert.equal(repository.beginCalls, 0);
+});

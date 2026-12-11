@@ -155,6 +155,39 @@ function toReservation(row: ReservationRow): AIOperationCostReservation {
 export class PostgresAIOperationCostBudgetRepository {
   constructor(private readonly pool: Pool) {}
 
+  async canExecuteForSession(session: {
+    id: string;
+    channelId: string;
+    generation: number;
+    leaseOwner: string;
+  }): Promise<boolean> {
+    try {
+      const result = await this.pool.query<{ ready: boolean }>(
+        "SELECT EXISTS (" +
+          "SELECT 1 FROM channel_sessions AS session " +
+          "JOIN twitch_accounts AS account ON account.id = session.twitch_account_id " +
+          "JOIN app_users AS owner ON owner.id = account.owner_id " +
+          "JOIN owner_generation_provider_configs AS config ON config.owner_id = owner.id " +
+          "JOIN ai_model_rate_cards AS rate ON rate.provider = config.provider AND rate.model = config.model AND rate.active = TRUE " +
+          "JOIN ai_owner_monthly_budgets AS budget ON budget.owner_id = owner.id " +
+          "AND budget.month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date " +
+          "WHERE session.id = $1 AND session.channel_id = $2 AND session.generation = $3 AND session.lease_owner = $4 " +
+          "AND session.desired_state = 'running' AND session.runtime_status = 'running' " +
+          "AND session.chat_status = 'connected' AND session.lease_until > clock_timestamp() " +
+          "AND account.auth_status = 'active' AND account.revoked_at IS NULL AND owner.status = 'active' " +
+          "AND budget.budget_microusd > budget.reserved_microusd + budget.spent_microusd " +
+          "AND EXISTS (SELECT 1 FROM ai_operations AS operation WHERE operation.owner_id = owner.id " +
+          "AND operation.channel_id = session.channel_id AND operation.channel_session_id = session.id " +
+          "AND operation.session_generation = session.generation AND operation.status = 'queued')" +
+        ") AS ready",
+        [session.id, session.channelId, session.generation, session.leaseOwner],
+      );
+      return result.rows[0]?.ready === true;
+    } catch {
+      return false;
+    }
+  }
+
   async reserveForClaim(
     claim: AIOperationClaim,
     pricing: AIOperationPricingRequest,
@@ -318,7 +351,8 @@ export class PostgresAIOperationCostBudgetRepository {
         let actual: bigint | null = null;
         let inputTokens: number | null = null;
         let outputTokens: number | null = null;
-        if (status === 'settled' && usage) {
+        if (status === 'settled' && usage &&
+            usage.inputTokens !== null && usage.outputTokens !== null) {
           inputTokens = usage.inputTokens;
           outputTokens = usage.outputTokens;
           actual = calculateMicrousdCost({
@@ -327,7 +361,7 @@ export class PostgresAIOperationCostBudgetRepository {
             inputRateMicrousdPerMillion: toBigInt(row.input_microusd_per_million_tokens),
             outputRateMicrousdPerMillion: toBigInt(row.output_microusd_per_million_tokens),
           });
-        } else if (status === 'indeterminate' || (status === 'settled' && usage === null)) {
+        } else if (status === 'indeterminate' || status === 'settled') {
           actual = amount;
         }
 

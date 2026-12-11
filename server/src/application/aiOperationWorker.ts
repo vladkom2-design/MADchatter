@@ -6,6 +6,7 @@ import {
 } from './aiOperationRuntimeRepository.js';
 
 export interface AIOperationExecutor {
+  canExecute?(session: AIOperationRuntimeSession): Promise<boolean>;
   execute(input: {
     claim: AIOperationClaim;
     signal: AbortSignal;
@@ -51,6 +52,10 @@ export class AIOperationWorker {
     return task;
   }
 
+  getSnapshot(): { state: 'idle' | 'running' | 'stopping'; inFlight: boolean } {
+    return { state: this.stopping ? 'stopping' : this.inFlight ? 'running' : 'idle', inFlight: this.inFlight !== null };
+  }
+
   stop(): void {
     this.stopping = true;
     this.activeController?.abort();
@@ -69,6 +74,7 @@ export class AIOperationWorker {
   private async dispatchOne(session: AIOperationRuntimeSession): Promise<boolean> {
     await this.options.repository.recoverExpiredClaims(session);
     if (this.stopping) return false;
+    if (this.options.executor.canExecute && !await this.options.executor.canExecute(session)) return false;
     const claim = await this.options.repository.claimNext(session, this.options.workerId, this.leaseMs);
     if (!claim) return false;
     if (this.stopping) {
