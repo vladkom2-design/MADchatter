@@ -75,11 +75,15 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
         const provider = await options.generationProviderRepository.loadForOwner(claim.ownerId);
         if (!provider) throw new ManualForgeExecutorError('generation_provider_not_configured');
 
+        const configuredProvider = provider.configuration.provider;
+        if (!['openai', 'openai-compatible', 'gemini', 'anthropic'].includes(configuredProvider)) {
+          throw new ManualForgeExecutorError('generation_provider_unavailable');
+        }
         const inputTokenCeiling =
           Buffer.byteLength(prompt.system, 'utf8') +
           Buffer.byteLength(prompt.user, 'utf8');
         reservation = await options.costBudgetRepository.reserveForClaim(claim, {
-          provider: provider.configuration.provider,
+          provider: configuredProvider as GenerationProviderName,
           model: provider.configuration.model,
           inputTokenCeiling,
           outputTokenCeiling: maxOutputTokens,
