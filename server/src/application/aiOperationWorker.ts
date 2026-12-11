@@ -122,11 +122,17 @@ export class AIOperationWorker {
       const completed = await this.options.repository.completeClaim(activeClaim, result);
       if (!completed) await this.options.repository.releaseClaim(activeClaim);
       return true;
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) {
         await this.options.repository.releaseClaim(activeClaim);
       } else {
-        await this.options.repository.failClaim(activeClaim, 'worker_execution_failed');
+        const suppliedCode = error instanceof Error && 'code' in error
+          ? String((error as { code: unknown }).code)
+          : '';
+        const safeCode = /^[a-z0-9_]{1,80}$/.test(suppliedCode)
+          ? suppliedCode
+          : 'worker_execution_failed';
+        await this.options.repository.failClaim(activeClaim, safeCode);
       }
       return true;
     } finally {

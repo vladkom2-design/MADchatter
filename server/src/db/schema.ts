@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, char, check, customType, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid, primaryKey, foreignKey } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, check, customType, index, integer, jsonb, numeric, date, pgTable, text, timestamp, uniqueIndex, uuid, primaryKey, foreignKey } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
@@ -830,4 +830,68 @@ export const aiOperationEvents = pgTable('ai_operation_events', {
   check('ai_operation_events_metadata_check', sql.raw("jsonb_typeof(metadata) = 'object' AND octet_length(metadata::text) <= 16384")),
 ]);
 
-export const schema = { aiOperations, aiOperationEvents, durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+
+export const aiModelRateCards = pgTable('ai_model_rate_cards', {
+  provider: text('provider').$type<'openai' | 'openai-compatible' | 'gemini' | 'anthropic'>().notNull(),
+  model: text('model').notNull(),
+  inputMicrousdPerMillionTokens: bigint('input_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  outputMicrousdPerMillionTokens: bigint('output_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: 'ai_model_rate_cards_pkey', columns: [table.provider, table.model] }),
+  check('ai_model_rate_cards_provider_check', sql.raw("provider IN ('openai', 'openai-compatible', 'gemini', 'anthropic')")),
+  check('ai_model_rate_cards_model_check', sql.raw("length(btrim(model)) BETWEEN 1 AND 200")),
+  check('ai_model_rate_cards_input_rate_check', sql.raw('input_microusd_per_million_tokens > 0')),
+  check('ai_model_rate_cards_output_rate_check', sql.raw('output_microusd_per_million_tokens > 0')),
+]);
+
+export const aiOwnerMonthlyBudgets = pgTable('ai_owner_monthly_budgets', {
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  monthStart: date('month_start', { mode: 'string' }).notNull(),
+  budgetMicrousd: bigint('budget_microusd', { mode: 'bigint' }).notNull(),
+  reservedMicrousd: bigint('reserved_microusd', { mode: 'bigint' }).notNull().default(0n),
+  spentMicrousd: bigint('spent_microusd', { mode: 'bigint' }).notNull().default(0n),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ name: 'ai_owner_monthly_budgets_pkey', columns: [table.ownerId, table.monthStart] }),
+  check('ai_owner_monthly_budgets_limit_check', sql.raw('budget_microusd > 0')),
+  check('ai_owner_monthly_budgets_reserved_check', sql.raw('reserved_microusd >= 0')),
+  check('ai_owner_monthly_budgets_spent_check', sql.raw('spent_microusd >= 0')),
+]);
+
+export const aiOperationCostReservations = pgTable('ai_operation_cost_reservations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  operationId: uuid('operation_id').notNull(),
+  ownerId: uuid('owner_id').notNull(),
+  channelId: uuid('channel_id').notNull(),
+  claimEpoch: bigint('claim_epoch', { mode: 'number' }).notNull(),
+  monthStart: date('month_start', { mode: 'string' }).notNull(),
+  provider: text('provider').$type<'openai' | 'openai-compatible' | 'gemini' | 'anthropic'>().notNull(),
+  model: text('model').notNull(),
+  inputTokenCeiling: integer('input_token_ceiling').notNull(),
+  outputTokenCeiling: integer('output_token_ceiling').notNull(),
+  inputMicrousdPerMillionTokens: bigint('input_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  outputMicrousdPerMillionTokens: bigint('output_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  reservedMicrousd: bigint('reserved_microusd', { mode: 'bigint' }).notNull(),
+  actualMicrousd: bigint('actual_microusd', { mode: 'bigint' }),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  status: text('status').$type<'reserved' | 'released' | 'settled' | 'indeterminate'>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ name: 'ai_operation_cost_reservations_operation_scope_fk', columns: [table.operationId, table.ownerId, table.channelId], foreignColumns: [aiOperations.id, aiOperations.ownerId, aiOperations.channelId] }).onDelete('cascade'),
+  foreignKey({ name: 'ai_operation_cost_reservations_budget_scope_fk', columns: [table.ownerId, table.monthStart], foreignColumns: [aiOwnerMonthlyBudgets.ownerId, aiOwnerMonthlyBudgets.monthStart] }).onDelete('cascade'),
+  uniqueIndex('ai_operation_cost_reservations_claim_uq').on(table.operationId, table.claimEpoch),
+  uniqueIndex('ai_operation_cost_reservations_one_active_uq').on(table.operationId).where(sql.raw("status = 'reserved'")),
+  index('ai_operation_cost_reservations_owner_month_idx').on(table.ownerId, table.monthStart, table.status),
+  check('ai_operation_cost_reservations_epoch_check', sql.raw('claim_epoch >= 1')),
+  check('ai_operation_cost_reservations_token_ceiling_check', sql.raw('input_token_ceiling BETWEEN 1 AND 1000000 AND output_token_ceiling BETWEEN 1 AND 8192')),
+  check('ai_operation_cost_reservations_status_check', sql.raw("status IN ('reserved', 'released', 'settled', 'indeterminate')")),
+  check('ai_operation_cost_reservations_actual_check', sql.raw("(status IN ('reserved', 'released') AND actual_microusd IS NULL AND input_tokens IS NULL AND output_tokens IS NULL) OR (status IN ('settled', 'indeterminate') AND actual_microusd IS NOT NULL AND actual_microusd >= 0)")),
+]);
+
+export const schema = { aiOperations, aiOperationEvents, aiModelRateCards, aiOwnerMonthlyBudgets, aiOperationCostReservations, durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };

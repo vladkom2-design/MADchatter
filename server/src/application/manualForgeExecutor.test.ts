@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { AIOperationClaim } from './aiOperationRuntimeRepository.js';
+import type { ChannelContext } from './channelContextAssembler.js';
+import type { AIOperationCostReservation } from './aiOperationCostBudgetRepository.js';
+import type { AIProviderGateway } from './providerGateway.js';
+import { createManualForgeExecutor } from './manualForgeExecutor.js';
+
+const claim: AIOperationClaim = {
+  id: '33333333-3333-4333-8333-333333333333',
+  ownerId: '44444444-4444-4444-8444-444444444444',
+  channelId: '22222222-2222-4222-8222-222222222222',
+  channelSessionId: '11111111-1111-4111-8111-111111111111',
+  sessionGeneration: 1,
+  operationType: 'forge.generate',
+  input: { instruction: 'Придумай два сообщения', contextMode: 'recent_chat', candidateCount: 2 },
+  claimToken: '55555555-5555-4555-8555-555555555555',
+  workerId: 'worker-test',
+  leaseEpoch: 1,
+  leaseUntil: new Date(Date.now() + 30_000),
+  attemptCount: 0,
+  providerCallStartedAt: null,
+  runtimeSession: {
+    id: '11111111-1111-4111-8111-111111111111',
+    channelId: '22222222-2222-4222-8222-222222222222',
+    generation: 1,
+    leaseOwner: 'runtime-test',
+  },
+};
+const context = {
+  schemaVersion: 3,
+  ownerId: claim.ownerId,
+  channel: { id: claim.channelId, broadcasterId: 'twitch-1', login: 'streamer', displayName: 'Streamer', language: 'ru' },
+  session: { id: claim.channelSessionId, generation: 1, startedAt: null, chatStatus: 'connected' },
+  bot: { userId: 'bot-1', login: 'madchatter', displayName: 'MADchatter', authorizationStatus: 'active' },
+  persona: {
+    identityMode: 'custom', identityStory: 'Regular viewer.', activePersonaId: null,
+    customDirectives: '', additionalInstructions: '', humorLevel: 50, chaosLevel: 20,
+    activeProfiles: [], primaryProfile: 'Hype', emoteDensity: 'moderate',
+    toxicityFilter: 'standard', lengthPreference: 'short', generationMode: 'chat',
+  },
+  recentChat: [{
+    eventId: 'event-1', messageId: 'message-1', userId: 'viewer-1', login: 'viewer',
+    displayName: 'Viewer', role: 'viewer', text: 'Что за игра?', timestamp: '2026-12-11T00:00:00.000Z', replyTo: null,
+  }],
+  memory: { schemaVersion: 1, contextBlock: 'No relevant historical memories.', estimatedTokens: 12, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
+  streamMetadata: {
+    availability: 'offline', observedAt: null, ageMs: null, streamId: null, title: null,
+    category: null, gameId: null, startedAt: null, viewerCount: null, language: null,
+    tags: [], channelTitle: null, channelCategory: null, channelCategoryId: null,
+    broadcasterLanguage: null, channelTags: [], contentClassificationLabels: [],
+  },
+} as unknown as ChannelContext;
+const reservation: AIOperationCostReservation = {
+  id: '66666666-6666-4666-8666-666666666666',
+  operationId: claim.id, ownerId: claim.ownerId, monthStart: '2026-12-01',
+  provider: 'openai', model: 'gpt-test', reservedMicrousd: '1000',
+};
+
+function createHarness(blockBudget = false) {
+  const calls: string[] = [];
+  const costRepo = {
+    reserveForClaim: async () => {
+      calls.push('reserve');
+      if (blockBudget) throw Object.assign(new Error('blocked'), { code: 'monthly_budget_not_configured' });
+      return reservation;
+    },
+    releaseBeforeProviderCall: async () => { calls.push('release'); return true; },
+    settleAfterProviderCall: async () => { calls.push('settle'); return true; },
+    markIndeterminate: async () => { calls.push('indeterminate'); return true; },
+  };
+  const providerRepo = {
+    loadForOwner: async () => ({
+      configuration: { provider: 'openai' as const, model: 'gpt-test', apiKey: 'secret' },
+      visionEnabled: false,
+    }),
+  };
+  const contextAssembler = { assemble: async () => context };
+  const executor = createManualForgeExecutor({
+    contextAssembler,
+    generationProviderRepository: providerRepo as never,
+    costBudgetRepository: costRepo as never,
+    createGateway: () => ({
+      generate: async () => {
+        calls.push('provider');
+        return {
+          json: { candidates: ['Первый вариант', 'Второй вариант'] },
+          text: '{"candidates":["Первый вариант","Второй вариант"]}',
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          provider: 'openai',
+          model: 'gpt-test',
+          finishReason: 'stop',
+        };
+      },
+    }) as unknown as AIProviderGateway,
+  });
+  return { executor, calls };
+}
+
+test('manual Forge reserves budget, crosses provider marker, settles usage and returns parsed candidates', async () => {
+  const harness = createHarness();
+  const result = await harness.executor.execute({
+    claim, signal: new AbortController().signal,
+    beginProviderCall: async () => { harness.calls.push('marker'); return true; },
+  });
+  assert.deepEqual(result.result, { candidates: ['Первый вариант', 'Второй вариант'] });
+  assert.deepEqual(harness.calls, ['reserve', 'marker', 'provider', 'settle']);
+});
+test('manual Forge never crosses the provider marker when budget is not configured', async () => {
+  const harness = createHarness(true);
+  await assert.rejects(harness.executor.execute({
+    claim, signal: new AbortController().signal,
+    beginProviderCall: async () => { harness.calls.push('marker'); return true; },
+  }));
+  assert.deepEqual(harness.calls, ['reserve']);
+});
+test('manual Forge releases a reservation when the durable provider marker is rejected', async () => {
+  const harness = createHarness();
+  await assert.rejects(harness.executor.execute({
+    claim, signal: new AbortController().signal,
+    beginProviderCall: async () => false,
+  }));
+  assert.deepEqual(harness.calls, ['reserve', 'release']);
+});
+test('manual Forge marks the full reservation indeterminate after a provider failure', async () => {
+  const harness = createHarness();
+  const executor = createManualForgeExecutor({
+    contextAssembler: { assemble: async () => context },
+    generationProviderRepository: { loadForOwner: async () => ({ configuration: { provider: 'openai', model: 'gpt-test', apiKey: 'secret' }, visionEnabled: false }) } as never,
+    costBudgetRepository: {
+      reserveForClaim: async () => { harness.calls.push('reserve'); return reservation; },
+      releaseBeforeProviderCall: async () => { harness.calls.push('release'); return true; },
+      settleAfterProviderCall: async () => { harness.calls.push('settle'); return true; },
+      markIndeterminate: async () => { harness.calls.push('indeterminate'); return true; },
+    } as never,
+    createGateway: () => ({
+      generate: async () => { harness.calls.push('provider'); throw new Error('private provider response'); },
+    }) as unknown as AIProviderGateway,
+  });
+  await assert.rejects(executor.execute({
+    claim, signal: new AbortController().signal,
+    beginProviderCall: async () => { harness.calls.push('marker'); return true; },
+  }));
+  assert.deepEqual(harness.calls, ['reserve', 'marker', 'provider', 'indeterminate']);
+});
+test('manual Forge refuses live_stream rather than silently downgrading context', async () => {
+  const harness = createHarness();
+  const liveClaim = { ...claim, input: { ...claim.input, contextMode: 'live_stream' as const } };
+  await assert.rejects(harness.executor.execute({
+    claim: liveClaim, signal: new AbortController().signal,
+    beginProviderCall: async () => { harness.calls.push('marker'); return true; },
+  }));
+  assert.deepEqual(harness.calls, []);
+});

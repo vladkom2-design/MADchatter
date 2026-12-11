@@ -89,3 +89,15 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Vision upload is separate from operation JSON; never persist raw screenshots in that JSON.
 - Do not apply migrations 0015/0016 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
 - Stage 11 live-stream smoke remains separately deferred. No live Twitch broadcast is required to develop or test the recent-chat API/worker flow.
+
+
+### Stage 13.3b — Model rate card, monthly budget and paid Forge executor (in progress; CI pending)
+
+- Added exact provider/model rate cards in integer micro-USD per one million input/output tokens. Prices are operator-managed; no guessed or hard-coded provider pricing is shipped.
+- Added owner/month budget rows with reserved and spent counters, plus a durable per-operation/per-claim-epoch cost reservation journal.
+- Reservation is atomic with owner budget row locking and validates the exact operation claim, current Runtime session/generation/lease, active Twitch account, current owner and exact configured provider/model.
+- Input cost is reserved against the UTF-8 byte upper-bound of the bounded prompt; output cost reserves the configured maximum output tokens. Settlement uses normalized provider usage and rounds micro-USD upward.
+- If token usage is unavailable or the provider outcome becomes ambiguous after handoff, the full reservation is charged rather than refunded. Pre-handoff cancellation releases the reservation.
+- ManualForgeExecutor reuses encrypted owner provider configuration, server context and the strict candidate parser. It waits for the durable provider marker only after cost reservation. It does not call the local decision model, does not send Twitch chat and does not attach Vision/transcript data.
+- Missing model rate card or owner/month budget fails closed before the provider marker. New rate card and monthly budget tables have no defaults, so paid requests remain blocked until an operator explicitly configures them.
+- Runtime polling/wiring is still deferred to the next Stage 13.3 slice; this change adds the tested executor and accounting primitive only.

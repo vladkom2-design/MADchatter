@@ -17,6 +17,7 @@ const durableTwitchSendQueueMigrationPath = join(currentDirectory, '../../migrat
 const ownerGenerationProviderMigrationPath = join(currentDirectory, '../../migrations/0010_owner_generation_provider.sql');
 const schemaPath = join(currentDirectory, 'schema.ts');
 const aiOperationRuntimeMigrationPath = join(currentDirectory, '../../migrations/0016_ai_operation_runtime_claims.sql');
+const aiOperationCostBudgetMigrationPath = join(currentDirectory, '../../migrations/0017_ai_operation_cost_budgets.sql');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
   const sql = await readFile(migrationPath, 'utf8');
@@ -375,4 +376,21 @@ test('AI operation claims separate worker leases from the one-shot provider atte
   assert.ok(drizzleSchema.includes("check('ai_operations_terminal_attempt_check'"));
   assert.ok(drizzleSchema.includes("index('ai_operations_session_queue_idx')"));
   assert.ok(drizzleSchema.includes("'requeued', 'succeeded'"));
+});
+
+
+test('Stage 13.3b cost guard has operator-managed rate cards and owner-scoped monthly budget reservations', async () => {
+  const sql = await readFile(aiOperationCostBudgetMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  for (const table of ['ai_model_rate_cards', 'ai_owner_monthly_budgets', 'ai_operation_cost_reservations']) {
+    assert.ok(sql.includes('CREATE TABLE ' + table + ' ('), 'SQL migration missing: ' + table);
+    assert.ok(drizzleSchema.includes("pgTable('" + table + "'"), 'Drizzle schema missing: ' + table);
+  }
+  assert.ok(sql.includes('input_microusd_per_million_tokens BIGINT'));
+  assert.ok(sql.includes('output_microusd_per_million_tokens BIGINT'));
+  assert.ok(sql.includes('PRIMARY KEY (owner_id, month_start)'));
+  assert.ok(sql.includes('ai_operation_cost_reservations_one_active_uq'));
+  assert.ok(sql.includes('ai_operation_cost_reservations_budget_scope_fk'));
+  assert.ok(drizzleSchema.includes('aiModelRateCards, aiOwnerMonthlyBudgets, aiOperationCostReservations'));
+  assert.ok(drizzleSchema.includes("uniqueIndex('ai_operation_cost_reservations_one_active_uq')"));
 });

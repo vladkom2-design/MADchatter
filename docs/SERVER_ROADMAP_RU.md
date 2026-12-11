@@ -243,3 +243,10 @@ Migration `0016` **не применялась к production**. Не запус�
 Добавлен первый срез ручного Forge: ManualForgeContextAssembler собирает контекст только по точному owner/channel/session/generation/Runtime lease, берёт последнее реальное сохранённое Twitch-сообщение, использует существующие ChannelContextAssembler и DurableMemoryRetrievalService. manualForgePrompt строит bounded prompt без внутренних идентификаторов и проверяет точный count/уникальность/стиль кандидатов. Пока поддержан только recent_chat; live_stream, Vision и transcript остаются отдельным Stage 13.4. Платный provider и worker polling не подключены. CI acceptance pending.
 
 Следующий срез 13.3b: операторская модельная rate-card, атомарный месячный budget reservation до provider handoff, учёт фактических tokens/cost и реальный injected Forge executor. При отсутствии rate-card или положительного budget provider вызов должен оставаться заблокированным.
+
+
+## Обновление 2026-12-11 — Stage 13.3b в работе
+
+Добавлены таблицы model rate-card, owner monthly budget и cost reservation ledger. Резервирование выполняется в PostgreSQL под блокировкой месячного budget row и проверяет точный fenced claim, active session generation/lease, Twitch account и exact owner provider/model. Стоимость хранится в integer micro-USD per million tokens; оценка входа берётся по UTF-8 byte upper-bound bounded prompt, выход резервируется по maximum output tokens. Фактическое usage нормализованного provider gateway корректирует spend; при отсутствии usage или неопределённом исходе списывается вся резервная оценка. Pre-handoff cancellation освобождает reservation.
+
+Добавлен injectable ManualForgeExecutor: повторно использует зашифрованные owner provider credentials, ManualForgeContextAssembler и strict JSON candidate parser. Он не включает Runtime polling, local decision model или Twitch sender. Rate-card и monthly budget создаются без default rows, поэтому до явной операторской настройки запрос платной модели должен блокироваться. CI acceptance pending.
