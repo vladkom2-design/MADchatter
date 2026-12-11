@@ -7,12 +7,14 @@ import {
   PostgresAIOperationRepository,
 } from './aiOperationRepository.js';
 import { PostgresAIOperationRuntimeRepository } from './aiOperationRuntimeRepository.js';
+import { PostgresAIOperationCostBudgetRepository } from './aiOperationCostBudgetRepository.js';
 
 const suffix = randomUUID().replaceAll('-', '');
 const ownerTwitchId = 'ai-operation-owner-' + suffix;
 const otherOwnerTwitchId = 'ai-operation-other-owner-' + suffix;
 const botTwitchId = 'ai-operation-bot-' + suffix;
 const broadcasterId = 'ai-operation-channel-' + suffix;
+const costGuardModel = 'cost-guard-' + suffix.slice(0, 20);
 
 let ownerId: string | null = null;
 let otherOwnerId: string | null = null;
@@ -27,6 +29,7 @@ after(async () => {
   if (channelId) {
     await pool.query('DELETE FROM channels WHERE id = $1', [channelId]).catch(() => undefined);
   }
+  await pool.query('DELETE FROM ai_model_rate_cards WHERE provider = \'openai\' AND model = $1', [costGuardModel]).catch(() => undefined);
   if (accountId) {
     await pool.query('DELETE FROM twitch_accounts WHERE id = $1', [accountId]).catch(() => undefined);
   }
@@ -324,4 +327,132 @@ test('PostgreSQL AI operation worker claims are fenced and never confuse a claim
     [sessionId],
   );
   assert.equal(await runtime.claimNext(nextSession, 'worker-expired-parent', 5_000), null);
+});
+
+
+test('PostgreSQL AI operation cost guard reserves, settles and blocks over-budget provider handoffs', async () => {
+  assert.ok(ownerId && accountId && channelId && sessionId);
+
+  await pool.query(
+    "UPDATE twitch_accounts SET auth_status = 'active', revoked_at = NULL WHERE id = $1",
+    [accountId],
+  );
+  await pool.query(
+    "UPDATE channel_sessions SET desired_state = 'running', runtime_status = 'running', chat_status = 'connected', " +
+      "generation = 3, lease_owner = 'ai-operation-cost-test', lease_until = NOW() + INTERVAL '10 minutes' WHERE id = $1",
+    [sessionId],
+  );
+  await pool.query(
+    "INSERT INTO owner_generation_provider_configs " +
+      "(owner_id, provider, model, base_url, api_key_ciphertext, encryption_key_version, vision_enabled, timeout_ms) " +
+      "VALUES ($1, 'openai', $2, NULL, $3, 'integration-v1', FALSE, 45000) " +
+      "ON CONFLICT (owner_id) DO UPDATE SET provider = EXCLUDED.provider, model = EXCLUDED.model, " +
+      "base_url = NULL, api_key_ciphertext = EXCLUDED.api_key_ciphertext, encryption_key_version = EXCLUDED.encryption_key_version",
+    [ownerId, costGuardModel, Buffer.alloc(40, 7)],
+  );
+  await pool.query(
+    "INSERT INTO ai_model_rate_cards (provider, model, input_microusd_per_million_tokens, output_microusd_per_million_tokens) " +
+      "VALUES ('openai', $1, 1000000, 2000000) " +
+      "ON CONFLICT (provider, model) DO UPDATE SET input_microusd_per_million_tokens = EXCLUDED.input_microusd_per_million_tokens, " +
+      "output_microusd_per_million_tokens = EXCLUDED.output_microusd_per_million_tokens, active = TRUE",
+    [costGuardModel],
+  );
+  await pool.query(
+    "INSERT INTO ai_owner_monthly_budgets (owner_id, month_start, budget_microusd) " +
+      "SELECT $1, date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date, 1000 " +
+      "ON CONFLICT (owner_id, month_start) DO UPDATE SET budget_microusd = 1000, reserved_microusd = 0, spent_microusd = 0",
+    [ownerId],
+  );
+
+  const operations = new PostgresAIOperationRepository(pool);
+  const runtime = new PostgresAIOperationRuntimeRepository(pool);
+  const costs = new PostgresAIOperationCostBudgetRepository(pool);
+  const session = {
+    id: sessionId!,
+    channelId: channelId!,
+    generation: 3,
+    leaseOwner: 'ai-operation-cost-test',
+  };
+  const makeOperation = async (key: string) => operations.createForOwner({
+    ownerId: ownerId!,
+    operationType: 'forge.generate',
+    idempotencyKey: key,
+    input: {
+      instruction: 'Create one short greeting',
+      contextMode: 'recent_chat',
+      candidateCount: 1,
+    },
+  });
+  const first = await makeOperation('cost-guard-first-' + suffix.slice(0, 20));
+  const firstClaim = await runtime.claimNext(session, 'cost-guard-worker', 30_000);
+  assert.ok(firstClaim);
+  assert.equal(firstClaim.id, first.operation.id);
+
+  const firstReservation = await costs.reserveForClaim(firstClaim, {
+    provider: 'openai',
+    model: costGuardModel,
+    inputTokenCeiling: 100,
+    outputTokenCeiling: 10,
+  });
+  assert.equal(firstReservation.reservedMicrousd, '120');
+
+  const reservedBudget = await pool.query<{ reserved_microusd: string; spent_microusd: string }>(
+    "SELECT reserved_microusd::text, spent_microusd::text FROM ai_owner_monthly_budgets " +
+      "WHERE owner_id = $1 AND month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date",
+    [ownerId],
+  );
+  assert.equal(reservedBudget.rows[0]?.reserved_microusd, '120');
+  assert.equal(reservedBudget.rows[0]?.spent_microusd, '0');
+
+  assert.equal(await costs.settleAfterProviderCall(firstReservation, {
+    inputTokens: 20,
+    outputTokens: 5,
+  }), true);
+  const settledBudget = await pool.query<{ reserved_microusd: string; spent_microusd: string }>(
+    "SELECT reserved_microusd::text, spent_microusd::text FROM ai_owner_monthly_budgets " +
+      "WHERE owner_id = $1 AND month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date",
+    [ownerId],
+  );
+  assert.equal(settledBudget.rows[0]?.reserved_microusd, '0');
+  assert.equal(settledBudget.rows[0]?.spent_microusd, '30');
+
+  await operations.requestCancellation(ownerId!, first.operation.id);
+  assert.equal(await runtime.releaseClaim(firstClaim), true);
+
+  const second = await makeOperation('cost-guard-release-' + suffix.slice(0, 20));
+  const secondClaim = await runtime.claimNext(session, 'cost-guard-worker', 30_000);
+  assert.ok(secondClaim);
+  assert.equal(secondClaim.id, second.operation.id);
+  const secondReservation = await costs.reserveForClaim(secondClaim, {
+    provider: 'openai',
+    model: costGuardModel,
+    inputTokenCeiling: 100,
+    outputTokenCeiling: 10,
+  });
+  assert.equal(await costs.releaseBeforeProviderCall(secondReservation), true);
+  await operations.requestCancellation(ownerId!, second.operation.id);
+  assert.equal(await runtime.releaseClaim(secondClaim), true);
+
+  await pool.query(
+    "UPDATE ai_owner_monthly_budgets SET budget_microusd = 100 " +
+      "WHERE owner_id = $1 AND month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date",
+    [ownerId],
+  );
+  const third = await makeOperation('cost-guard-exceed-' + suffix.slice(0, 20));
+  const thirdClaim = await runtime.claimNext(session, 'cost-guard-worker', 30_000);
+  assert.ok(thirdClaim);
+  assert.equal(thirdClaim.id, third.operation.id);
+  await assert.rejects(
+    costs.reserveForClaim(thirdClaim, {
+      provider: 'openai',
+      model: costGuardModel,
+      inputTokenCeiling: 100,
+      outputTokenCeiling: 10,
+    }),
+    (error: unknown) =>
+      error instanceof Error && 'code' in error &&
+      (error as { code: string }).code === 'monthly_budget_exceeded',
+  );
+  await operations.requestCancellation(ownerId!, third.operation.id);
+  assert.equal(await runtime.releaseClaim(thirdClaim), true);
 });
