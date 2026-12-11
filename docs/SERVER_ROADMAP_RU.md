@@ -257,3 +257,8 @@ Migration `0016` **не применялась к production**. Не запус�
 Добавлен Runtime-only флаг AI_MANUAL_FORGE_WORKER_ENABLED (default false). API процесс не принимает этот флаг, Compose передаёт его только Runtime. Worker создаётся только если включён флаг и доступен зашифрованный provider repository. До claim PostgreSQL preflight проверяет точный активный Runtime session/lease, owner/Twitch auth, совпадающий owner provider config, точную active rate card и текущий UTC monthly budget с остатком. Missing prerequisites keep jobs queued and block all provider handoff.
 
 Graceful shutdown останавливает polling timer, abort-ит текущий executor и ждёт worker shutdown до освобождения parent Runtime lease. CI acceptance pending.
+
+
+## Обновление 2026-12-11 — API управления owner budget
+
+Добавлены GET /api/v1/ai/budget и PUT /api/v1/ai/budget, авторизация только через существующую HttpOnly browser session, write requests require exact Dashboard Origin, ответы no-store. API раскрывает только текущий UTC-month snapshot своего owner: monthly cap, spent, reserved, remaining, факт наличия provider config и exact active rate-card. Owner может задать лимит строкой USD с точностью до цента от $0.01 до $10,000.00. Попытка снизить его ниже committed usage (spent + reserved) вернёт 409. Глобальные rate-card цены остаются операторской конфигурацией и недоступны owner API.

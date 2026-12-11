@@ -455,4 +455,27 @@ test('PostgreSQL AI operation cost guard reserves, settles and blocks over-budge
   );
   await operations.requestCancellation(ownerId!, third.operation.id);
   assert.equal(await runtime.releaseClaim(thirdClaim), true);
+
+  const snapshot = await costs.getOwnerMonthlyBudget(ownerId!);
+  assert.equal(snapshot.budgetMicrousd, '100');
+  assert.equal(snapshot.spentMicrousd, '30');
+  assert.equal(snapshot.reservedMicrousd, '0');
+  assert.equal(snapshot.providerConfigured, true);
+  assert.equal(snapshot.rateCardAvailable, true);
+
+  const changedBudget = await costs.setOwnerMonthlyBudget(ownerId!, '250000000');
+  assert.equal(changedBudget.budgetMicrousd, '250000000');
+  assert.equal(changedBudget.remainingMicrousd, '249999970');
+
+  await pool.query(
+    "UPDATE ai_owner_monthly_budgets SET spent_microusd = 20000 " +
+      "WHERE owner_id = $1 AND month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date",
+    [ownerId],
+  );
+  await assert.rejects(
+    costs.setOwnerMonthlyBudget(ownerId!, '10000'),
+    (error: unknown) =>
+      error instanceof Error && 'code' in error &&
+      (error as { code: string }).code === 'budget_below_committed_usage',
+  );
 });

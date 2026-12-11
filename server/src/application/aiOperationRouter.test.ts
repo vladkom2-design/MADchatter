@@ -12,6 +12,7 @@ import type {
 } from './aiOperationRepository.js';
 import { AIOperationRepositoryError } from './aiOperationRepository.js';
 import { createAIOperationRouter } from './aiOperationRouter.js';
+import { AIOperationCostBudgetError, type AIOwnerMonthlyBudgetSnapshot } from './aiOperationCostBudgetRepository.js';
 
 const origin = 'https://dashboard.example.test';
 const cookieSecret = 'a'.repeat(43);
@@ -38,6 +39,7 @@ const queuedOperation: AIOperationReadModel = {
 async function withServer(
   action: (baseUrl: string, calls: Array<{ name: string; args: unknown[] }>) => Promise<void>,
   repositoryOverrides: Record<string, (...args: unknown[]) => unknown> = {},
+  budgetRepositoryOverrides: Record<string, (...args: unknown[]) => unknown> = {},
 ): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -60,6 +62,30 @@ async function withServer(
       return { ...queuedOperation, status: 'cancelled', cancelRequestedAt: '2026-12-10T00:01:00.000Z', finishedAt: '2026-12-10T00:01:00.000Z' };
     },
     ...repositoryOverrides,
+  };
+  const budgetSnapshot: AIOwnerMonthlyBudgetSnapshot = {
+    monthStart: '2026-12-01',
+    budgetMicrousd: '25000000',
+    reservedMicrousd: '1000000',
+    spentMicrousd: '2500000',
+    remainingMicrousd: '21500000',
+    providerConfigured: true,
+    rateCardAvailable: true,
+  };
+  const budgetRepository = {
+    getOwnerMonthlyBudget: async (...args: unknown[]) => {
+      calls.push({ name: 'getOwnerMonthlyBudget', args });
+      return budgetSnapshot;
+    },
+    setOwnerMonthlyBudget: async (...args: unknown[]) => {
+      calls.push({ name: 'setOwnerMonthlyBudget', args });
+      return {
+        ...budgetSnapshot,
+        budgetMicrousd: String(args[1]),
+        remainingMicrousd: (BigInt(String(args[1])) - 3_500_000n).toString(),
+      };
+    },
+    ...budgetRepositoryOverrides,
   };
   const sessions = {
     resolve: async (secret: string) => {
@@ -85,6 +111,7 @@ async function withServer(
     sessionCookie: { name: 'madchatter_session', secure: false, ttlDays: 14 },
     dashboardOrigin: origin,
     repository: repository as unknown as PostgresAIOperationRepository,
+    budgetRepository: budgetRepository as never,
   }));
   const server = createServer(app);
   await new Promise<void>((resolve, reject) => {
@@ -295,4 +322,97 @@ test('AI operation capacity errors return 429 with a retry hint', async () => {
       throw new AIOperationRepositoryError('operation_capacity_reached', 'private internal detail');
     },
   });
+});
+
+
+test('AI budget GET derives owner from cookie and returns only current owner budget data', async () => {
+  await withServer(async (baseUrl, calls) => {
+    const response = await fetch(baseUrl + '/api/v1/ai/budget', {
+      headers: { origin, cookie: 'madchatter_session=' + cookieSecret },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store, no-cache, private');
+    const body = await response.json() as { budget: Record<string, unknown> };
+    assert.deepEqual(body.budget, {
+      currency: 'USD',
+      monthStart: '2026-12-01',
+      monthlyLimitUsd: '25.000000',
+      reservedUsd: '1.000000',
+      spentUsd: '2.500000',
+      remainingUsd: '21.500000',
+      configured: true,
+      providerConfigured: true,
+      rateCardAvailable: true,
+    });
+    assert.equal(calls.at(-1)?.name, 'getOwnerMonthlyBudget');
+    assert.deepEqual(calls.at(-1)?.args, ['owner-from-cookie']);
+  });
+});
+
+test('AI budget PUT accepts only bounded decimal USD input and remains owner scoped', async () => {
+  await withServer(async (baseUrl, calls) => {
+    const response = await fetch(baseUrl + '/api/v1/ai/budget', {
+      method: 'PUT',
+      headers: { origin, cookie: 'madchatter_session=' + cookieSecret, 'content-type': 'application/json' },
+      body: JSON.stringify({ monthlyBudgetUsd: '12.34' }),
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as { budget: { monthlyLimitUsd: string } };
+    assert.equal(body.budget.monthlyLimitUsd, '12.340000');
+    assert.equal(calls.at(-1)?.name, 'setOwnerMonthlyBudget');
+    assert.deepEqual(calls.at(-1)?.args, ['owner-from-cookie', '12340000']);
+  });
+  await withServer(async (baseUrl) => {
+    const response = await fetch(baseUrl + '/api/v1/ai/budget', {
+      method: 'PUT',
+      headers: { origin, cookie: 'madchatter_session=' + cookieSecret, 'content-type': 'application/json' },
+      body: JSON.stringify({ monthlyBudgetUsd: '12.34', ownerId: 'attacker' }),
+    });
+    assert.equal(response.status, 400);
+  });
+});
+
+test('AI budget endpoints require exact origin and authenticated owner', async () => {
+  await withServer(async (baseUrl) => {
+    const foreign = await fetch(baseUrl + '/api/v1/ai/budget', {
+      method: 'PUT',
+      headers: { origin: 'https://attacker.example', cookie: 'madchatter_session=' + cookieSecret, 'content-type': 'application/json' },
+      body: JSON.stringify({ monthlyBudgetUsd: '20.00' }),
+    });
+    assert.equal(foreign.status, 403);
+    const unauthenticated = await fetch(baseUrl + '/api/v1/ai/budget', {
+      headers: { origin },
+    });
+    assert.equal(unauthenticated.status, 401);
+  });
+});
+
+test('AI budget refuses to lower the limit below committed spending and reservations', async () => {
+  await withServer(async (baseUrl) => {
+    const response = await fetch(baseUrl + '/api/v1/ai/budget', {
+      method: 'PUT',
+      headers: { origin, cookie: 'madchatter_session=' + cookieSecret, 'content-type': 'application/json' },
+      body: JSON.stringify({ monthlyBudgetUsd: '0.01' }),
+    });
+    assert.equal(response.status, 409);
+    const body = await response.json() as { error: { code: string } };
+    assert.equal(body.error.code, 'budget_below_committed_usage');
+  }, {}, {
+    setOwnerMonthlyBudget: async () => {
+      throw new AIOperationCostBudgetError('budget_below_committed_usage');
+    },
+  });
+});
+
+test('AI budget rejects fractional precision beyond one cent and zero/negative limits', async () => {
+  for (const invalid of ['0.00', '0', '-1', '1.001', '10000.01', '1e2', 10]) {
+    await withServer(async (baseUrl) => {
+      const response = await fetch(baseUrl + '/api/v1/ai/budget', {
+        method: 'PUT',
+        headers: { origin, cookie: 'madchatter_session=' + cookieSecret, 'content-type': 'application/json' },
+        body: JSON.stringify({ monthlyBudgetUsd: invalid }),
+      });
+      assert.equal(response.status, 400);
+    });
+  }
 });

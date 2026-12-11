@@ -23,6 +23,7 @@ import { AIProviderGateway, AIProviderGatewayError } from '../application/provid
 import { DurableMemoryImportService } from '../application/durableMemoryImportService.js';
 import { createDurableMemoryImportRouter } from '../application/durableMemoryImportRouter.js';
 import { PostgresAIOperationRepository } from '../application/aiOperationRepository.js';
+import { PostgresAIOperationCostBudgetRepository } from '../application/aiOperationCostBudgetRepository.js';
 import { createAIOperationRouter } from '../application/aiOperationRouter.js';
 import { DurableMemoryExtractionService } from '../application/durableMemoryExtractionService.js';
 import { createMemoryExtractionRouter } from '../application/durableMemoryExtractionRouter.js';
@@ -222,6 +223,7 @@ export function createApiApp() {
     },
     dashboardOrigin,
     repository: new PostgresAIOperationRepository(pool),
+    budgetRepository: new PostgresAIOperationCostBudgetRepository(pool),
   }));
 
   app.use(createDurableMemoryImportRouter({

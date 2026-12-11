@@ -21,11 +21,20 @@ export interface ProviderTokenUsage {
   inputTokens: number | null;
   outputTokens: number | null;
 }
+export interface AIOwnerMonthlyBudgetSnapshot {
+  monthStart: string;
+  budgetMicrousd: string | null;
+  reservedMicrousd: string;
+  spentMicrousd: string;
+  remainingMicrousd: string | null;
+  providerConfigured: boolean;
+  rateCardAvailable: boolean;
+}
 export type AIOperationCostBudgetErrorCode =
   | 'invalid_cost_reservation' | 'operation_claim_unavailable'
   | 'generation_provider_not_configured' | 'generation_provider_changed'
   | 'model_rate_card_missing' | 'monthly_budget_not_configured'
-  | 'monthly_budget_exceeded' | 'cost_reservation_unavailable'
+  | 'monthly_budget_exceeded' | 'budget_below_committed_usage' | 'invalid_monthly_budget' | 'cost_reservation_unavailable'
   | 'database_unavailable';
 
 export class AIOperationCostBudgetError extends Error {
@@ -154,6 +163,98 @@ function toReservation(row: ReservationRow): AIOperationCostReservation {
 
 export class PostgresAIOperationCostBudgetRepository {
   constructor(private readonly pool: Pool) {}
+
+  async getOwnerMonthlyBudget(ownerId: string): Promise<AIOwnerMonthlyBudgetSnapshot> {
+    if (!UUID_PATTERN.test(ownerId)) throw new AIOperationCostBudgetError('invalid_monthly_budget');
+    try {
+      const result = await this.pool.query<{
+        month_start: string;
+        budget_microusd: string | null;
+        reserved_microusd: string | null;
+        spent_microusd: string | null;
+        provider_configured: boolean;
+        rate_card_available: boolean;
+      }>(
+        "WITH current_month AS (" +
+          "SELECT date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date AS month_start" +
+        ") " +
+        "SELECT current_month.month_start::text AS month_start, budget.budget_microusd::text AS budget_microusd, " +
+          "COALESCE(budget.reserved_microusd, 0)::text AS reserved_microusd, " +
+          "COALESCE(budget.spent_microusd, 0)::text AS spent_microusd, " +
+          "EXISTS (SELECT 1 FROM owner_generation_provider_configs config WHERE config.owner_id = $1) AS provider_configured, " +
+          "EXISTS (SELECT 1 FROM owner_generation_provider_configs config " +
+            "JOIN ai_model_rate_cards rate ON rate.provider = config.provider AND rate.model = config.model AND rate.active = TRUE " +
+            "WHERE config.owner_id = $1) AS rate_card_available " +
+        "FROM current_month LEFT JOIN ai_owner_monthly_budgets AS budget " +
+          "ON budget.owner_id = $1 AND budget.month_start = current_month.month_start",
+        [ownerId],
+      );
+      const row = result.rows[0];
+      if (!row) throw new AIOperationCostBudgetError('database_unavailable');
+      const reserved = toBigInt(row.reserved_microusd ?? '0');
+      const spent = toBigInt(row.spent_microusd ?? '0');
+      const budget = row.budget_microusd === null ? null : toBigInt(row.budget_microusd);
+      return {
+        monthStart: row.month_start,
+        budgetMicrousd: budget?.toString() ?? null,
+        reservedMicrousd: reserved.toString(),
+        spentMicrousd: spent.toString(),
+        remainingMicrousd: budget === null ? null : (budget > reserved + spent ? budget - reserved - spent : 0n).toString(),
+        providerConfigured: row.provider_configured === true,
+        rateCardAvailable: row.rate_card_available === true,
+      };
+    } catch (error) {
+      if (error instanceof AIOperationCostBudgetError) throw error;
+      throw new AIOperationCostBudgetError('database_unavailable');
+    }
+  }
+
+  async setOwnerMonthlyBudget(ownerId: string, budgetMicrousd: string): Promise<AIOwnerMonthlyBudgetSnapshot> {
+    if (!UUID_PATTERN.test(ownerId) || !/^[1-9][0-9]{0,14}$/.test(budgetMicrousd)) {
+      throw new AIOperationCostBudgetError('invalid_monthly_budget');
+    }
+    const requested = BigInt(budgetMicrousd);
+    if (requested < 10_000n || requested > 10_000_000_000n) {
+      throw new AIOperationCostBudgetError('invalid_monthly_budget');
+    }
+    try {
+      await transaction(this.pool, async (client) => {
+        const owner = await client.query<{ id: string }>(
+          "SELECT id FROM app_users WHERE id = $1 AND status = 'active' FOR UPDATE",
+          [ownerId],
+        );
+        if (!owner.rows[0]) throw new AIOperationCostBudgetError('invalid_monthly_budget');
+        const month = await client.query<{ month_start: string }>(
+          "SELECT date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date::text AS month_start",
+        );
+        const monthStart = month.rows[0]?.month_start;
+        if (!monthStart) throw new AIOperationCostBudgetError('database_unavailable');
+        await client.query(
+          'INSERT INTO ai_owner_monthly_budgets (owner_id, month_start, budget_microusd) ' +
+            'VALUES ($1, $2::date, $3::bigint) ON CONFLICT (owner_id, month_start) DO NOTHING',
+          [ownerId, monthStart, budgetMicrousd],
+        );
+        const selected = await client.query<BudgetRow>(
+          'SELECT owner_id, month_start::text AS month_start, budget_microusd, reserved_microusd, spent_microusd ' +
+            'FROM ai_owner_monthly_budgets WHERE owner_id = $1 AND month_start = $2::date FOR UPDATE',
+          [ownerId, monthStart],
+        );
+        const current = selected.rows[0];
+        if (!current) throw new AIOperationCostBudgetError('database_unavailable');
+        const committed = toBigInt(current.reserved_microusd) + toBigInt(current.spent_microusd);
+        if (requested < committed) throw new AIOperationCostBudgetError('budget_below_committed_usage');
+        await client.query(
+          'UPDATE ai_owner_monthly_budgets SET budget_microusd = $3::bigint, updated_at = clock_timestamp() ' +
+            'WHERE owner_id = $1 AND month_start = $2::date',
+          [ownerId, monthStart, budgetMicrousd],
+        );
+      });
+      return this.getOwnerMonthlyBudget(ownerId);
+    } catch (error) {
+      if (error instanceof AIOperationCostBudgetError) throw error;
+      throw new AIOperationCostBudgetError('database_unavailable');
+    }
+  }
 
   async canExecuteForSession(session: {
     id: string;

@@ -442,3 +442,5 @@ Stage 10.1 inventory и Stage 10.2 contract specification приняты и св
 - [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
 
 - Stage 13.3b adds operator-managed exact provider/model rate cards, owner/month budget counters, pre-handoff cost reservations, actual token settlement and an injectable paid Forge executor. No defaults exist; missing budget or rate card blocks the provider before the durable handoff marker. CI acceptance pending.
+
+- Owner-scoped GET/PUT /api/v1/ai/budget exposes current UTC-month spent/reserved/remaining usage and accepts a bounded monthly USD limit; provider/model rate-card remains system-operator managed. It rejects reductions below already committed usage. CI acceptance pending.

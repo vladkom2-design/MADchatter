@@ -10,12 +10,17 @@ import {
   type PostgresAIOperationRepository,
   normalizeManualAIOperationInput,
 } from './aiOperationRepository.js';
+import {
+  AIOperationCostBudgetError,
+  type PostgresAIOperationCostBudgetRepository,
+} from './aiOperationCostBudgetRepository.js';
 
 export interface AIOperationRouterOptions {
   sessionRepository: BrowserSessionRepository;
   sessionCookie: SessionCookieConfig;
   dashboardOrigin: string;
   repository: PostgresAIOperationRepository;
+  budgetRepository?: Pick<PostgresAIOperationCostBudgetRepository, 'getOwnerMonthlyBudget' | 'setOwnerMonthlyBudget'>;
 }
 
 interface AuthenticatedOwner {
@@ -109,6 +114,42 @@ function parseCreateBody(value: unknown): {
   };
 }
 
+function parseMonthlyBudgetMicrousd(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 12) return null;
+  const match = /^(0|[1-9][0-9]{0,4})(?:\.([0-9]{1,2}))?$/.exec(value);
+  if (!match) return null;
+  const whole = BigInt(match[1] ?? '0');
+  const fraction = BigInt((match[2] ?? '').padEnd(2, '0') || '0');
+  const amount = whole * 1_000_000n + fraction * 10_000n;
+  return amount >= 10_000n && amount <= 10_000_000_000n ? amount.toString() : null;
+}
+
+function formatMicrousd(value: string | null): string | null {
+  if (value === null) return null;
+  const amount = BigInt(value);
+  const whole = amount / 1_000_000n;
+  const fraction = (amount % 1_000_000n).toString().padStart(6, '0');
+  return whole.toString() + '.' + fraction;
+}
+
+function handleBudgetError(res: Response, error: unknown): void {
+  if (!(error instanceof AIOperationCostBudgetError)) {
+    sendError(res, 503, 'ai_budget_unavailable', 'Не удалось прочитать или изменить AI-бюджет.');
+    return;
+  }
+  switch (error.code) {
+    case 'invalid_monthly_budget':
+      sendError(res, 400, 'invalid_monthly_budget', 'Месячный лимит должен быть от 0.01 до 10000.00 USD.');
+      return;
+    case 'budget_below_committed_usage':
+      sendError(res, 409, 'budget_below_committed_usage', 'Новый лимит не может быть ниже уже потраченной и зарезервированной суммы.');
+      return;
+    default:
+      sendError(res, 503, 'ai_budget_unavailable', 'Хранилище AI-бюджета временно недоступно.');
+      return;
+  }
+}
+
 function parseHistoryLimit(value: unknown): number | null {
   if (value === undefined) return 20;
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,2}$/.test(value)) return null;
@@ -145,6 +186,79 @@ export function createAIOperationRouter(options: AIOperationRouterOptions) {
       handleRepositoryError(res, error);
     }
   }
+
+  router.get('/api/v1/ai/budget', async (req, res) => {
+    await withOwner(req, res, async (ownerId) => {
+      if (Object.keys(req.query).length > 0) {
+        sendError(res, 400, 'invalid_budget_query', 'Параметры запроса бюджета не поддерживаются.');
+        return;
+      }
+      if (!options.budgetRepository) {
+        sendError(res, 503, 'ai_budget_unavailable', 'Хранилище AI-бюджета временно недоступно.');
+        return;
+      }
+      try {
+        const snapshot = await options.budgetRepository.getOwnerMonthlyBudget(ownerId);
+        noStore(res);
+        res.status(200).json({
+          schemaVersion: 1,
+          budget: {
+            currency: 'USD',
+            monthStart: snapshot.monthStart,
+            monthlyLimitUsd: formatMicrousd(snapshot.budgetMicrousd),
+            reservedUsd: formatMicrousd(snapshot.reservedMicrousd),
+            spentUsd: formatMicrousd(snapshot.spentMicrousd),
+            remainingUsd: formatMicrousd(snapshot.remainingMicrousd),
+            configured: snapshot.budgetMicrousd !== null,
+            providerConfigured: snapshot.providerConfigured,
+            rateCardAvailable: snapshot.rateCardAvailable,
+          },
+        });
+      } catch (error) {
+        handleBudgetError(res, error);
+      }
+    });
+  });
+
+  router.put('/api/v1/ai/budget', async (req, res) => {
+    await withOwner(req, res, async (ownerId) => {
+      if (!isRecord(req.body) ||
+          Object.keys(req.body).length !== 1 ||
+          !Object.prototype.hasOwnProperty.call(req.body, 'monthlyBudgetUsd')) {
+        sendError(res, 400, 'invalid_monthly_budget', 'Тело запроса должно содержать только monthlyBudgetUsd в формате USD.');
+        return;
+      }
+      const budgetMicrousd = parseMonthlyBudgetMicrousd(req.body.monthlyBudgetUsd);
+      if (!budgetMicrousd) {
+        sendError(res, 400, 'invalid_monthly_budget', 'Месячный лимит должен быть строкой от 0.01 до 10000.00 USD.');
+        return;
+      }
+      if (!options.budgetRepository) {
+        sendError(res, 503, 'ai_budget_unavailable', 'Хранилище AI-бюджета временно недоступно.');
+        return;
+      }
+      try {
+        const snapshot = await options.budgetRepository.setOwnerMonthlyBudget(ownerId, budgetMicrousd);
+        noStore(res);
+        res.status(200).json({
+          schemaVersion: 1,
+          budget: {
+            currency: 'USD',
+            monthStart: snapshot.monthStart,
+            monthlyLimitUsd: formatMicrousd(snapshot.budgetMicrousd),
+            reservedUsd: formatMicrousd(snapshot.reservedMicrousd),
+            spentUsd: formatMicrousd(snapshot.spentMicrousd),
+            remainingUsd: formatMicrousd(snapshot.remainingMicrousd),
+            configured: snapshot.budgetMicrousd !== null,
+            providerConfigured: snapshot.providerConfigured,
+            rateCardAvailable: snapshot.rateCardAvailable,
+          },
+        });
+      } catch (error) {
+        handleBudgetError(res, error);
+      }
+    });
+  });
 
   router.post('/api/v1/ai/operations', async (req, res) => {
     await withOwner(req, res, async (ownerId) => {
