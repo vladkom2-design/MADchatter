@@ -478,4 +478,56 @@ test('PostgreSQL AI operation cost guard reserves, settles and blocks over-budge
       error instanceof Error && 'code' in error &&
       (error as { code: string }).code === 'budget_below_committed_usage',
   );
+
+  // Two independent jobs race for one remaining monthly allowance. The owner
+  // budget row lock must serialize reservations so no more than one can win.
+  await pool.query(
+    "UPDATE ai_owner_monthly_budgets SET budget_microusd = 120, reserved_microusd = 0, spent_microusd = 0 " +
+      "WHERE owner_id = $1 AND month_start = date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date",
+    [ownerId],
+  );
+  const fourth = await makeOperation('cost-guard-race-a-' + suffix.slice(0, 20));
+  const fifth = await makeOperation('cost-guard-race-b-' + suffix.slice(0, 20));
+  const raceClaims = await Promise.all([
+    runtime.claimNext(session, 'cost-guard-worker-a', 30_000),
+    runtime.claimNext(session, 'cost-guard-worker-b', 30_000),
+  ]);
+  assert.ok(raceClaims[0]);
+  assert.ok(raceClaims[1]);
+  assert.notEqual(raceClaims[0].id, raceClaims[1].id);
+  assert.deepEqual(new Set(raceClaims.map((claim) => claim?.id)), new Set([fourth.operation.id, fifth.operation.id]));
+
+  const raceReservations = await Promise.allSettled(raceClaims.map((claim) =>
+    costs.reserveForClaim(claim!, {
+      provider: 'openai',
+      model: costGuardModel,
+      inputTokenCeiling: 100,
+      outputTokenCeiling: 10,
+    }),
+  ));
+  const grantedIndices = raceReservations
+    .map((result, index) => result.status === 'fulfilled' ? index : -1)
+    .filter((index) => index >= 0);
+  assert.equal(grantedIndices.length, 1);
+  const rejected = raceReservations.find((result) => result.status === 'rejected');
+  assert.ok(rejected && rejected.status === 'rejected');
+  assert.equal(
+    (rejected.reason as { code?: string }).code,
+    'monthly_budget_exceeded',
+  );
+
+  for (let index = 0; index < raceClaims.length; index += 1) {
+    const result = raceReservations[index];
+    const claim = raceClaims[index];
+    assert.ok(claim);
+    if (result?.status === 'fulfilled') {
+      assert.equal(await costs.releaseBeforeProviderCall(result.value), true);
+    }
+    await operations.requestCancellation(ownerId!, claim.id);
+    assert.equal(await runtime.releaseClaim(claim), true);
+  }
+  const raceBudget = await costs.getOwnerMonthlyBudget(ownerId!);
+  assert.equal(raceBudget.budgetMicrousd, '120');
+  assert.equal(raceBudget.reservedMicrousd, '0');
+  assert.equal(raceBudget.spentMicrousd, '0');
 });
