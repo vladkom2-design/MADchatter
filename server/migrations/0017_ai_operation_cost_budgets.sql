@@ -58,7 +58,7 @@ CREATE TABLE ai_operation_cost_reservations (
       AND ((input_tokens IS NULL AND output_tokens IS NULL)
         OR (input_tokens >= 0 AND output_tokens >= 0)))
   ),
-  UNIQUE (operation_id, claim_epoch)
+  CONSTRAINT ai_operation_cost_reservations_claim_uq UNIQUE (operation_id, claim_epoch)
 );
 
 CREATE UNIQUE INDEX ai_operation_cost_reservations_one_active_uq

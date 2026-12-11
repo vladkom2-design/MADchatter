@@ -171,15 +171,15 @@ export class PostgresAIOperationCostBudgetRepository {
             'JOIN app_users AS owner ON owner.id = account.owner_id ' +
             'WHERE operation.id = $1 AND operation.owner_id = $2 AND operation.channel_id = $3 ' +
             'AND operation.channel_session_id = $4 AND operation.session_generation = $5 ' +
-            'AND operation.status = \\'running\\' AND operation.attempt_count = 0 ' +
+            'AND operation.status = \'running\' AND operation.attempt_count = 0 ' +
             'AND operation.provider_call_started_at IS NULL ' +
             'AND operation.claim_token = $6 AND operation.lease_owner = $7 AND operation.lease_epoch = $8 ' +
             'AND operation.lease_until > clock_timestamp() ' +
-            'AND session.lease_owner = $9 AND session.generation = $5 AND session.desired_state = \\'running\\' ' +
-            'AND session.runtime_status = \\'running\\' AND session.chat_status = \\'connected\\' ' +
+            'AND session.lease_owner = $9 AND session.generation = $5 AND session.desired_state = \'running\' ' +
+            'AND session.runtime_status = \'running\' AND session.chat_status = \'connected\' ' +
             'AND session.lease_until > clock_timestamp() ' +
-            'AND account.owner_id = operation.owner_id AND account.auth_status = \\'active\\' ' +
-            'AND account.revoked_at IS NULL AND owner.status = \\'active\\' ' +
+            'AND account.owner_id = operation.owner_id AND account.auth_status = \'active\' ' +
+            'AND account.revoked_at IS NULL AND owner.status = \'active\' ' +
             'FOR UPDATE OF operation, session, account, owner',
           [
             claim.id, claim.ownerId, claim.channelId, claim.channelSessionId,
@@ -262,7 +262,7 @@ export class PostgresAIOperationCostBudgetRepository {
             '(operation_id, owner_id, channel_id, claim_epoch, month_start, provider, model, ' +
             'input_token_ceiling, output_token_ceiling, input_microusd_per_million_tokens, ' +
             'output_microusd_per_million_tokens, reserved_microusd, status) ' +
-            \"VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, 'reserved') RETURNING \" +
+            "VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, 'reserved') RETURNING " +
             'id, operation_id, owner_id, month_start::text AS month_start, provider, model, reserved_microusd, ' +
             'input_microusd_per_million_tokens, output_microusd_per_million_tokens, status',
           [
@@ -308,7 +308,7 @@ export class PostgresAIOperationCostBudgetRepository {
           'SELECT id, operation_id, owner_id, month_start::text AS month_start, provider, model, ' +
             'reserved_microusd, input_microusd_per_million_tokens, output_microusd_per_million_tokens, status ' +
             'FROM ai_operation_cost_reservations WHERE id = $1 AND operation_id = $2 ' +
-            'AND owner_id = $3 AND status = \\'reserved\\' FOR UPDATE',
+            'AND owner_id = $3 AND status = \'reserved\' FOR UPDATE',
           [reservation.id, reservation.operationId, reservation.ownerId],
         );
         const row = selected.rows[0];

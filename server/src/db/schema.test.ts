@@ -390,6 +390,7 @@ test('Stage 13.3b cost guard has operator-managed rate cards and owner-scoped mo
   assert.ok(sql.includes('output_microusd_per_million_tokens BIGINT'));
   assert.ok(sql.includes('PRIMARY KEY (owner_id, month_start)'));
   assert.ok(sql.includes('ai_operation_cost_reservations_one_active_uq'));
+  assert.ok(sql.includes('ai_operation_cost_reservations_claim_uq'));
   assert.ok(sql.includes('ai_operation_cost_reservations_budget_scope_fk'));
   assert.ok(drizzleSchema.includes('aiModelRateCards, aiOwnerMonthlyBudgets, aiOperationCostReservations'));
   assert.ok(drizzleSchema.includes("uniqueIndex('ai_operation_cost_reservations_one_active_uq')"));
