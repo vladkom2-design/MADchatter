@@ -151,7 +151,7 @@ Acceptance:
 - Возвращать в frontend только provider/model metadata, configured/health state и safe error codes — никогда не API key.
 - Поддержать доступные gateway providers, capability metadata (vision/JSON/streaming) и тестовый запрос с безопасным отображением результата.
 - Сохранить строгий AbortSignal, timeout, error taxonomy и отсутствие скрытых повторов дорогих provider calls.
-- Сохранить существующий server evaluation-call budget и output/time bounds; token usage generation записывается отдельно от локального decision. Versioned pricing catalog и cost-based spend limits не входят в Stage 11 core и должны быть закрыты до controlled active rollout на Stage 19. До достоверной цены показывать cost unknown, а не ноль.
+- Сохранить существующий server evaluation-call budget и output/time bounds; token usage generation записывается отдельно от локального decision. Versioned pricing catalog и cost-based spend limits не входят в Stage 11 core: они являются prerequisite для платного shadow в Stage 19 и controlled active rollout в Stage 20. До достоверной цены показывать cost unknown, а не ноль.
 - Сохранить server env как deployment-level fallback, но определить приоритеты env default vs owner/channel config.
 
 Acceptance:
