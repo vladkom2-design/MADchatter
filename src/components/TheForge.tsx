@@ -105,44 +105,54 @@ export function TheForge() {
   // the header picker (ForgeLayout → SendAsPicker) and this send path share it.
 
   useEffect(() => {
-    let current = true;
-    if (platform !== "twitch") {
-      setServerReadiness({
-        loading: false,
-        sessionAvailable: false,
-        providerConfigured: false,
-        budgetConfigured: false,
-        rateCardAvailable: false,
-      });
-      return () => { current = false; };
-    }
+    let disposed = false;
+    let requestGeneration = 0;
+    const loadReadiness = () => {
+      const generation = ++requestGeneration;
+      if (platform !== "twitch") {
+        setServerReadiness({
+          loading: false,
+          sessionAvailable: false,
+          providerConfigured: false,
+          budgetConfigured: false,
+          rateCardAvailable: false,
+        });
+        return;
+      }
 
-    setServerReadiness((state) => ({ ...state, loading: true }));
-    Promise.all([
-      getServerApplicationState(),
-      getServerGenerationProvider(),
-      getServerAIBudget(),
-    ]).then(([applicationState, provider, budget]) => {
-      if (!current) return;
-      setServerReadiness({
-        loading: false,
-        sessionAvailable: applicationState.available && Boolean(applicationState.session?.available),
-        providerConfigured: provider.configured,
-        budgetConfigured: budget.configured,
-        rateCardAvailable: budget.rateCardAvailable,
+      setServerReadiness((state) => ({ ...state, loading: true }));
+      Promise.all([
+        getServerApplicationState(),
+        getServerGenerationProvider(),
+        getServerAIBudget(),
+      ]).then(([applicationState, provider, budget]) => {
+        if (disposed || generation !== requestGeneration) return;
+        setServerReadiness({
+          loading: false,
+          sessionAvailable: applicationState.available && Boolean(applicationState.session?.available),
+          providerConfigured: provider.configured,
+          budgetConfigured: budget.configured,
+          rateCardAvailable: budget.rateCardAvailable,
+        });
+      }).catch(() => {
+        if (disposed || generation !== requestGeneration) return;
+        setServerReadiness({
+          loading: false,
+          sessionAvailable: false,
+          providerConfigured: false,
+          budgetConfigured: false,
+          rateCardAvailable: false,
+        });
       });
-    }).catch(() => {
-      if (!current) return;
-      setServerReadiness({
-        loading: false,
-        sessionAvailable: false,
-        providerConfigured: false,
-        budgetConfigured: false,
-        rateCardAvailable: false,
-      });
-    });
+    };
 
-    return () => { current = false; };
+    loadReadiness();
+    window.addEventListener("server-ai-settings-updated", loadReadiness);
+    return () => {
+      disposed = true;
+      requestGeneration += 1;
+      window.removeEventListener("server-ai-settings-updated", loadReadiness);
+    };
   }, [platform, authTick, streamMetadata?.channelName]);
 
   const setupStatus = useMemo(() => {
