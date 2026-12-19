@@ -122,19 +122,11 @@ function directAddress(context: ChannelContext): boolean {
   const login = context.bot.login.trim();
   const currentMessage = context.event.currentMessage;
   if (!login || !currentMessage) return false;
-  const escaped = login.replace(/[.*+?^()|[\]\\]/g, '\\function directAddress(context: ChannelContext): boolean {
-  const login = context.bot.login.trim();
-  if (!login) return false;
   const escaped = login.replace(/[.*+?^()|[\]\\]/g, '\\$&');
-  const mention = new RegExp('(^|[^a-z0-9_])@' + escaped + '(?=$|[^a-z0-9_])', 'i');
-  return mention.test(context.event.currentMessage.text) ||
-    context.event.currentMessage.replyTo?.login.toLowerCase() === login.toLowerCase();
-}');
   const mention = new RegExp('(^|[^a-z0-9_])@' + escaped + '(?=$|[^a-z0-9_])', 'i');
   return mention.test(currentMessage.text) ||
     currentMessage.replyTo?.login.toLowerCase() === login.toLowerCase();
 }
-
 function normalizedText(value: string): string {
   return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en-US');
 }
