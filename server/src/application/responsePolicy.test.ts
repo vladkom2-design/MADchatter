@@ -70,6 +70,57 @@ function result(candidate = 'Nice one!'): ChannelDecisionPipelineResult {
   };
 }
 
+function transcriptContext(patch: {
+  manualMode?: 'auto' | 'quiet' | 'direct_only';
+  globalStop?: boolean;
+} = {}): ChannelContext {
+  const base = context({
+    manualMode: patch.manualMode ?? 'auto',
+    globalStop: patch.globalStop ?? false,
+  });
+  const endedAt = new Date().toISOString();
+  const startedAt = new Date(Date.now() - 3_000).toISOString();
+  return {
+    ...base,
+    event: {
+      ...base.event,
+      type: 'twitch.stream.transcript.finalized',
+      currentMessage: null,
+      transcriptStreamId: 'live-stream-1',
+      transcriptSegment: {
+        id: 'tr_policy_1',
+        text: 'Стример комментирует игровой момент.',
+        startedAt,
+        endedAt,
+        speakerAttribution: 'unknown',
+      },
+    },
+    streamMetadata: {
+      ...base.streamMetadata,
+      availability: 'live',
+      observedAt: endedAt,
+      ageMs: 1_000,
+      streamId: 'live-stream-1',
+    },
+  };
+}
+
+test('transcript opportunities can pass automatic mode but never masquerade as direct mentions', () => {
+  const automatic = evaluateResponsePolicy(transcriptContext(), result());
+  assert.equal(automatic.status, 'approved');
+  if (automatic.status === 'approved') assert.equal(automatic.directlyAddressed, false);
+
+  for (const mode of ['quiet', 'direct_only'] as const) {
+    const blocked = evaluateResponsePolicy(transcriptContext({ manualMode: mode }), result());
+    assert.equal(blocked.status, 'suppressed');
+    if (blocked.status === 'suppressed') assert.equal(blocked.reasonCode, 'manual_mode');
+  }
+
+  const stopped = evaluateResponsePolicy(transcriptContext({ globalStop: true }), result());
+  assert.equal(stopped.status, 'suppressed');
+  if (stopped.status === 'suppressed') assert.equal(stopped.reasonCode, 'global_stop');
+});
+
 test('response policy blocks STOP, invalid authorization, disconnected chat and own messages', () => {
   const cases = [
     [context({ globalStop: true }), 'global_stop'],
