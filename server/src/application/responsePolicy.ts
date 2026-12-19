@@ -323,11 +323,33 @@ export class ResponseDecisionRepository {
           WHERE source.id = $1
             AND source.aggregate_type = 'channel_session'
             AND source.aggregate_id = session.id
-            AND source.event_type = 'twitch.chat.message.received'
+            AND source.event_type IN ('twitch.chat.message.received', 'twitch.stream.transcript.finalized')
             AND source.payload->>'sessionId' = session.id::text
             AND source.payload->>'generation' = session.generation::text
-            AND source.payload->'message'->>'broadcasterUserId' = channel.broadcaster_id
             AND channel.broadcaster_id = $4
+            AND (
+              (
+                source.event_type = 'twitch.chat.message.received'
+                AND source.payload->'message'->>'broadcasterUserId' = channel.broadcaster_id
+              )
+              OR
+              (
+                source.event_type = 'twitch.stream.transcript.finalized'
+                AND COALESCE(source.payload->>'streamId', '') <> ''
+                AND COALESCE(source.payload->'segment'->>'id', '') <> ''
+                AND source.payload->>'streamId' = (
+                  SELECT snapshot.stream_id
+                    FROM channel_stream_snapshots AS snapshot
+                   WHERE snapshot.channel_id = session.channel_id
+                     AND snapshot.session_id = session.id
+                     AND snapshot.session_generation = session.generation
+                     AND snapshot.stream_status = 'live'
+                     AND snapshot.observed_at >= NOW() - INTERVAL '180 seconds'
+                   ORDER BY snapshot.observed_at DESC
+                   LIMIT 1
+                )
+              )
+            )
          ON CONFLICT (outbox_event_id) DO NOTHING
          RETURNING id`,
         [input.eventId, input.sessionId, input.generation, input.broadcasterUserId, workerId, this.evaluationLeaseMs],
