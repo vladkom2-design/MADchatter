@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-19:** Stage 13.1 принят по CI #439; Stage 13.2a — по CI #441; Stage 13.2b — по CI #446; Stage 13.3a — по CI #451; Stage 13.3b — по CI #486851; Stage 13.4a (server-side live media evidence for Manual Forge) — по aggregate CI #50416739679 на commit `521c1a1`. Следующий рабочий срез — завершение оставшихся Stage 13.4 Refine/Vision parity и Stage 13.5 Dashboard cutover.
+**Статус на 2026-12-19:** Stage 13.1 принят по CI #439; Stage 13.2a — по CI #441; Stage 13.2b — по CI #446; Stage 13.3a — по CI #451; Stage 13.3b — по CI #486851; Stage 13.4a server-side live evidence — по aggregate CI #50416739679; Stage 13.5a/b Twitch Dashboard Forge cutover — по aggregate CI #50419995337 и #50420315850 на code checkpoint `545e93b`. Основные manual Generate/Refine, provider/budget controls, operation history/recovery и context selector переведены на server API. Stage 13 в целом остаётся product-scope in progress для ещё не перенесённых briefing/moment/episode workflows; real live/provider checks вынесены в Stage 19.
 
 ## 1. Цель и границы
 
@@ -64,7 +64,7 @@ Security and queue safeguards:
 
 1. **Stage 13.3 — Server context and Forge:** приняты 13.3a (manual context/prompt/candidate parser, CI #451) и 13.3b (model rate card, monthly owner budget, atomic cost reservation/settlement, paid executor and Runtime opt-in wiring, CI #486851). Recent-chat Forge generation работает через durable operation worker; live_stream намеренно ещё не поддерживается.
 2. **Stage 13.4 — Refine and Vision:** **13.4a server-side live evidence accepted по CI #50416739679**: bounded timestamped transcript + exactly one fresh frame из существующего Media Worker; owner/global Vision capability checks; media session/stream binding; image-token cost reservation; fail-closed до provider marker. Остаются отдельная проверка полного Refine/Vision parity и внешний real-stream/real-provider smoke в Stage 19. Browser не загружает screenshots и не вызывает provider; никаких raw media writes в PostgreSQL.
-3. **Stage 13.5 — Dashboard cutover:** использовать operation/budget API, восстанавливать jobs после reload, показывать candidates, review/edit/manual send, отображать budget/usage и убирать browser provider SDK calls только после parity/regression acceptance.
+3. **Stage 13.5 — Dashboard cutover:** **Twitch manual Forge vertical slice принят по CI #50419995337 и #50420315850**: provider/budget settings UI, typed server operation client, Generate/Refine через durable operations, operation history, restore/resume/cancel, recent-chat/live-stream context selector, существующие candidate cards и ручная отправка через единый sender. Browser provider SDK path для legacy платформ не переносится в целевой server MVP; общий browser AI cleanup остаётся Stage 18. Более широкие briefing/moment/episode synthesis остаются deferred.
 
 Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
 
@@ -116,3 +116,36 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - **Acceptance:** commit `521c1a118584cf5bee951897a3845de3a1986db1`; [GitHub Actions #50416739679 — aggregate Validate server Foundation success](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679). Server typecheck/build and **364/364 unit tests** passed. PostgreSQL/Redis/Compose integration **29/29** passed; all 17 migrations applied and rerun idempotently; API/Runtime readiness confirmed with 34 Foundation tables; Stage 9.4 multi-container/network chaos regression passed. Dashboard and Media Worker suites were correctly skipped because their source areas were unchanged.
 - This CI used fake media/provider boundaries. It does **not** prove real Twitch Streamlink capture, Whisper transcript quality, real provider Vision support/billing or a live Twitch response. Those operational checks remain under Stage 19. Production migrations/flags were not enabled by this CI.
 
+
+### Stage 13.5a/b — Twitch Dashboard cutover for Manual Forge (принят по CI #50419995337 и #50420315850)
+
+**Server-backed provider/budget controls and operation client**
+- Существующая ServerApplicationPanel читает owner-scoped generation-provider и monthly-budget read models. Поддерживает provider/model, явную Vision capability, timeout, OpenAI-compatible HTTPS base URL, monthly USD limit и показывает spent/reserved/remaining плюс rate-card readiness.
+- Provider secret вводится в password field, отправляется только в same-origin server API и очищается из component state после успешного сохранения. Read model секрет не возвращает. Provider connectivity check — отдельное явное действие, потенциально тарифицируемое; оно не запускается при загрузке страницы. OpenAI-compatible endpoint policy остаётся server-owned HTTPS hostname allowlist.
+- Typed `src/lib/serverAiOperations.ts` client покрывает operation create/read/list/cancel/poll, provider GET/PUT/DELETE/explicit check и budget GET/PUT. Использует HttpOnly browser session, same-origin API, `cache: no-store`, redirect rejection и обязательный `Idempotency-Key` для создания операции. `indeterminate` считается terminal; потенциально тарифицированный provider request автоматически не повторяется.
+- Budget responses в micro-USD нормализуются в двухзначный USD editor; лимит ограничен диапазоном server API. Exact provider/model rate cards остаются operator-managed, без defaults.
+
+**Twitch Forge Generate/Refine cutover**
+- Twitch Generate и Refine в `TheForge` создают owner-scoped durable `forge.generate` / `forge.refine` operations и отслеживают server status. Браузер передаёт только operator instruction, context mode, bounded candidate count или выбранный candidate text. Owner/channel/session IDs, provider/model, chat log, memory, transcript/frame и credentials browser не отправляет.
+- Server остаётся источником provider choice, credentials, recent chat, durable memory, stream metadata, transcript/frame и всех authorization/budget/policy gates. Candidate results отображаются в существующих review cards. Выбор, редактирование и отправка остаются операторскими действиями по существующему sender path; auto-send и альтернативный sender не добавлены.
+- Twitch path больше не вызывает browser `generateChat` / `refineSuggestion` provider flows. Browser-only legacy platform paths оставлены только для исключённых Kick/Joystick implementations; это не означает, что все provider SDK уже удалены из bundle (финальная зачистка Stage 18).
+
+**Operation history and recovery**
+- Forge отображает последние owner-scoped operations и безопасные status/model/time/usage metadata. Завершённые candidates можно восстановить после reload; queued/running/cancel-requested work можно продолжить отслеживать; cancellation передаётся серверу.
+- Restore использует сохранённый result и не создаёт новый paid provider request. `indeterminate` отображается как неопределённый результат без auto-retry; UI предупреждает, что provider call мог быть тарифицирован.
+- История не показывает API keys, prompts, полные внутренние инструкции или raw media.
+
+**Chat / live-stream context selection**
+- Twitch Forge предлагает `recent_chat` и `live_stream` для Generate и Refine. Live option показывается только при Vision capability в sanitized owner provider read model.
+- Выбор режима сам по себе ничего не активирует. Global `AI_VISION_ENABLED`, media opt-in, active own-channel Media Coordinator/session binding, fresh stream metadata, frame availability, budget/rate card и Runtime worker gates повторно проверяются на сервере. Dashboard не включает media capture или worker.
+- Live context использует Stage 13.4a server transcript + one-shot frame path. Browser capture/upload отсутствует; raw audio/JPEG не сохраняются.
+
+**Deployment and safety boundary**
+- `AI_MANUAL_FORGE_WORKER_ENABLED=false` остаётся default. Dashboard предупреждает, что queued manual operations обрабатываются только после явного включения Runtime worker оператором в deployment и перезапуска Runtime. Никакой флаг этим срезом не менялся.
+- AI/global/media/channel flags остаются default-off. CI не запускал real stream, Whisper, provider request или Twitch send. Live operational acceptance остаётся Stage 19.
+- Production migrations `0015`–`0017` остаются заблокированы до Stage 12 owner-channel import/export reconciliation и deployment review.
+
+**Acceptance evidence**
+- [CI #50419995337](https://github.com/vladkom2-design/MADchatter/actions/runs/50419995337) — aggregate success для provider/budget UI, typed operation client и server-backed Twitch Forge history/recovery. Dashboard typecheck, full regression suite и production build прошли.
+- [CI #50420315850](https://github.com/vladkom2-design/MADchatter/actions/runs/50420315850) — aggregate success на code checkpoint `545e93bdd9f7b3629d83e8a4657ed717c5156126` для recent-chat/live-stream context selection и Generate/Refine context propagation. Dashboard typecheck, full regression suite и production build прошли; Server/Media/Compose jobs корректно skipped, так как их source areas не менялись.
+- Эти Dashboard CI runs проверяют frontend contracts/builds, но не реальный paid provider call, Streamlink extraction, Whisper transcript quality, image-model support/billing или live Twitch message visibility.
