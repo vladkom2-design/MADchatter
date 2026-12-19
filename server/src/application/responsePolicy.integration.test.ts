@@ -5,9 +5,13 @@ import { after, test } from 'node:test';
 import { closeDatabase, pool } from '../db/client.js';
 import {
   ResponseDecisionRepository,
+  ResponsePolicyApplicationService,
 } from './responsePolicy.js';
 import type { ChannelContext } from './channelContextAssembler.js';
-import type { ChannelDecisionPipelineResult } from './channelDecisionPipeline.js';
+import type {
+  ChannelDecisionGenerationPipeline,
+  ChannelDecisionPipelineResult,
+} from './channelDecisionPipeline.js';
 import {
   PostgresResponseIntentDispatcher,
 } from '../chat/runtime/responseIntentDispatcher.js';
@@ -563,5 +567,45 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
   assert.equal(budgetDecision.rows[0]?.status, 'suppressed');
   assert.equal(budgetDecision.rows[0]?.reason_code, 'evaluation_rate_limit');
+
+  // Response pacing is also applied at claim time: a recent durable response
+  // must prevent the local decision pipeline and paid generation from starting.
+  const pacingWorkerId = 'pacing-application-' + suffix;
+  const pacingRepository = new ResponseDecisionRepository(pool, {
+    workerId: pacingWorkerId,
+    minimumIntervalMs: 1_000,
+    messagesPerTenMinutes: 1,
+    messagesPerHour: 1,
+  });
+  const pacingEventId = await insertEvent(100);
+  const pacingContext = contextFor(pacingEventId, 100);
+  let pipelineCalls = 0;
+  const noCallPipeline = {
+    async process() {
+      pipelineCalls += 1;
+      throw new Error('The model pipeline must not start when response pacing is exhausted.');
+    },
+  } as unknown as ChannelDecisionGenerationPipeline;
+  const pacedApplication = new ResponsePolicyApplicationService(
+    pacingRepository, noCallPipeline, pacingWorkerId,
+  );
+  const pacingResult = await pacedApplication.process(pacingContext);
+  assert.equal(pacingResult.status, 'not_claimed');
+  if (pacingResult.status === 'not_claimed') {
+    assert.deepEqual(pacingResult.claim, { status: 'suppressed', reasonCode: 'rate_limit' });
+  }
+  assert.equal(pipelineCalls, 0);
+  const pacingDecision = await pool.query<{
+    status: string;
+    reason_code: string;
+    provider_called: string;
+  }>(
+    `SELECT status, reason_code, decision_payload->>'providerCalled' AS provider_called
+       FROM channel_decisions WHERE outbox_event_id = $1`,
+    [pacingEventId],
+  );
+  assert.equal(pacingDecision.rows[0]?.status, 'suppressed');
+  assert.equal(pacingDecision.rows[0]?.reason_code, 'rate_limit');
+  assert.equal(pacingDecision.rows[0]?.provider_called, 'false');
 
 });
