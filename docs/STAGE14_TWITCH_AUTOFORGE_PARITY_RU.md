@@ -1,6 +1,6 @@
 # Stage 14 — Twitch AutoForge parity
 
-**Статус:** Stage 14.1 parity inventory completed as a source audit; Stage 14.2 implementation not started. No active-send or production flag was changed.
+**Статус на 2026-12-19:** Stage 14.1 source parity audit завершён; Stage 14.2a shared owner/month USD reservation и Stage 14.2b Twitch browser AutoForge cutover приняты по aggregate CI #50424823955 и #50426365922. Active-send, channel AI, media или production flags не включались.
 **Дата аудита:** 2026-12-19.
 **Scope:** один owner, один собственный Twitch-канал, одна bot identity. Multi-bot, Kick и Joystick не входят в этот перенос.
 
@@ -27,17 +27,17 @@ Dashboard остаётся control/read UI. Он не должен запуск�
 | Decision/generation | Browser `autoforgeDecide` plus provider SDK/generation in frontend process; action branches can call browser platform sender | Local server decision model + paid server generation gateway; schema/confidence validation; no paid generation on deliberate silence | **Core server model chain exists** |
 | Shadow / active | Browser dry-run is a UI/runtime behavior; not the server delivery contract | `shadow` still performs paid generation after a positive local decision, persists only metadata/hash and creates no send intent. `active` creates durable send intent | **Server semantics exist; shadow is not free** |
 | Sender reliability | Hook calls `getPlatformSendFn` and maintains browser scope/watchdog/timers | Existing response send intent → durable Twitch send queue → Runtime sender with session fencing and delivery status | **Server sender is the target and should be the only sender** |
-| Token/USD budget | Browser path relies on provider/account trial handling and local token telemetry | Server AutoForge counts evaluations and stores token telemetry, but the consumer/pipeline is not wired to Stage 13.3b `PostgresAIOperationCostBudgetRepository` reservation/settlement | **Critical blocker: no hard owner/month USD budget for autonomous generation** |
+| Token/USD budget | Browser path relied on provider/account trial handling and local token telemetry | Stage 14.2a adds `channel_decision_cost_reservations` against the same `ai_owner_monthly_budgets` and `ai_model_rate_cards` as Manual Forge; reserve-before-frame/provider, actual token settlement, indeterminate charge and expired-reservation recovery | **Core hard owner/month USD gate implemented and accepted by CI #50424823955** |
 
 ## 3. Critical cutover findings
 
 ### 3.1 A second browser loop is still present
 
-`src/hooks/useAutoForge.ts` remains a live single-bot implementation for Twitch: it imports `autoforgeDecide`, runs its own 1-second heartbeat, has no `platform === 'twitch'` server-only short-circuit, and calls `getPlatformSendFn` in its send branches. Stage 13.5 only moved Manual Forge Generate/Refine; it did not cut over AutoForge. Enabling server `active` while this browser hook is also enabled can produce two independent decision/generation/delivery paths. The Twitch browser loop must be disabled/cut over before server active mode is allowed.
+`src/hooks/useAutoForge.ts` and `src/hooks/useAutoForgeBot.ts` previously ran browser timers/decision/sender for Twitch. Stage 14.2b now makes both hooks server-exclusive for platform `twitch`: no browser heartbeat/listeners, local decision or provider generation, and no browser send; delayed/in-flight sends are fenced when the platform changes. Legacy Kick/Joystick behavior remains unchanged. This is accepted by Dashboard CI #50426365922. **Resolved for Twitch target scope**; server Runtime is the only autonomous owner.
 
 ### 3.2 Autonomous AutoForge has no monthly USD reservation
 
-`ChannelDecisionOutboxConsumer` constructs `ChannelDecisionGenerationPipeline` and `ResponsePolicyApplicationService` without `PostgresAIOperationCostBudgetRepository`. The server enforces evaluation-count quotas (20 evaluations per 10 minutes, 60 per hour) and send pacing (8 messages per 10 minutes, 30 per hour, minimum 15 seconds; Stream Companion has stricter fixed limits), but it does not reserve and settle monetary cost against the Stage 13.3b owner/month budget before autonomous paid generation. These count limits are not a substitute for a dollar cap. This must be fixed before any paid active trial.
+`ChannelDecisionOutboxConsumer` now requires `PostgresChannelDecisionCostBudgetRepository` whenever autonomous generation is enabled and a valid paid provider is configured. Manual Forge and AutoForge share the exact owner/month counters and provider/model rate card. Reservation happens before frame capture and provider handoff; the durable marker rechecks session/account/channel STOP/quiet/direct-only, exact provider/model/rate-card prices and Vision capability; actual usage settles the reservation; ambiguous handoff is charged as indeterminate; stale pre-marker reservations release while post-marker ones are conservatively charged. This is accepted by Server + PostgreSQL/Redis/Compose CI #50424823955. **Resolved as an implementation blocker**, but operator must still configure the exact provider/model rate card and positive owner/month limit.
 
 ### 3.3 Last observed deployment state was not active
 
@@ -53,12 +53,12 @@ The intended architecture is server-hosted: Ollama decision model, paid generati
 
 ## 5. Stage 14.2–14.3 — required before any active live test
 
-1. Add autonomous provider-cost reservation/settlement using the exact Stage 13.3b model rate card and owner/month budget. Reserve before the paid generation handoff; settle usage; mark ambiguous provider outcomes indeterminate; missing/exhausted budget blocks the call.
-2. Add a hard server-only Twitch AutoForge ownership gate in the frontend: when platform is Twitch, the browser single-bot hook must not execute `autoforgeDecide`, its autonomous timer, generation or send. Keep manual Forge UI separate. The Runtime is the only autonomous decision owner.
+1. ~~Add autonomous provider-cost reservation/settlement~~ — completed in Stage 14.2a, CI #50424823955.
+2. ~~Disable the browser Twitch decision/timer/send loop~~ — completed in Stage 14.2b, CI #50426365922. Manual Forge UI stays independent; server Runtime is the only autonomous Twitch owner.
 3. Expose sanitized AutoForge server controls/status: observe/shadow/active mode, channel AI opt-in, STOP, quiet/direct-only, participation profile, budget readiness and explicit warnings that shadow may incur paid calls. `active` requires an explicit operator action and must never be enabled during deployment automatically.
 4. Add a conservative first-live profile, with strict evaluation/send quotas and a test procedure for rollback to shadow/STOP. Do not copy multi-bot, Kick or Joystick behavior.
 5. Complete parity or explicitly defer each browser behavior in the matrix above. Missing rules, participation-awareness, per-action limits, semantic anti-repeat and temporary quiet windows must be visible as deliberate differences, not silently assumed to exist.
-6. In Stage 14.3 add finalized timestamped transcript opportunities through the same durable inbox/outbox, context assembler, local decision gate and response policy. Correlate adjacent chat/transcript evidence and deduplicate by stream/session generation + transcript segment/window; no direct paid-provider call from Media Worker and no second AI worker.
+6. Stage 14.3 adds finalized timestamped transcript opportunities through the same durable inbox/outbox, context assembler, local decision gate and response policy. Correlate adjacent chat/transcript evidence and deduplicate by stream/session generation + transcript segment/window; no direct paid-provider call from Media Worker and no second AI worker.
 
 ## 6. Active-mode acceptance gate
 
@@ -75,4 +75,29 @@ Real live broadcast remains an operational acceptance activity, not a prerequisi
 
 ## 7. Stage 14.1 result and next step
 
-Stage 14.1 parity audit is complete as a source-level review. **Next: Stage 14.2 implementation**, starting with autonomous USD reservation/settlement and disabling the parallel browser Twitch AutoForge path. Stage 14.3 then adds finalized transcript opportunities to the same event/decision path, preserving one server decision loop. No code/runtime/deployment flags were changed by this audit.
+Stage 14.1 source audit, 14.2a shared cost budget and 14.2b Twitch browser-loop cutover are complete and accepted by CI. **Next: Stage 14.3 — finalized transcript opportunities into the same server decision gate.** Then complete remaining deterministic policy parity and AutoForge HUD/control APIs. No code CI enabled Runtime, AI, media or active-send deployment flags.
+
+## Stage 14.2 acceptance — autonomous cost gate + Twitch browser ownership cutover
+
+### Stage 14.2a — shared monthly USD reservation (accepted)
+- Migration `0018_channel_decision_cost_reservations.sql` and Drizzle schema mirror add one durable reservation per `channel_decision`.
+- AutoForge uses the exact same `ai_owner_monthly_budgets` and `ai_model_rate_cards` as Manual Forge. No independent second budget or default prices.
+- The upper-bound cost is reserved before frame capture and paid generation. Input allowance uses the full UTF-8 byte upper bound for text plus 16,384 tokens for one image; output allowance is bounded by the generation maximum.
+- The final provider marker rechecks current decision/session lease, account/owner status, channel AI opt-in, global STOP, quiet/direct-only, exact provider/model and exact rate-card prices; if Vision was required, provider Vision capability must still be enabled.
+- Successful usage settles against the shared monthly counters. Missing usage or ambiguous post-marker failure is charged conservatively as reserved/indeterminate. Expired pre-marker reservations release; expired post-marker reservations become indeterminate.
+- PostgreSQL integration test verifies Manual Forge and AutoForge compete for the same owner/month budget; over-budget and missing rate card block the paid call; STOP/direct-only/Vision changes before marker block handoff; crash recovery distinguishes pre/post marker.
+- **Acceptance:** [aggregate CI #50424823955](https://github.com/vladkom2-design/MADchatter/actions/runs/50424823955) — Server typecheck/unit/build and PostgreSQL/Redis/Compose integration success; migration 0018 and idempotent rerun, shared budget integration, API/Runtime readiness and Stage 9.4 chaos regression passed.
+
+### Stage 14.2b — Twitch browser AutoForge disabled (accepted)
+- `shouldRunBrowserAutoForge(platform)` centralizes ownership: Twitch = server-owned, legacy platforms retain their browser path.
+- Single-bot `useAutoForge` installs no Twitch heartbeat/Force/visibility listeners and returns before local decision/generation. It has a dynamic platform guard before immediate/delayed sender handoff and before scheduling browser follow-ups.
+- Multi-bot `useAutoForgeBot` likewise installs no browser loop for a Twitch bot, re-evaluates bot platform when it changes, and guards each sender handoff. This does not introduce or enable multi-bot Twitch support.
+- `scripts/check-stream-companion.mjs` now runs its browser-owned legacy behavior fixtures on Kick, and separately proves that Twitch creates no browser decision/generation/send after heartbeat or Force, and that a legacy decision in flight cannot send after switching to Twitch.
+- Manual Forge remains available through Stage 13.5 server operation UI. Browser provider SDK legacy code is not removed globally; final cleanup remains Stage 18.
+- **Acceptance:** [aggregate CI #50426365922](https://github.com/vladkom2-design/MADchatter/actions/runs/50426365922) — Dashboard typecheck, 80/80 regression suites and production build success. Server/Compose/Media jobs correctly skipped because only Dashboard/browser-hook areas changed.
+
+### Remaining active-mode blockers after Stage 14.2
+- AutoForge deterministic policy parity is still incomplete: fuzzy/spoken mention/reply evidence, participation awareness/saturation/bot-loop checks, semantic anti-repeat, per-action pacing/manual-activity cooldown, configurable quiet windows and user rules remain gaps or deliberate deferrals.
+- Runtime control plane/HUD must expose mode, STOP, quiet/direct-only, readiness, budget and suppression reasons with explicit operator mode transitions.
+- Stage 14.3 adds finalized streamer transcript opportunities to the same server decision pipeline; no second model loop.
+- Real stream/provider testing was not run by CI. AI, channel AI, media, manual worker and active-send flags were not enabled. Shadow may incur cost and never auto-sends; active still needs a separate explicit operator decision after the remaining gates.
