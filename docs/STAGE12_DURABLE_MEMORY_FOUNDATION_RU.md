@@ -127,7 +127,7 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - Import preview is non-mutating; apply is bounded and repeatable; verification reports source/accepted/skipped/conflict counts and hashes.
 - Memory context has a strict token/character budget and never injects the full database.
 - Provider calls are explicit, bounded and usage-attributed; migration/import itself makes no model calls.
-- AI/media/global activation flags remain unchanged and default-off. Stage 11 live-stream smoke test remains separately deferred until the operator can start a stream.
+- AI/media/global activation flags remain unchanged and default-off. The deferred live-stream AI/chat/media validation is tracked separately in [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md); it is not part of Stage 12 memory import acceptance.
 - Documentation, CI and rollback instructions are updated before marking Stage 12 accepted.
 
 ## 6. Current checkpoint — server CI #430 passed
@@ -140,5 +140,5 @@ Migration stores original browser IDs separately as `imported_from_id` and batch
 - [GitHub Actions #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819) passed Dashboard typecheck, regression tests and production build for the Streamer Data transfer UI and client helper.
 - The Dashboard test is not a real operator migration. No real owner-channel IndexedDB data was transferred in CI or deleted; the operator smoke/record-count reconciliation remains pending.
 - No production database has received migrations `0013` or `0014`. Do not deploy/apply this branch's migrations to the production database until Stage 12 acceptance and deployment review.
-- Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks. Stage 11 live-stream smoke remains deferred until the operator can start a stream.
+- Real Ollama inference, paid provider billing/quality and live Twitch delivery remain separate operational checks under [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md). Stage 12 operator import/export smoke and reconciliation remain independent.
 - Remaining Stage 12 work: operator smoke and reconciliation for Stage 12.5, final rollback/cutover decision and any fixes exposed by the real channel data.
