@@ -13,6 +13,7 @@ export interface ChannelDecisionCostClaim {
   generation: number;
   workerId: string;
   directlyAddressed: boolean;
+  visionRequired: boolean;
 }
 
 export interface ChannelDecisionPricingRequest {
@@ -33,6 +34,7 @@ export interface ChannelDecisionCostReservation {
   reservedMicrousd: string;
   providerCallStartedAt: Date | null;
   directlyAddressed: boolean;
+  visionRequired: boolean;
 }
 
 export type ChannelDecisionCostErrorCode =
@@ -70,6 +72,7 @@ interface ReservationRow {
   reserved_microusd: string | number;
   provider_call_started_at: Date | null;
   directly_addressed: boolean;
+  vision_required: boolean;
   status: 'reserved' | 'released' | 'settled' | 'indeterminate';
 }
 
@@ -91,7 +94,7 @@ function validateClaim(value: ChannelDecisionCostClaim): void {
       !UUID_PATTERN.test(value.channelId) || !UUID_PATTERN.test(value.sessionId) ||
       !Number.isSafeInteger(value.generation) || value.generation < 1 ||
       typeof value.workerId !== 'string' || !value.workerId.trim() || value.workerId.length > 160 ||
-      typeof value.directlyAddressed !== 'boolean') {
+      typeof value.directlyAddressed !== 'boolean' || typeof value.visionRequired !== 'boolean') {
     throw new ChannelDecisionCostError('invalid_reservation');
   }
 }
@@ -117,6 +120,7 @@ function toReservation(row: ReservationRow): ChannelDecisionCostReservation {
     reservedMicrousd: String(row.reserved_microusd),
     providerCallStartedAt: row.provider_call_started_at,
     directlyAddressed: row.directly_addressed,
+    visionRequired: row.vision_required,
   };
 }
 
@@ -185,7 +189,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
         const existing = await client.query<ReservationRow>(
           `SELECT id, decision_id, owner_id, channel_id, month_start::text AS month_start, provider, model,
                   input_microusd_per_million_tokens, output_microusd_per_million_tokens, reserved_microusd,
-                  provider_call_started_at, directly_addressed, status
+                  provider_call_started_at, directly_addressed, vision_required, status
              FROM channel_decision_cost_reservations WHERE decision_id = $1 FOR UPDATE`,
           [claim.decisionId],
         );
@@ -248,15 +252,15 @@ export class PostgresChannelDecisionCostBudgetRepository {
         );
         const inserted = await client.query<ReservationRow>(
           `INSERT INTO channel_decision_cost_reservations (
-             decision_id, owner_id, channel_id, channel_session_id, session_generation, lease_owner, directly_addressed,
+             decision_id, owner_id, channel_id, channel_session_id, session_generation, lease_owner, directly_addressed, vision_required,
              month_start, provider, model, input_token_ceiling, output_token_ceiling,
              input_microusd_per_million_tokens, output_microusd_per_million_tokens, reserved_microusd, status
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9, $10, $11, $12, $13, $14, $15, 'reserved')
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date, $10, $11, $12, $13, $14, $15, $16, 'reserved')
            RETURNING id, decision_id, owner_id, channel_id, month_start::text AS month_start,
                      provider, model, input_microusd_per_million_tokens, output_microusd_per_million_tokens,
-                     reserved_microusd, provider_call_started_at, directly_addressed, status`,
+                     reserved_microusd, provider_call_started_at, directly_addressed, vision_required, status`,
           [claim.decisionId, claim.ownerId, claim.channelId, claim.sessionId, claim.generation,
-            claim.workerId, claim.directlyAddressed, monthStart, pricing.provider, pricing.model,
+            claim.workerId, claim.directlyAddressed, claim.visionRequired, monthStart, pricing.provider, pricing.model,
             pricing.inputTokenCeiling, pricing.outputTokenCeiling, inputRate.toString(),
             outputRate.toString(), amount.toString()],
         );
@@ -303,6 +307,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
               AND config.provider = reservation.provider AND config.model = reservation.model
               AND rate.input_microusd_per_million_tokens = reservation.input_microusd_per_million_tokens
               AND rate.output_microusd_per_million_tokens = reservation.output_microusd_per_million_tokens
+              AND (reservation.vision_required = FALSE OR config.vision_enabled = TRUE)
               AND COALESCE(settings.ai_config->>'enabled', 'false') = 'true'
               AND COALESCE(settings.participation_config->>'globalStop', 'false') <> 'true'
               AND COALESCE(settings.participation_config->>'botsGlobalStop', 'false') <> 'true'
@@ -353,11 +358,13 @@ export class PostgresChannelDecisionCostBudgetRepository {
     const candidates = await this.pool.query<{
       id: string; decision_id: string; owner_id: string; channel_id: string;
       month_start: string; provider: GenerationProviderName; model: string;
-      reserved_microusd: string; provider_call_started_at: Date | null; directly_addressed: boolean;
+      reserved_microusd: string; provider_call_started_at: Date | null;
+      directly_addressed: boolean; vision_required: boolean;
     }>(
       `SELECT reservation.id, reservation.decision_id, reservation.owner_id, reservation.channel_id,
               reservation.month_start::text AS month_start, reservation.provider, reservation.model,
-              reservation.reserved_microusd, reservation.provider_call_started_at, reservation.directly_addressed
+              reservation.reserved_microusd, reservation.provider_call_started_at,
+              reservation.directly_addressed, reservation.vision_required
          FROM channel_decision_cost_reservations AS reservation
          JOIN channel_decisions AS decision ON decision.id = reservation.decision_id
          JOIN channel_sessions AS session ON session.id = reservation.channel_session_id
@@ -377,6 +384,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
         monthStart: row.month_start, provider: row.provider, model: row.model,
         reservedMicrousd: String(row.reserved_microusd), providerCallStartedAt: row.provider_call_started_at,
         directlyAddressed: row.directly_addressed,
+        visionRequired: row.vision_required,
       };
       const completed = row.provider_call_started_at
         ? await this.markIndeterminate(reservation)
@@ -401,7 +409,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
         const result = await client.query<ReservationRow>(
           `SELECT id, decision_id, owner_id, channel_id, month_start::text AS month_start, provider, model,
                   input_microusd_per_million_tokens, output_microusd_per_million_tokens, reserved_microusd,
-                  provider_call_started_at, directly_addressed, status
+                  provider_call_started_at, directly_addressed, vision_required, status
              FROM channel_decision_cost_reservations
             WHERE id = $1 AND decision_id = $2 AND owner_id = $3 AND status = 'reserved' FOR UPDATE`,
           [reservation.id, reservation.decisionId, reservation.ownerId],
