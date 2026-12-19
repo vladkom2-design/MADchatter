@@ -144,6 +144,16 @@ export function ServerApplicationPanel() {
     if (open && !state && !loading) void refresh();
   }, [open, state, loading, refresh]);
 
+  useEffect(() => {
+    const openServerSettings = () => {
+      setOpen(true);
+      setError(null);
+      void refresh();
+    };
+    window.addEventListener("open-server-ai-settings", openServerSettings);
+    return () => window.removeEventListener("open-server-ai-settings", openServerSettings);
+  }, [refresh]);
+
   const syncDashboardSettings = async () => {
     const current = useAppStore.getState();
     const config = current.config;
