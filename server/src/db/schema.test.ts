@@ -390,6 +390,7 @@ test('Stage 14.2a autonomous decision cost reservations share the owner/month bu
     'channel_session_id UUID NOT NULL REFERENCES channel_sessions(id)',
     'session_generation BIGINT NOT NULL',
     'directly_addressed BOOLEAN NOT NULL DEFAULT FALSE',
+    'vision_required BOOLEAN NOT NULL DEFAULT FALSE',
     'provider_call_started_at TIMESTAMPTZ',
     'reserved_microusd BIGINT NOT NULL',
     'actual_microusd BIGINT',
