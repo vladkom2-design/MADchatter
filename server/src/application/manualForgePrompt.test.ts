@@ -9,7 +9,7 @@ import {
 } from './manualForgePrompt.js';
 
 const context = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   ownerId: 'owner-private-id',
   channel: { id: 'channel-private-id', broadcasterId: 'twitch-private-id', login: 'streamer', displayName: 'Streamer', language: 'ru' },
   session: { id: 'session-private-id', generation: 4, startedAt: null, chatStatus: 'connected' },
