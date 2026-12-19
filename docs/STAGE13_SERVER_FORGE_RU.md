@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-11:** Stage 13.1 принят по CI #439, Stage 13.2a — по CI #441, Stage 13.2b — по CI #446 (commit `df92026`), Stage 13.3a — по CI #451 (commit `9f58fac`). Stage 13.3b и Runtime opt-in wiring реализуются; CI acceptance pending.
+**Статус на 2026-12-19:** Stage 13.1 принят по CI #439; Stage 13.2a — по CI #441; Stage 13.2b — по CI #446; Stage 13.3a — по CI #451; Stage 13.3b — по CI #486851 (commit `5ba1a71`). Следующий рабочий срез — Stage 13.4 Refine & Vision.
 
 ## 1. Цель и границы
 
@@ -62,15 +62,15 @@ Security and queue safeguards:
 
 ## 5. Remaining Stage 13 slices
 
-1. **Stage 13.3 — Server context and Forge:** authoritative recent-chat/persona/memory context, bounded prompt construction, paid generation, strict candidate parsing, token/cost accounting and reconnect-safe result reads. Subslice 13.3a (context and prompt foundation) is implemented; CI acceptance pending.
-2. **Stage 13.4 — Refine and Vision:** refine execution, one-shot image reference/upload handling, size limits and cleanup. Live frame/transcript paths remain gated and are not assumed validated by recent-chat tests.
-3. **Stage 13.5 — Dashboard cutover:** use the operation API, restore jobs after reload, candidate review/edit/manual send, remove browser provider SDK calls only after parity and regression acceptance.
+1. **Stage 13.3 — Server context and Forge:** приняты 13.3a (manual context/prompt/candidate parser, CI #451) и 13.3b (model rate card, monthly owner budget, atomic cost reservation/settlement, paid executor and Runtime opt-in wiring, CI #486851). Recent-chat Forge generation работает через durable operation worker; live_stream намеренно ещё не поддерживается.
+2. **Stage 13.4 — Refine and Vision:** следующий срез. Расширить manual Forge на server-captured live evidence: bounded transcript + exactly one fresh frame из существующего Media Worker; учитывать image-token allowance в cost reservation; поддержать refine в обоих контекстных режимах; проверить capability flags, freshness, cancellation, frame cleanup и fail-closed. Browser не загружает screenshots и не вызывает provider; никаких raw media writes в PostgreSQL.
+3. **Stage 13.5 — Dashboard cutover:** использовать operation/budget API, восстанавливать jobs после reload, показывать candidates, review/edit/manual send, отображать budget/usage и убирать browser provider SDK calls только после parity/regression acceptance.
 
 Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
 
 
 
-### Stage 13.3a — Manual Forge context and prompt foundation (accepted by CI #451)
+### Stage 13.3a — Manual Forge context and prompt foundation (принят по CI #451)
 
 - Added ManualForgeContextAssembler, which accepts only server-derived owner/channel/session/generation/Runtime lease identity from a claimed operation. It selects the latest real persisted Twitch chat outbox event for that exact active session; it does not synthesize an EventSub event from Dashboard input.
 - The existing ChannelContextAssembler remains the source of persona, channel settings, bot authorization, bounded recent chat and current stream metadata. Existing DurableMemoryRetrievalService is reused for bounded historical context.
@@ -91,7 +91,7 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Stage 11 live-stream smoke remains separately deferred. No live Twitch broadcast is required to develop or test the recent-chat API/worker flow.
 
 
-### Stage 13.3b — Model rate card, monthly budget and paid Forge executor (in progress; CI pending)
+### Stage 13.3b — Model rate card, monthly budget and paid Forge executor (принят по CI #486851)
 
 - Added exact provider/model rate cards in integer micro-USD per one million input/output tokens. Prices are operator-managed; no guessed or hard-coded provider pricing is shipped.
 - Added owner/month budget rows with reserved and spent counters, plus a durable per-operation/per-claim-epoch cost reservation journal.
@@ -101,4 +101,4 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - ManualForgeExecutor reuses encrypted owner provider configuration, server context and the strict candidate parser. It waits for the durable provider marker only after cost reservation. It does not call the local decision model, does not send Twitch chat and does not attach Vision/transcript data.
 - Missing model rate card or owner/month budget fails closed before the provider marker. New rate card and monthly budget tables have no defaults, so paid requests remain blocked until an operator explicitly configures them.
 - Runtime polling is connected only behind `AI_MANUAL_FORGE_WORKER_ENABLED=false` by default. When explicitly enabled it is instantiated only if the existing encrypted owner-scoped provider repository is available. A PostgreSQL preflight requires exact active owner/channel/session/generation/Runtime lease, configured provider/model with an exact active rate-card and a current UTC monthly budget with positive remaining capacity before a job can be claimed. The worker timer is drained and awaited before the parent Runtime lease is released.
-- CI acceptance for 13.3b and Runtime wiring is pending. Production remains off pending Stage 12 operator reconciliation and explicit operator-managed rate/budget rows.
+- Acceptance: commit `5ba1a71bea3269f0a2fbfeaef7fdedbac338c83a`; [GitHub Actions #486851 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48685129524). Server typecheck/build и 361/361 unit tests прошли; PostgreSQL/Redis/Compose integration — 29/29, включая 17 migrations + idempotent rerun, cost reservation/settlement/over-budget блокировку, конкурентные reservation race (ровно одна из двух конкурирующих попыток получает оставшийся бюджет), API/Runtime readiness, 34 Foundation tables и Stage 9.4 chaos regression. Runtime wiring остается default-off через `AI_MANUAL_FORGE_WORKER_ENABLED=false`; этот CI не включал реальный paid provider и не применял миграции к production. Production остаётся off pending Stage 12 operator reconciliation and explicit operator-managed rate/budget rows.
