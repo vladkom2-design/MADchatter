@@ -189,9 +189,10 @@ export function TheForge() {
         : null;
       const directorNotes = forgeDirectorBot ? forgeDirectorBot.runtime.directorNotes : forgeState.directorNotes;
 
-      // Build memory context if auto-memory is enabled
-      let memoryContext = "";
-      if (autoMemoryConfig?.enabled) {
+      // Twitch Forge is server-owned: browser memory/chat/media must not be sent.
+      // Streamer-authored director notes remain an explicit operator instruction.
+      let memoryContext = platform === "twitch" ? formatDirectorNotesContext(directorNotes) : "";
+      if (platform !== "twitch" && autoMemoryConfig?.enabled) {
         const retrieved = retrieveRelevantMemories(
           autoMemories,
           userProfiles,
@@ -210,9 +211,8 @@ export function TheForge() {
           memoriesFormed: personalityState?.sessionMemoriesFormed ?? 0,
           jokesCreated: personalityState?.sessionJokesCreated ?? 0,
         }, directorNotes);
-      } else {
-        // AutoMemory off: director notes STILL apply — manual Forge must see
-        // the streamer's directives even without the memory engine.
+      } else if (platform !== "twitch") {
+        // Legacy browser flows only; Twitch context is assembled on the server.
         memoryContext = formatDirectorNotesContext(directorNotes);
       }
 
@@ -225,59 +225,109 @@ export function TheForge() {
       const manualSendBotId = fmmState.manualSendBotId;
       const firstMessageMode = !!(manualSendBotId && fmmState.isBotFirstMessagePending(manualSendBotId));
 
-      const data = await generateChat({
-        streamMetadata,
-        visualContext: visualContextTags.join(" "),
-        screenshot: visualSnapshotUrl || undefined,
-        recentChatLog: formatChatLog(chatLog),
-        audioTranscript,
-        longTermContext: longTermMemory || [
-          ...pinnedMemories.filter(m => m.id !== goldenMemoryId).map(m => m.label),
-          ...pinnedMemories.filter(m => m.id === goldenMemoryId).map(m => `[GOLDEN MEMORY — PRIORITIZE THIS]: ${m.label}`),
-        ].join("\n"),
-        config,
-        activeProvider: provider,
-        // R34L: manual Forge previously never received the flag (only the
-        // TuningDeck forge did) — wire it plus the learned-style block.
-        r34lEnabled: useAppStore.getState().r34lEnabled,
-        r34lContext: resolveCurrentR34lAdaptation().promptBlock,
-        botUsername: platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getServerTwitchIdentity()?.username,
-        memoryContext,
-        availableEmotes: useAppStore.getState().emoteAwarenessEnabled
-          ? getAvailableEmoteNames(streamMetadata?.channelName || "", 50)
-          : undefined,
-        botIdentityMode: useAppStore.getState().botIdentityMode,
-        botIdentityStory: useAppStore.getState().botIdentityStory,
-        firstMessageMode,
-        // First-ever forge (Core setup Step 4): exactly 2 cards — a quick
-        // taste, not a full batch. Later forges use the default count.
-        count: forceCount ?? (useAppStore.getState().hasForgedOnce ? undefined : 2),
-      });
-
-      if (data.tokenUsage) {
-        setLastTokenUsage({
-          prompt_tokens: data.tokenUsage.prompt_tokens,
-          completion_tokens: data.tokenUsage.completion_tokens,
-          total_tokens: data.tokenUsage.total_tokens,
-          effort_given: data.resolvedEffort || config?.effortLevel || "medium",
-          feature: "forge",
+      let rankedVariants: ReturnType<typeof rankVariants> = [];
+      if (platform === "twitch") {
+        if (!setupStatus.complete) {
+          throw new Error("Серверный Forge пока не готов. Проверьте Twitch-сессию, провайдера, бюджет и rate card в панели «Серверный контур».");
+        }
+        const candidateCount = forceCount ?? (fmmState.hasForgedOnce ? 3 : 2);
+        const operatorInstruction = [
+          `Создай ровно ${candidateCount} разных вариантов короткого сообщения для Twitch-чата.`,
+          "Используй текущую серверную историю чата, серверный профиль канала и серверную память. Не придумывай события или факты.",
+          memoryContext,
+        ].filter(Boolean).join("\n\n");
+        const created = await createServerAIOperation(
+          "forge.generate",
+          {
+            instruction: operatorInstruction,
+            contextMode: "recent_chat",
+            candidateCount,
+          },
+          generateId(),
+        );
+        const completed = await waitForServerAIOperation(created.operation.id, {
+          timeoutMs: 120_000,
+          onUpdate: (operation) => {
+            if (operation.status === "running") {
+              // Keep the existing loading toast; status is durable and can be
+              // recovered from the operation history after a page reload.
+            }
+          },
         });
+        const candidateValues = completed.result?.candidates;
+        if (!Array.isArray(candidateValues) || candidateValues.length === 0 ||
+            candidateValues.some((candidate) => typeof candidate !== "string" || !candidate.trim())) {
+          throw new Error("Серверная Forge-операция вернула некорректный список вариантов.");
+        }
+        const batchId = Date.now();
+        rankedVariants = candidateValues.map((message, index) => ({
+          variant_id: batchId + index,
+          profile: "server",
+          message: String(message),
+          best: index === 0,
+        }));
+        if (completed.usage?.inputTokens !== null && completed.usage?.inputTokens !== undefined &&
+            completed.usage?.outputTokens !== null && completed.usage?.outputTokens !== undefined) {
+          setLastTokenUsage({
+            prompt_tokens: completed.usage.inputTokens,
+            completion_tokens: completed.usage.outputTokens,
+            total_tokens: completed.usage.inputTokens + completed.usage.outputTokens,
+            effort_given: "medium",
+            feature: "forge",
+          });
+        } else {
+          setLastTokenUsage(null);
+        }
       } else {
-        // Fallback estimated if no usage returned
-        const payloadSize = JSON.stringify(data.suggestions || {}).length;
-        setLastTokenUsage({
-          prompt_tokens: Math.round(payloadSize / 4.1),
-          completion_tokens: Math.round(payloadSize / 4.1),
-          total_tokens: Math.round(payloadSize * 2 / 4.1),
-          effort_given: data.resolvedEffort || config?.effortLevel || "medium",
-          feature: "forge",
+        const data = await generateChat({
+          streamMetadata,
+          visualContext: visualContextTags.join(" "),
+          screenshot: visualSnapshotUrl || undefined,
+          recentChatLog: formatChatLog(chatLog),
+          audioTranscript,
+          longTermContext: longTermMemory || [
+            ...pinnedMemories.filter(m => m.id !== goldenMemoryId).map(m => m.label),
+            ...pinnedMemories.filter(m => m.id === goldenMemoryId).map(m => `[GOLDEN MEMORY — PRIORITIZE THIS]: ${m.label}`),
+          ].join("\n"),
+          config,
+          activeProvider: getActiveProvider(),
+          r34lEnabled: useAppStore.getState().r34lEnabled,
+          r34lContext: resolveCurrentR34lAdaptation().promptBlock,
+          botUsername: platform === "kick" ? getKickSession()?.username : getJoystickSession()?.username,
+          memoryContext,
+          availableEmotes: useAppStore.getState().emoteAwarenessEnabled
+            ? getAvailableEmoteNames(streamMetadata?.channelName || "", 50)
+            : undefined,
+          botIdentityMode: useAppStore.getState().botIdentityMode,
+          botIdentityStory: useAppStore.getState().botIdentityStory,
+          firstMessageMode,
+          count: forceCount ?? (useAppStore.getState().hasForgedOnce ? undefined : 2),
+        });
+
+        if (data.tokenUsage) {
+          setLastTokenUsage({
+            prompt_tokens: data.tokenUsage.prompt_tokens,
+            completion_tokens: data.tokenUsage.completion_tokens,
+            total_tokens: data.tokenUsage.total_tokens,
+            effort_given: data.resolvedEffort || config?.effortLevel || "medium",
+            feature: "forge",
+          });
+        } else {
+          const payloadSize = JSON.stringify(data.suggestions || {}).length;
+          setLastTokenUsage({
+            prompt_tokens: Math.round(payloadSize / 4.1),
+            completion_tokens: Math.round(payloadSize / 4.1),
+            total_tokens: Math.round(payloadSize * 2 / 4.1),
+            effort_given: data.resolvedEffort || config?.effortLevel || "medium",
+            feature: "forge",
+          });
+        }
+
+        rankedVariants = rankVariants(data.suggestions || [], {
+          config,
+          recentSentMessages: useAppStore.getState().sentMessages.map(m => m.message).slice(-20),
         });
       }
-
-      const rankedVariants = rankVariants(data.suggestions || [], {
-        config,
-        recentSentMessages: useAppStore.getState().sentMessages.map(m => m.message).slice(-20),
-      });
       if (rankedVariants.length === 0) {
         throw new Error("Forge produced no usable variants. Try again or lower the effort level.");
       }
