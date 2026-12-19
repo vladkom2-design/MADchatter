@@ -24,6 +24,8 @@ function makeContext(overrides: {
   liveStream?: boolean;
   withTranscript?: boolean;
   memoryContext?: string;
+  awarenessEnabled?: boolean;
+  recentChat?: ChannelContext['recentChat'];
 } = {}): ChannelContext {
   const message = {
     eventId: '00000000-0000-4000-8000-000000000001',
@@ -91,12 +93,12 @@ function makeContext(overrides: {
     participation: {
       profile: 'standard',
       manualMode: overrides.manualMode ?? 'auto',
-      awarenessEnabled: true,
+      awarenessEnabled: overrides.awarenessEnabled ?? true,
       globalStop: overrides.globalStop ?? false,
       streamCompanionLimits: null,
     },
     ai: { enabled: overrides.aiEnabled ?? true },
-    recentChat: [message],
+    recentChat: overrides.recentChat ?? [message],
     ...(overrides.withTranscript ? {
       streamMedia: {
         transcript: [{
@@ -241,6 +243,57 @@ function makeTranscriptContext(overrides: {
     },
   };
 }
+
+function withBusyHumanConversation(base: ChannelContext, directlyAddressed = false): ChannelContext {
+  const current = base.event.currentMessage!;
+  const currentMessage = directlyAddressed ? { ...current, text: '@madchatter what do you think?' } : current;
+  const prior = [
+    { ...current, eventId: 'busy-1', messageId: 'busy-1', userId: 'viewer-a', login: 'viewer-a',
+      role: 'viewer' as const, text: 'First thought', timestamp: '2026-11-28T18:59:48.000Z' },
+    { ...current, eventId: 'busy-2', messageId: 'busy-2', userId: 'viewer-b', login: 'viewer-b',
+      role: 'viewer' as const, text: 'I agree', timestamp: '2026-11-28T18:59:52.000Z' },
+    { ...current, eventId: 'busy-3', messageId: 'busy-3', userId: 'viewer-a', login: 'viewer-a',
+      role: 'viewer' as const, text: 'Exactly', timestamp: '2026-11-28T18:59:56.000Z' },
+  ];
+  return {
+    ...base,
+    event: { ...base.event, currentMessage },
+    recentChat: [...prior, currentMessage],
+  };
+}
+
+test('active human conversation stops before paid generation and direct address bypasses the restraint', async () => {
+  const crowded = withBusyHumanConversation(makeContext());
+  const { gateway, requests } = makeGateway([decision()]);
+  const restrained = await new ChannelDecisionGenerationPipeline(
+    gateway.decisionModel, gateway.generationGateway,
+  ).process(crowded);
+
+  assert.equal(restrained.status, 'skipped');
+  assert.equal(restrained.source, 'policy');
+  assert.equal(restrained.skipReason, 'active_human_conversation');
+  assert.deepEqual(requests.map((request) => request.role), ['decision']);
+
+  const directlyAddressed = withBusyHumanConversation(makeContext(), true);
+  const bypass = makeGateway([decision(), generation()]);
+  const allowed = await new ChannelDecisionGenerationPipeline(
+    bypass.gateway.decisionModel, bypass.gateway.generationGateway,
+  ).process(directlyAddressed);
+
+  assert.equal(allowed.generation.status, 'generated');
+  assert.deepEqual(bypass.requests.map((request) => request.role), ['decision', 'generation']);
+});
+
+test('disabled participation awareness does not suppress an otherwise eligible busy-chat contribution', async () => {
+  const crowded = withBusyHumanConversation(makeContext({ awarenessEnabled: false }));
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const result = await new ChannelDecisionGenerationPipeline(
+    gateway.decisionModel, gateway.generationGateway,
+  ).process(crowded);
+
+  assert.equal(result.generation.status, 'generated');
+  assert.deepEqual(requests.map((request) => request.role), ['decision', 'generation']);
+});
 
 test('transcript-only opportunity uses the existing local decision then paid generation pipeline', async () => {
   const context = makeTranscriptContext();
