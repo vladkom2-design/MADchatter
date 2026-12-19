@@ -142,8 +142,8 @@ export class ChannelDecisionOutboxConsumer {
       visionEnabled: options.visionEnabled === true,
       allowTextOnlyDegradedMode: options.allowTextOnlyDegradedMode === true,
       requireCostReservation: options.requireCostReservation === true,
-      costBudgetRepository: options.costBudgetRepository,
-      generationPricing: options.generationPricing,
+      ...(options.costBudgetRepository ? { costBudgetRepository: options.costBudgetRepository } : {}),
+      ...(options.generationPricing ? { generationPricing: options.generationPricing } : {}),
       ...(options.streamMediaProvider ? {
         captureFrame: (context, signal) => {
           const streamId = context.streamMetadata.availability === 'live'
