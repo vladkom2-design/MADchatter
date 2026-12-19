@@ -722,6 +722,121 @@ export function TheForge() {
 
       {/* Main Content Area */}
       <div ref={forgeContainerRef} className="flex-1 w-full max-w-6xl p-4 overflow-y-auto overflow-x-hidden z-10 flex flex-col justify-center">
+        {platform === "twitch" && (
+          <section className="mb-3 rounded-xl border border-white/[0.08] bg-[#101116]/85 p-3 backdrop-blur">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-black uppercase tracking-widest text-gray-300">Server Forge history</div>
+                <div className="mt-0.5 text-[10px] text-gray-600">Сохранённые операции можно открыть после перезагрузки. Восстановление не создаёт новый платный запрос.</div>
+              </div>
+              <button
+                type="button"
+                disabled={serverOperationsLoading}
+                onClick={() => void refreshServerOperationHistory()}
+                className="shrink-0 rounded-lg border border-white/10 px-2.5 py-1.5 text-[10px] font-semibold text-gray-400 hover:bg-white/5 disabled:opacity-40"
+              >
+                {serverOperationsLoading ? "Загрузка…" : "Обновить"}
+              </button>
+            </div>
+
+            {serverOperationsError && (
+              <div className="mt-2 rounded-lg border border-amber-400/15 bg-amber-400/[0.04] px-2.5 py-2 text-[10px] text-amber-200/80">
+                {serverOperationsError}
+              </div>
+            )}
+
+            {serverOperations.length > 0 ? (
+              <div className="mt-2 space-y-1.5">
+                {serverOperations.slice(0, 5).map((operation) => {
+                  const active = operation.status === "queued" || operation.status === "running" ||
+                    operation.status === "cancel_requested";
+                  const statusLabel: Record<ServerAIOperation["status"], string> = {
+                    queued: "в очереди",
+                    running: "выполняется",
+                    cancel_requested: "отмена запрошена",
+                    succeeded: "готово",
+                    failed: "ошибка",
+                    cancelled: "отменено",
+                    indeterminate: "результат неизвестен",
+                  };
+                  const busy = serverOperationBusyId === operation.id;
+                  return (
+                    <div key={operation.id} className="flex flex-col gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="text-[10px] font-bold text-gray-200">
+                            {operation.operationType === "forge.refine" ? "Refine" : "Forge"}
+                          </span>
+                          <span className={cn(
+                            "rounded border px-1.5 py-0.5 text-[9px] font-semibold",
+                            operation.status === "succeeded" ? "border-emerald-400/20 text-emerald-200" :
+                              operation.status === "failed" || operation.status === "indeterminate" ? "border-amber-400/20 text-amber-200" :
+                                "border-white/10 text-gray-400",
+                          )}>
+                            {statusLabel[operation.status]}
+                          </span>
+                          {operation.provider && (
+                            <span className="text-[9px] text-gray-600">
+                              {operation.provider.name}{operation.provider.model ? ` · ${operation.provider.model}` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-[9px] text-gray-600">
+                          {new Date(operation.createdAt).toLocaleString()}
+                          {operation.usage?.inputTokens !== null && operation.usage?.inputTokens !== undefined
+                            ? ` · ${operation.usage.inputTokens + (operation.usage.outputTokens ?? 0)} tokens`
+                            : ""}
+                        </div>
+                        {operation.status === "indeterminate" && (
+                          <div className="mt-1 text-[9px] leading-relaxed text-amber-200/70">
+                            Не повторяйте этот запрос автоматически: платный provider request мог выполниться.
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {operation.status === "succeeded" && (
+                          <button
+                            type="button"
+                            onClick={() => restoreServerOperation(operation)}
+                            className="rounded-lg border border-emerald-400/20 bg-emerald-400/[0.06] px-2.5 py-1.5 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-400/[0.12]"
+                          >
+                            Восстановить
+                          </button>
+                        )}
+                        {active && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void continueServerOperation(operation.id)}
+                              className="rounded-lg border border-cyan-400/20 px-2.5 py-1.5 text-[10px] font-semibold text-cyan-100 hover:bg-cyan-400/[0.08] disabled:opacity-40"
+                            >
+                              {busy ? "Отслеживаем…" : "Продолжить"}
+                            </button>
+                            {operation.status !== "cancel_requested" && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void cancelServerOperation(operation.id)}
+                                className="rounded-lg border border-red-400/15 px-2.5 py-1.5 text-[10px] font-semibold text-red-200/80 hover:bg-red-400/[0.06] disabled:opacity-40"
+                              >
+                                Отменить
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-2 text-[10px] text-gray-600">
+                {serverOperationsLoading ? "Загружаем историю…" : "Серверных Forge-операций пока нет."}
+              </div>
+            )}
+          </section>
+        )}
         {variants.length > 0 ? (
           <motion.div
             ref={forgeGroupRef}
