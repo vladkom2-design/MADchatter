@@ -903,6 +903,7 @@ export const channelDecisionCostReservations = pgTable('channel_decision_cost_re
   sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
   leaseOwner: text('lease_owner').notNull(),
   directlyAddressed: boolean('directly_addressed').notNull().default(false),
+  visionRequired: boolean('vision_required').notNull().default(false),
   monthStart: date('month_start', { mode: 'string' }).notNull(),
   provider: text('provider').$type<'openai' | 'openai-compatible' | 'gemini' | 'anthropic'>().notNull(),
   model: text('model').notNull(),
