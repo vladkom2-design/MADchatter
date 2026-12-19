@@ -29,6 +29,7 @@ import {
   listServerAIOperations,
   waitForServerAIOperation,
   type ServerAIOperation,
+  type ServerAIOperationContextMode,
 } from "../lib/serverAiOperations";
 import {
   Flame,
@@ -91,7 +92,10 @@ export function TheForge() {
     providerConfigured: false,
     budgetConfigured: false,
     rateCardAvailable: false,
+    visionCapable: false,
+    mediaStatus: "offline",
   });
+  const [forgeContextMode, setForgeContextMode] = useState<ServerAIOperationContextMode>("recent_chat");
   const [serverOperations, setServerOperations] = useState<ServerAIOperation[]>([]);
   const [serverOperationsLoading, setServerOperationsLoading] = useState(false);
   const [serverOperationsError, setServerOperationsError] = useState<string | null>(null);
@@ -123,6 +127,8 @@ export function TheForge() {
           providerConfigured: false,
           budgetConfigured: false,
           rateCardAvailable: false,
+          visionCapable: false,
+          mediaStatus: "offline",
         });
         return;
       }
@@ -140,6 +146,8 @@ export function TheForge() {
           providerConfigured: provider.configured,
           budgetConfigured: budget.configured,
           rateCardAvailable: budget.rateCardAvailable,
+          visionCapable: provider.capabilities.vision,
+          mediaStatus: applicationState.session?.mediaStatus ?? "offline",
         });
       }).catch(() => {
         if (disposed || generation !== requestGeneration) return;
@@ -149,6 +157,8 @@ export function TheForge() {
           providerConfigured: false,
           budgetConfigured: false,
           rateCardAvailable: false,
+          visionCapable: false,
+          mediaStatus: "offline",
         });
       });
     };
@@ -186,6 +196,12 @@ export function TheForge() {
     return () => { disposed = true; };
   }, [platform, authTick, streamMetadata?.channelName]);
 
+  useEffect(() => {
+    if (!serverReadiness.visionCapable && forgeContextMode === "live_stream") {
+      setForgeContextMode("recent_chat");
+    }
+  }, [serverReadiness.visionCapable, forgeContextMode]);
+
   const setupStatus = useMemo(() => {
     const loggedIn = platform === "kick" ? !!getKickSession() : platform === "joystick" ? !!getJoystickSession() : !!getServerTwitchIdentity();
     const loginUsername = platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getServerTwitchIdentity()?.username;
@@ -205,6 +221,8 @@ export function TheForge() {
       sessionAvailable: serverReadiness.sessionAvailable,
       budgetConfigured: serverReadiness.budgetConfigured,
       rateCardAvailable: serverReadiness.rateCardAvailable,
+      visionCapable: serverReadiness.visionCapable,
+      mediaStatus: serverReadiness.mediaStatus,
       readinessLoading: serverReadiness.loading,
     };
   }, [platform, streamMetadata?.channelName, streamCaptureActive, authTick, interfaceMode, serverReadiness]);
