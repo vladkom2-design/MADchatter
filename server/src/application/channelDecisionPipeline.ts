@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ChannelContext } from './channelContextAssembler.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
-import type { ChannelDecisionCostBudgetReservation, ChannelDecisionPricingRequest } from './channelDecisionCostBudgetRepository.js';
+import type { ChannelDecisionCostReservation, ChannelDecisionPricingRequest } from './channelDecisionCostBudgetRepository.js';
 import type { PostgresChannelDecisionCostBudgetRepository } from './channelDecisionCostBudgetRepository.js';
 import { ChannelDecisionCostError } from './channelDecisionCostBudgetRepository.js';
 import type {
@@ -456,7 +456,7 @@ export class ChannelDecisionGenerationPipeline {
     const inputTokenCeiling = Math.max(1,
       Math.ceil((Buffer.byteLength(generationSystem, 'utf8') + Buffer.byteLength(generationUser, 'utf8')) / 4) +
       (frameMayBeAttached ? 16_384 : 0));
-    let reservation: ChannelDecisionCostBudgetReservation | null = null;
+    let reservation: ChannelDecisionCostReservation | null = null;
     let providerCallStarted = false;
 
     try {
