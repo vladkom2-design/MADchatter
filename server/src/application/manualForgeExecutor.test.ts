@@ -168,6 +168,7 @@ test('live Manual Forge reserves image-aware budget before capturing one server 
     dataBase64: 'AAECAwQ=',
   };
   let receivedImage: unknown = null;
+  let receivedPrompt = '';
   let reservedInputCeiling = 0;
   let reservedOutputCeiling = 0;
   const executor = createManualForgeExecutor({
@@ -195,11 +196,18 @@ test('live Manual Forge reserves image-aware budget before capturing one server 
       getSnapshot: () => ({ state: 'active', streamId: 'live-stream-1' }),
       getTranscript: async () => {
         calls.push('transcript');
-        return [{
-          text: 'Сейчас попробуем пройти этот момент.',
-          startedAt: '2026-12-11T00:00:00.000Z',
-          endedAt: '2026-12-11T00:00:03.000Z',
-        }];
+        return [
+          {
+            text: 'Устаревший фрагмент, не относящийся к текущему кадру.',
+            startedAt: new Date(Date.now() - 600_000).toISOString(),
+            endedAt: new Date(Date.now() - 590_000).toISOString(),
+          },
+          {
+            text: 'Сейчас попробуем пройти этот момент.',
+            startedAt: new Date(Date.now() - 3_000).toISOString(),
+            endedAt: new Date().toISOString(),
+          },
+        ];
       },
       captureFrame: async () => {
         calls.push('frame');
@@ -207,9 +215,10 @@ test('live Manual Forge reserves image-aware budget before capturing one server 
       },
     },
     createGateway: () => ({
-      generate: async (request: { image?: unknown }) => {
+      generate: async (request: { image?: unknown; messages: Array<{ content: string }> }) => {
         calls.push('provider');
         receivedImage = request.image;
+        receivedPrompt = request.messages[0]?.content ?? '';
         return {
           json: { candidates: ['Реакция на происходящее'] },
           text: '{"candidates":["Реакция на происходящее"]}',
@@ -231,6 +240,8 @@ test('live Manual Forge reserves image-aware budget before capturing one server 
   assert.deepEqual(result.result, { candidates: ['Реакция на происходящее'] });
   assert.deepEqual(calls, ['transcript', 'reserve', 'frame', 'marker', 'provider', 'settle']);
   assert.deepEqual(receivedImage, frame);
+  assert.match(receivedPrompt, /Сейчас попробуем пройти этот момент/);
+  assert.doesNotMatch(receivedPrompt, /Устаревший фрагмент/);
   assert.ok(reservedInputCeiling >= 16_384);
   assert.equal(reservedOutputCeiling, 1_024);
 });
