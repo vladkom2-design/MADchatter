@@ -19,6 +19,7 @@ import { PostgresDurableMemoryDomainRepository } from './durableMemoryDomainRepo
 import { DurableMemoryRetrievalService } from './durableMemoryRetrieval.js';
 
 const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
+const TRANSCRIPT_EVENT_TYPE = 'twitch.stream.transcript.finalized';
 const CONSUMER_NAME = 'madchatter:channel-decision:v1';
 const DEFAULT_MAX_EVENT_AGE_MS = 120_000;
 
@@ -73,9 +74,14 @@ function safeWorkerId(value: string): string {
 
 function generationMatches(event: OutboxDispatchEvent, session: RuntimeSessionIdentity): boolean {
   if (event.aggregateType !== 'channel_session' || event.aggregateId !== session.id ||
-      event.eventType !== CHAT_EVENT_TYPE || !isRecord(event.payload)) return false;
-  return event.payload.sessionId === session.id &&
-    Number(event.payload.generation) === session.generation;
+      (event.eventType !== CHAT_EVENT_TYPE && event.eventType !== TRANSCRIPT_EVENT_TYPE) ||
+      !isRecord(event.payload)) return false;
+  if (event.payload.sessionId !== session.id ||
+      Number(event.payload.generation) !== session.generation) return false;
+  if (event.eventType === CHAT_EVENT_TYPE) return isRecord(event.payload.message);
+  const segment = event.payload.segment;
+  return typeof event.payload.streamId === 'string' && isRecord(segment) &&
+    typeof segment.id === 'string' && typeof segment.text === 'string';
 }
 
 /**
@@ -114,7 +120,7 @@ export class ChannelDecisionOutboxConsumer {
       workerId,
       aggregateId: options.session.id,
       maxEventAgeMs: this.maxEventAgeMs,
-      eventTypes: [CHAT_EVENT_TYPE],
+      eventTypes: [CHAT_EVENT_TYPE, TRANSCRIPT_EVENT_TYPE],
       batchSize: options.batchSize ?? 1,
       leaseMs: options.leaseMs ?? 240_000,
       maxAttempts: 5,
@@ -251,7 +257,7 @@ export class ChannelDecisionOutboxConsumer {
     if (context.ai.enabled && this.options.decisionModel.isConfigured && this.options.generationGateway.isConfigured &&
         context.bot.authorizationStatus === 'active' &&
         context.session.chatStatus === 'connected' && !context.participation.globalStop &&
-        context.event.currentMessage.role !== 'bot') {
+        context.event.currentMessage?.role !== 'bot') {
       const retrieval = await this.memoryRetrieval.retrieve(context.ownerId, context.channel.id, {
         recentMessages: context.recentChat
           .filter((message) => message.role !== 'bot')
