@@ -289,6 +289,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
              JOIN app_users AS owner ON owner.id = account.owner_id
              JOIN channels AS channel ON channel.id = reservation.channel_id AND channel.id = session.channel_id
              JOIN owner_generation_provider_configs AS config ON config.owner_id = reservation.owner_id
+             JOIN ai_model_rate_cards AS rate ON rate.provider = reservation.provider AND rate.model = reservation.model AND rate.active = TRUE
              JOIN channel_settings AS settings ON settings.channel_id = channel.id
             WHERE reservation.id = $1 AND reservation.decision_id = $2
               AND reservation.owner_id = $3 AND reservation.channel_id = $4
@@ -306,7 +307,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
               AND (COALESCE(settings.participation_config->>'manualMode',
                             settings.participation_config->>'participationManualMode', 'auto') = 'auto'
                    OR reservation.directly_addressed = TRUE)
-            FOR UPDATE OF reservation, decision, session, account, owner, settings`,
+            FOR UPDATE OF reservation, decision, session, account, owner, channel, config, rate, settings`,
           [reservation.id, reservation.decisionId, reservation.ownerId, reservation.channelId],
         );
         if (!current.rows[0]) return false;
@@ -358,9 +359,13 @@ export class PostgresChannelDecisionCostBudgetRepository {
          FROM channel_decision_cost_reservations AS reservation
          JOIN channel_decisions AS decision ON decision.id = reservation.decision_id
          JOIN channel_sessions AS session ON session.id = reservation.channel_session_id
+         JOIN twitch_accounts AS account ON account.id = session.twitch_account_id AND account.owner_id = reservation.owner_id
+         JOIN app_users AS owner ON owner.id = account.owner_id
         WHERE reservation.status = 'reserved'
           AND (decision.status <> 'evaluating' OR decision.lease_until <= clock_timestamp()
-               OR session.lease_until <= clock_timestamp() OR session.generation <> reservation.session_generation)
+               OR session.lease_until <= clock_timestamp() OR session.generation <> reservation.session_generation
+               OR session.desired_state <> 'running' OR session.runtime_status <> 'running' OR session.chat_status <> 'connected'
+               OR account.auth_status <> 'active' OR account.revoked_at IS NOT NULL OR owner.status <> 'active')
         ORDER BY reservation.created_at ASC LIMIT $1`,
       [limit],
     );
