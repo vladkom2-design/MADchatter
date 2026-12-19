@@ -272,7 +272,7 @@ test('active human conversation stops before paid generation and direct address 
   assert.equal(restrained.status, 'skipped');
   assert.equal(restrained.source, 'policy');
   assert.equal(restrained.skipReason, 'active_human_conversation');
-  assert.deepEqual(requests.map((request) => request.role), ['decision']);
+  assert.deepEqual(requests, [], 'busy-chat admission must run before local inference and paid generation');
 
   const directlyAddressed = withBusyHumanConversation(makeContext(), true);
   const bypass = makeGateway([decision(), generation()]);
