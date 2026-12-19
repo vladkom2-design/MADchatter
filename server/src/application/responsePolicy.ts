@@ -15,7 +15,9 @@ export type ResponsePolicyReason =
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
   | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost'
   | 'channel_ai_disabled' | 'provider_disabled' | 'decision_runtime_disabled'
-  | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode';
+  | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode'
+  | 'cost_budget_not_configured' | 'cost_budget_exceeded' | 'cost_rate_card_missing'
+  | 'cost_budget_unavailable' | 'cost_budget_claim_unavailable';
 
 export type ResponsePolicyEvaluation =
   | { status: 'suppressed'; reasonCode: ResponsePolicyReason; action: string; confidence: number }
@@ -158,6 +160,11 @@ export function evaluateResponsePolicy(
   if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'decision_runtime_disabled') return suppressed('decision_runtime_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'vision_frame_unavailable') return suppressed('vision_frame_unavailable', result);
+  if (result.status === 'skipped' && result.skipReason === 'cost_budget_not_configured') return suppressed('cost_budget_not_configured', result);
+  if (result.status === 'skipped' && result.skipReason === 'cost_budget_exceeded') return suppressed('cost_budget_exceeded', result);
+  if (result.status === 'skipped' && result.skipReason === 'cost_rate_card_missing') return suppressed('cost_rate_card_missing', result);
+  if (result.status === 'skipped' && result.skipReason === 'cost_budget_claim_unavailable') return suppressed('cost_budget_claim_unavailable', result);
+  if (result.status === 'skipped' && result.skipReason === 'cost_budget_unavailable') return suppressed('cost_budget_unavailable', result);
   if (result.status !== 'completed' || result.source !== 'model') return suppressed('pipeline_skipped', result);
   if (result.decision.action === 'deliberate_silence') return suppressed('deliberate_silence', result);
   if (!Number.isFinite(result.decision.confidence) || result.decision.confidence < (config.minimumConfidence ?? DEFAULT_RESPONSE_MINIMUM_CONFIDENCE)) {
@@ -704,7 +711,10 @@ export class ResponsePolicyApplicationService {
     if (claim.status !== 'claimed') return { status: 'not_claimed', claim };
 
     try {
-      const pipeline = await this.pipeline.process(context, signal);
+      const pipeline = await this.pipeline.process(context, signal, {
+        decisionId: claim.decisionId,
+        workerId,
+      });
       const persistence = await this.decisions.completeEvaluation({
         context, result: pipeline, workerId,
       });
