@@ -22,7 +22,7 @@ export interface ForgeSuggestion {
   profile: 'hype' | 'analyst' | 'gremlin' | 'translator' | string;
   message: string;
   why_it_fits?: string;
-  confidence: number;
+  confidence?: number;
   tone?: string;
   best?: boolean;
 }
