@@ -865,6 +865,58 @@ export function TheForge() {
             )}
           </section>
         )}
+        {platform === "twitch" && setupStatus.complete && (
+          <section className="mb-3 rounded-xl border border-white/[0.08] bg-[#101116]/85 p-3 backdrop-blur">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-widest text-gray-300">Контекст Forge</div>
+                <div className="mt-0.5 text-[10px] text-gray-600">Сервер собирает чат, память и media evidence. Браузер ничего не захватывает.</div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={forgeContextMode === "recent_chat"}
+                  onClick={() => setForgeContextMode("recent_chat")}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-[10px] font-bold transition-colors",
+                    forgeContextMode === "recent_chat"
+                      ? "border-cyan-400/30 bg-cyan-400/[0.1] text-cyan-100"
+                      : "border-white/10 text-gray-400 hover:bg-white/5",
+                  )}
+                >
+                  Чат
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={forgeContextMode === "live_stream"}
+                  disabled={!serverReadiness.visionCapable}
+                  onClick={() => setForgeContextMode("live_stream")}
+                  title={!serverReadiness.visionCapable ? "Сначала настройте серверный provider с Vision capability." : "Использовать серверный transcript и один актуальный кадр эфира."}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-[10px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                    forgeContextMode === "live_stream"
+                      ? "border-violet-400/30 bg-violet-400/[0.1] text-violet-100"
+                      : "border-white/10 text-gray-400 hover:bg-white/5",
+                  )}
+                >
+                  Live stream
+                </button>
+              </div>
+            </div>
+            {forgeContextMode === "live_stream" ? (
+              <div className="mt-2 rounded-lg border border-violet-400/15 bg-violet-400/[0.04] px-2.5 py-2 text-[10px] leading-relaxed text-violet-100/80">
+                Используется свежая транскрибация речи и один кадр собственного Twitch-эфира. Для запроса необходимы глобальный
+                <code className="mx-1">AI_VISION_ENABLED=true</code>, включённый оператором media opt-in, активный Media Worker
+                и текущая live-сессия. Dashboard не включает эти настройки; сервер проверяет их повторно и блокирует запрос,
+                если хотя бы один gate не выполнен. Media status: <strong>{serverReadiness.mediaStatus}</strong>.
+              </div>
+            ) : (
+              <div className="mt-2 text-[10px] text-gray-600">
+                Только серверная история чата и сохранённая память канала; без screenshot и live transcript.
+              </div>
+            )}
+          </section>
+        )}
         {variants.length > 0 ? (
           <motion.div
             ref={forgeGroupRef}
