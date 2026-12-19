@@ -472,6 +472,14 @@ export class ResponseDecisionRepository {
                 AND shadow_decision.reason_code = 'shadow_mode'
                 AND shadow_decision.decision_payload->>'wouldSend' = 'true'
              UNION ALL
+             SELECT COALESCE(manual_send.sent_at, manual_send.dispatch_started_at) AS created_at
+               FROM twitch_chat_send_queue AS manual_send
+              WHERE manual_send.channel_session_id = $1
+                AND manual_send.session_generation = $2
+                AND manual_send.source_type = 'manual'
+                AND manual_send.status IN ('dispatching', 'sent', 'unknown')
+                AND COALESCE(manual_send.sent_at, manual_send.dispatch_started_at) IS NOT NULL
+             UNION ALL
              SELECT pending_decision.created_at
                FROM channel_decisions AS pending_decision
               WHERE pending_decision.channel_session_id = $1
@@ -632,6 +640,15 @@ export class ResponseDecisionRepository {
               AND shadow_decision.session_generation = $2
               AND shadow_decision.reason_code = 'shadow_mode'
               AND shadow_decision.decision_payload->>'wouldSend' = 'true'
+            UNION ALL
+            SELECT COALESCE(manual_send.sent_at, manual_send.dispatch_started_at) AS created_at,
+                   'manual'::text AS action
+              FROM twitch_chat_send_queue AS manual_send
+             WHERE manual_send.channel_session_id = $1
+               AND manual_send.session_generation = $2
+               AND manual_send.source_type = 'manual'
+               AND manual_send.status IN ('dispatching', 'sent', 'unknown')
+               AND COALESCE(manual_send.sent_at, manual_send.dispatch_started_at) IS NOT NULL
          )
          SELECT
            COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,

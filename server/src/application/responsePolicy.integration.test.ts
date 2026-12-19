@@ -122,15 +122,59 @@ async function insertEvent(index: number): Promise<string> {
   return id;
 }
 
+async function insertManualSendActivity(status: 'dispatching' | 'sent' | 'unknown'): Promise<string> {
+  const botUserId = 'bot-' + suffix;
+  const sourceId = randomUUID();
+  const claimToken = randomUUID();
+  const lane = await pool.query<{ last_sequence: string }>(
+    `INSERT INTO twitch_chat_send_lanes (bot_user_id, last_sequence)
+     VALUES ($1, 1)
+     ON CONFLICT (bot_user_id)
+     DO UPDATE SET last_sequence = twitch_chat_send_lanes.last_sequence + 1
+     RETURNING last_sequence::text AS last_sequence`,
+    [botUserId],
+  );
+  const sequenceNumber = lane.rows[0]?.last_sequence;
+  if (!sequenceNumber) throw new Error('Manual pacing fixture could not reserve a send sequence');
+  await pool.query(
+    `INSERT INTO twitch_chat_send_queue (
+       bot_user_id, broadcaster_user_id, channel_session_id, session_generation,
+       sequence_number, source_type, source_id, message, status, attempt_count,
+       lease_owner, claim_token, lease_epoch, lease_until, dispatch_started_at,
+       twitch_message_id, sent_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, 'manual', $6, 'Manual Forge pacing fixture', $7, 1,
+       CASE WHEN $7 = 'dispatching' THEN 'manual-fixture' ELSE NULL END,
+       CASE WHEN $7 = 'dispatching' THEN $8::uuid ELSE NULL END,
+       CASE WHEN $7 = 'dispatching' THEN 1 ELSE 0 END,
+       CASE WHEN $7 = 'dispatching' THEN NOW() + INTERVAL '1 minute' ELSE NULL END,
+       NOW() - INTERVAL '1 second',
+       CASE WHEN $7 = 'sent' THEN 'manual-' || $6::text ELSE NULL END,
+       CASE WHEN $7 = 'sent' THEN NOW() - INTERVAL '1 second' ELSE NULL END
+     )`,
+    [botUserId, 'broadcaster-' + suffix, sessionId, sessionGeneration,
+      sequenceNumber, sourceId, status, claimToken],
+  );
+  return sourceId;
+}
+
+async function deleteManualSendActivity(sourceId: string): Promise<void> {
+  await pool.query(
+    `DELETE FROM twitch_chat_send_queue
+      WHERE bot_user_id = $1 AND source_type = 'manual' AND source_id = $2`,
+    ['bot-' + suffix, sourceId],
+  );
+}
+
 async function beginAndComplete(
   repository: ResponseDecisionRepository,
   index: number,
   message: string,
 ): Promise<{ context: ChannelContext; decisionId: string; intentId: string | null }> {
   // Most repository assertions below exercise idempotency, STOP and dispatch,
-  // not cooldown. Keep those scenarios outside the default 15-second pacing window.
+  // not response pacing. Keep those scenarios outside the 10-minute rolling window.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -266,7 +310,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(sentRow.rows[0]?.twitch_message_id, 'twitch-message-1');
 
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes'
       WHERE id = $1`,
     [firstCompletion.intentId],
   );
@@ -344,7 +388,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   // Keep the following lease-recovery assertions independent from the response
   // cooldown: the unknown send still counts as activity, but is aged for this fixture.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds' WHERE id = $1`,
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes' WHERE id = $1`,
     [uncertain.intentId],
   );
 
@@ -396,7 +440,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
   // This scenario tests mid-flight opt-out, not response pacing.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -427,7 +471,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
 
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -450,7 +494,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     [channelId],
   );
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '11 minutes'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -588,8 +632,8 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(budgetDecision.rows[0]?.status, 'suppressed');
   assert.equal(budgetDecision.rows[0]?.reason_code, 'evaluation_rate_limit');
 
-  // Response pacing is also applied at claim time: a recent durable response
-  // must prevent the local decision pipeline and paid generation from starting.
+  // Manual Forge uses the same durable send lane. Sent, in-flight and ambiguous
+  // handoffs all count as activity; queued/dropped/cancelled manual commands do not.
   const pacingWorkerId = 'pacing-application-' + suffix;
   const pacingRepository = new ResponseDecisionRepository(pool, {
     workerId: pacingWorkerId,
@@ -597,8 +641,6 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     messagesPerTenMinutes: 8,
     messagesPerHour: 30,
   });
-  const pacingEventId = await insertEvent(100);
-  const pacingContext = contextFor(pacingEventId, 100);
   let pipelineCalls = 0;
   const noCallPipeline = {
     async process() {
@@ -609,26 +651,55 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   const pacedApplication = new ResponsePolicyApplicationService(
     pacingRepository, noCallPipeline, pacingWorkerId,
   );
-  const pacingResult = await pacedApplication.process(pacingContext);
-  assert.equal(pacingResult.status, 'not_claimed');
-  if (pacingResult.status === 'not_claimed') {
-    assert.deepEqual(pacingResult.claim, { status: 'suppressed', reasonCode: 'rate_limit' });
+
+  const manualPreflightEventIds: string[] = [];
+  for (const [index, status] of (['sent', 'dispatching', 'unknown'] as const).entries()) {
+    const manualSourceId = await insertManualSendActivity(status);
+    const pacingEventId = await insertEvent(100 + index);
+    manualPreflightEventIds.push(pacingEventId);
+    const pacingContext = contextFor(pacingEventId, 100 + index);
+    const pacingResult = await pacedApplication.process(pacingContext);
+    assert.equal(pacingResult.status, 'not_claimed', `manual ${status} activity must be pre-admission`);
+    if (pacingResult.status === 'not_claimed') {
+      assert.deepEqual(pacingResult.claim, { status: 'suppressed', reasonCode: 'rate_limit' });
+    }
+    await deleteManualSendActivity(manualSourceId);
   }
   assert.equal(pipelineCalls, 0);
-  const pacingDecision = await pool.query<{
+  const manualPreflightRows = await pool.query<{
     status: string;
     reason_code: string;
     provider_called: string;
   }>(
     `SELECT status, reason_code, decision_payload->>'providerCalled' AS provider_called
-       FROM channel_decisions WHERE outbox_event_id = $1`,
-    [pacingEventId],
+       FROM channel_decisions WHERE outbox_event_id = ANY($1::uuid[]) ORDER BY created_at`,
+    [manualPreflightEventIds],
   );
-  assert.equal(pacingDecision.rows[0]?.status, 'suppressed');
-  assert.equal(pacingDecision.rows[0]?.reason_code, 'rate_limit');
-  assert.equal(pacingDecision.rows[0]?.provider_called, 'false');
+  assert.equal(manualPreflightRows.rows.length, 3);
+  assert.ok(manualPreflightRows.rows.every(row =>
+    row.status === 'suppressed' && row.reason_code === 'rate_limit' && row.provider_called === 'false',
+  ));
 
-  
+  // Recheck the final gate: a manual ambiguous handoff can happen after AutoForge
+  // has claimed the chat event but before it creates a durable AI send intent.
+  const finalManualEventId = await insertEvent(110);
+  const finalManualContext = contextFor(finalManualEventId, 110);
+  const finalManualClaim = await pacingRepository.beginEvaluation({
+    eventId: finalManualEventId, sessionId, generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.equal(finalManualClaim.status, 'claimed');
+  const lateManualSourceId = await insertManualSendActivity('unknown');
+  const finalManualResult = await pacingRepository.completeEvaluation({
+    context: finalManualContext,
+    result: pipelineResult(finalManualContext, 'This must not follow a manual response.'),
+  });
+  assert.equal(finalManualResult.status, 'suppressed');
+  if (finalManualResult.status === 'suppressed') {
+    assert.equal(finalManualResult.reasonCode, 'rate_limit');
+  }
+  await deleteManualSendActivity(lateManualSourceId);
+
   // Concurrent chat events serialize on the channel row. Exactly one can reserve
   // the next response slot; the second sees that live evaluation before any model runs.
   await pool.query(
