@@ -74,7 +74,7 @@ function makeGateway(configured = true, candidate = 'That recovery was clean.'):
   };
 }
 
-function message(index: number) {
+function message(index: number, timestamp = new Date().toISOString()) {
   return {
     eventSubMessageId: 'eventsub-' + index + '-' + suffix,
     messageId: index === 1 ? 'message-current-' + suffix : 'message-' + index + '-' + suffix,
@@ -89,8 +89,8 @@ function message(index: number) {
     color: null,
     badges: [],
     messageType: 'text',
-    timestamp: new Date().toISOString(),
-    receivedAt: new Date().toISOString(),
+    timestamp,
+    receivedAt: timestamp,
     reply: null,
     isMe: false,
   };
@@ -111,7 +111,7 @@ async function insertEvent(index: number, options: {
       JSON.stringify({
         sessionId: options.aggregateId ?? sessionId,
         generation: 1,
-        message: message(index),
+        message: message(index, createdAt.toISOString()),
       }),
       createdAt,
     ],
