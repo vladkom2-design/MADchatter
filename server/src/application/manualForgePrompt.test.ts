@@ -8,6 +8,7 @@ import {
   parseManualForgeCandidates,
 } from './manualForgePrompt.js';
 
+// Manual Forge uses the shared ChannelContext v4 contract.
 const context = {
   schemaVersion: 4,
   ownerId: 'owner-private-id',
