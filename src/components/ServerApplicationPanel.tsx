@@ -247,6 +247,7 @@ export function ServerApplicationPanel() {
         timeoutMs: providerForm.timeoutMs,
       });
       setServerProvider(updated);
+      window.dispatchEvent(new CustomEvent("server-ai-settings-updated"));
       setProviderForm((current) => ({ ...current, apiKey: "" }));
       setShowProviderKey(false);
       toast.success("Конфигурация генератора сохранена на сервере. Ключ не возвращается в Dashboard.");
@@ -269,6 +270,7 @@ export function ServerApplicationPanel() {
       const result = await checkServerGenerationProvider();
       const updated = await getServerGenerationProvider();
       setServerProvider(updated);
+      window.dispatchEvent(new CustomEvent("server-ai-settings-updated"));
       if (result.state === "ready") {
         toast.success(`Провайдер отвечает: ${result.provider} · ${result.model}`, { id: toastId });
       } else if (result.state === "not_configured") {
@@ -292,6 +294,7 @@ export function ServerApplicationPanel() {
     try {
       const updated = await deleteServerGenerationProvider();
       setServerProvider(updated);
+      window.dispatchEvent(new CustomEvent("server-ai-settings-updated"));
       setProviderForm((current) => ({ ...current, apiKey: "" }));
       toast.success("Серверная конфигурация генератора удалена.");
     } catch (cause) {
@@ -309,6 +312,7 @@ export function ServerApplicationPanel() {
     try {
       const updated = await updateServerAIBudget(budgetDraft.trim());
       setServerBudget(updated);
+      window.dispatchEvent(new CustomEvent("server-ai-settings-updated"));
       setBudgetDraft(updated.monthlyLimitUsd ?? "");
       toast.success("Месячный AI-бюджет сохранён.");
     } catch (cause) {
