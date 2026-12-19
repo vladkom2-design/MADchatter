@@ -1,11 +1,11 @@
 # MADchatter — полная миграция AI-продукта на сервер
 
-Дата архитектурного/contract уточнения: **2026-12-02**  
+Дата последнего обновления roadmap: **2026-12-19**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
 Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
-Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); selective CI passed on [run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) at commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`; full workflow_dispatch and operational deployment smoke remain pending
+Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); selective CI passed on [run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) at commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`; its deferred live validation is now consolidated into Stage 19. Code branch checkpoint before this documentation update: `5ba1a71bea3269f0a2fbfeaef7fdedbac338c83a` (Stage 13.3 budget reservation work; CI acceptance pending).
 
 **Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 реализовал первый runtime slice: server-local decision model, отдельный paid generation provider и owner-scoped encrypted provider control plane. Product parity не завершён: browser Forge/AutoForge, legacy provider keys, память, Rules и другие продуктовые flows ещё мигрируют.
 
@@ -80,7 +80,7 @@ Stage 9.4 проверяет ownership/fencing и сетевые отказы. �
 
 ## 3. Целевой порядок работ
 
-Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI на commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1` ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)) пройдены (см. [Stage 11 record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)). Полный ручной `workflow_dispatch` и отдельный operational smoke на deployment ещё не выполнены; Stage 11 не повышается до formal accepted до закрытия этих gates. Этапы 12–19 не считаются реализованными только на основании наличия инфраструктурных примитивов.
+Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI на commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1` ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)) пройдены (см. [Stage 11 record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)). Полный ручной `workflow_dispatch` и отдельный operational smoke на deployment ещё не выполнены; Stage 11 не повышается до formal accepted до закрытия этих gates. Этапы 12–20 не считаются реализованными только на основании наличия инфраструктурных примитивов.
 
 | Этап | Результат | Зависимости | Приоритет |
 | --- | --- | --- | --- |
@@ -93,7 +93,8 @@ Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI 
 | **16 — R34L & adaptive learning** | Server-side chat observation, bounded learning, profile lifecycle, feedback provenance, decay и rollback | 12, 14 | P3 |
 | **17 — Independent Stream Companion driver** | Audio/visual opportunities могут запускать server evaluation без chat-event trigger | 14, 16 | P3 |
 | **18 — Frontend cutover & browser AI removal** | Frontend — server client; provider SDK, keys, AI loops и authoritative browser memory удалены; legacy multi-bot/Kick/Joystick paths retired, not ported | 13–17 | P4, выполняется вертикально |
-| **19 — Production rollout & hardening** | Проверенный shadow → controlled active rollout на одном owner-channel, budgets, alerts, rollback и operational acceptance | 11–18 | P5 |
+| **19 — Live Stream & Chat Acceptance** | Live Test Center в frontend, server-backed diagnostics, chat activity timeline, decision-only/shadow/active-pilot сценарии, synthetic CI и отдельный owner-channel live acceptance | 11–18; платный shadow — после принятия Stage 13.3b и настройки rate card/budget | P5 — planned; preparation can run before a live broadcast is available |
+| **20 — Production rollout & hardening** | Проверенный rollout после Stage 19: budgets, alerts, backup/restore, key rotation, rollback и отдельное controlled active rollout approval | 11–19 | P6 |
 
 Параллельная работа допустима, когда у этапов определены стабильные contracts. Например, memory schema и provider configuration могут проектироваться параллельно, но перенос feature нельзя считать принятым без их готовых API и persistence boundaries.
 
@@ -355,18 +356,37 @@ Acceptance:
 - every product feature has server contract + regression tests;
 - old paths deleted only after a successful rollout and data migration; no hidden browser fallback.
 
-### Stage 19 — Production rollout & hardening
+### Stage 19 — Live Stream & Chat Acceptance
+
+**Цель:** подготовить и провести отдельную end-to-end проверку на собственном Twitch-эфире, включая видимую активность в чате. Это отдельный engineering + operational gate, а не новый AI loop и не production rollout.
+
+Основные deliverables:
+- server-backed Live Test Center в Dashboard: Runtime/EventSub/chat/media/decision/provider/budget/sender readiness, Chat Activity timeline, correlation IDs, latencies, counters, safe reason codes и sanitised report;
+- owner/session-scoped test-run API с idempotency, session-generation fencing, resumable event feed и безопасным завершением/отменой;
+- режимы observe (только ingress/chat), decision_only (реальный local inference без frame/paid provider/send), shadow (local decision + платная генерация, но без send intent) и active_pilot (только после отдельного разрешения, с жёстким лимитом и существующей sender policy);
+- проверка обычных сообщений, mention/reply, тишины, burst, duplicate/redelivery, bot echoes, reconnect, media/transcript freshness, provider/budget failures и message visibility через второй Twitch client;
+- синтетические integration/browser tests для всей последовательности; real Twitch, Streamlink, Whisper/provider quality и видимость сообщения остаются отдельными внешними live gates.
+
+Важные ограничения:
+- shadow может расходовать деньги; запуск разрешён только после Stage 13.3b, точной rate card и owner/month budget;
+- decision_only обязан завершаться до frame capture и любой платной/отправляющей части;
+- active_pilot не включается автоматически и не обходит global kill switch, channel opt-in, rate limiter, cooldown или durable sender;
+- если эфир недоступен, engineering preparation можно принять отдельно, но live operational acceptance остаётся deferred/not exercised.
+
+Подробные API, frontend, проверочные сценарии и acceptance gates: [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md).
+
+### Stage 20 — Production rollout & hardening
 
 Задачи:
-- controlled live shadow on one owner channel with a server provider, real token usage and safe decision telemetry;
+- controlled rollout на одном owner channel на основании подтверждённых результатов Stage 19; measurable shadow quality, latency, suppressions, token usage and cost;
 - versioned pricing catalog, per-owner/channel budget, hard stop on exhausted/unpriced spend according to configured policy;
 - staged active rollout on one channel, explicit operator approval and immediate kill switch;
 - alerting for OAuth, EventSub, provider, queue, media, sender unknowns, reconnects and dead letters;
 - PostgreSQL/Redis backup/restore drills, key rotation, schema rollback/forward compatibility, operational runbook;
-- controlled live tests только на собственном Twitch-канале и проверка message visibility acknowledgements; separate evidence from synthetic CI.
+- controlled active delivery checks only on the configured own Twitch channel, using existing sender and explicit message visibility verification; separate evidence from synthetic CI.
 
 Acceptance:
-- measurable shadow quality, latency, suppressions, token usage and cost;
+- Stage 19 live acceptance is complete or explicitly waived by an operator with recorded risk; no synthetic CI is treated as live proof;
 - configured budgets and alerts tested;
 - rollback to shadow/off verified without reviving pending intents;
 - live sends verified only in собственном настроенном Twitch-канале;
@@ -381,7 +401,7 @@ Acceptance:
 | Global AI activation | AI_APPLICATION_ENABLED=false; Stage6 shadow code есть, production provider/shadow run отдельно не принят | Controlled live shadow, затем separate active approval |
 | Streamlink owner-channel opt-in | Отдельное предварительное разрешение не является условием; использование — на собственный риск и только на своём канале по разъяснению Twitch Support, переданному оператором | Ручная активация media worker после проверки owner-channel binding и осознанного принятия риска |
 | Active-active Runtime | Не включён; single-owner acceptance действительна | Только отдельный future scale-out project, если появится реальная необходимость |
-| Live Twitch delivery | CI использует mocks; live Twitch one-channel chat operational acceptance есть, AI/media paths требуют отдельных owner-channel smoke tests | Production acceptance в рамках Twitch MVP |
+| Live Twitch delivery | CI использует mocks; Stage 19 отдельно проверяет live ingress, AI/media chain, chat activity и видимость отправленного сообщения | Stage 19 live operational acceptance; только затем Stage 20 rollout |
 | Provider cost | Usage tokens есть; no versioned pricing catalog | Reliable currency cost and hard financial budgets |
 
 Эти gates нельзя закрывать одним зелёным CI или переименованием этапа.
@@ -402,9 +422,9 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Следующие рабочие этапы — Stage 11 и Stage 12.**
+**Текущая последовательность после Stage 13:** завершить оставшиеся Stage 12 operator reconciliation и Stage 13.3b budget/rate-card acceptance; затем двигаться по Stage 14–18 (AutoForge, Rules/Smart Replies, R34L, Stream Companion и frontend cutover). Stage 19 готовит и проверяет live operation/chat activity; Stage 20 отвечает за controlled production rollout и hardening.
 
-Stage 10.1 inventory и Stage 10.2 contract specification приняты и связаны с roadmap. Stage 11 реализует отдельный local decision runtime + paid generation provider control plane, а Stage 12 — durable memory foundation. Production behavior не менялся; AI_APPLICATION_ENABLED остаётся default-off. Реализацию feature cutover выполнять строго по согласованным contracts.
+Отложенная проверка Stage 11 не потеряна: она включена в общий live acceptance Stage 19. До принятия cost controls Stage 13.3b не запускать платный shadow. Production behavior остаётся opt-in; AI_APPLICATION_ENABLED и channel AI не включаются автоматически.
 
 ## 8. Принципы выполнения миграции
 
@@ -440,6 +460,7 @@ Stage 10.1 inventory и Stage 10.2 contract specification приняты и св
 - [Stream Companion operator guide](STREAM_COMPANION.md)
 - [CI Policy](CI_POLICY_RU.md)
 - [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
+- [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md)
 
 - Stage 13.3b adds operator-managed exact provider/model rate cards, owner/month budget counters, pre-handoff cost reservations, actual token settlement and an injectable paid Forge executor. No defaults exist; missing budget or rate card blocks the provider before the durable handoff marker. CI acceptance pending.
 
