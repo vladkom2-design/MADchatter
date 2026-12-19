@@ -70,7 +70,7 @@ export interface ChannelDecisionPipelineConfig {
   requireCostReservation?: boolean;
   costBudgetRepository?: Pick<PostgresChannelDecisionCostBudgetRepository,
     'reserveForDecision' | 'markProviderCallStarted' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate'>;
-  generationPricing?: ChannelDecisionPricingRequest;
+  generationPricing?: Pick<ChannelDecisionPricingRequest, 'provider' | 'model'>;
 }
 
 export type ChannelDecisionPipelineErrorCode =
