@@ -55,6 +55,14 @@ export interface ServerApplicationState {
     updatedAt: string | null;
   };
   automation: { enabled: boolean; state: string; reason: string };
+  deployment?: {
+    globalAiEnabled: boolean;
+    applicationMode: "shadow" | "active";
+    decisionRuntimeEnabled: boolean;
+    mediaEnabled: boolean;
+    visionEnabled: boolean;
+    allowTextOnlyDegradedMode: boolean;
+  };
   usageSummary: ServerApplicationUsageSummary;
   decisions: ServerApplicationDecision[];
   sendIntents: ServerApplicationSendIntent[];
