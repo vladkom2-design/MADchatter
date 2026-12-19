@@ -18,6 +18,7 @@ const ownerGenerationProviderMigrationPath = join(currentDirectory, '../../migra
 const schemaPath = join(currentDirectory, 'schema.ts');
 const aiOperationRuntimeMigrationPath = join(currentDirectory, '../../migrations/0016_ai_operation_runtime_claims.sql');
 const aiOperationCostBudgetMigrationPath = join(currentDirectory, '../../migrations/0017_ai_operation_cost_budgets.sql');
+const channelDecisionCostBudgetMigrationPath = join(currentDirectory, '../../migrations/0018_channel_decision_cost_reservations.sql');
 
 test('Foundation migration creates the expected core tables and protected token fields', async () => {
   const sql = await readFile(migrationPath, 'utf8');
@@ -378,6 +379,32 @@ test('AI operation claims separate worker leases from the one-shot provider atte
   assert.ok(drizzleSchema.includes("'requeued', 'succeeded'"));
 });
 
+
+test('Stage 14.2a autonomous decision cost reservations share the owner/month budget and mirror Drizzle', async () => {
+  const sql = await readFile(channelDecisionCostBudgetMigrationPath, 'utf8');
+  const drizzleSchema = await readFile(schemaPath, 'utf8');
+  assert.ok(sql.includes('CREATE TABLE channel_decision_cost_reservations'));
+  for (const column of [
+    'decision_id UUID NOT NULL UNIQUE',
+    'owner_id UUID NOT NULL REFERENCES app_users(id)',
+    'channel_session_id UUID NOT NULL REFERENCES channel_sessions(id)',
+    'session_generation BIGINT NOT NULL',
+    'directly_addressed BOOLEAN NOT NULL DEFAULT FALSE',
+    'provider_call_started_at TIMESTAMPTZ',
+    'reserved_microusd BIGINT NOT NULL',
+    'actual_microusd BIGINT',
+  ]) assert.ok(sql.includes(column), 'SQL migration missing autonomous reservation field: ' + column);
+
+  assert.ok(sql.includes('REFERENCES ai_owner_monthly_budgets(owner_id, month_start) ON DELETE CASCADE'));
+  assert.ok(sql.includes('channel_decision_cost_reservations_owner_month_idx'));
+  assert.ok(sql.includes('channel_decision_cost_reservations_session_idx'));
+  assert.ok(sql.includes("status IN ('reserved', 'released', 'settled', 'indeterminate')"));
+  assert.ok(drizzleSchema.includes("pgTable('channel_decision_cost_reservations'"));
+  assert.ok(drizzleSchema.includes('channelDecisionCostReservations'));
+  assert.ok(drizzleSchema.includes("providerCallStartedAt: timestamp('provider_call_started_at'"));
+  assert.ok(drizzleSchema.includes('channel_decision_cost_budget_scope_fk'));
+  assert.ok(drizzleSchema.includes('channel_decision_cost_reservation_usage_check'));
+});
 
 test('Stage 13.3b cost guard has operator-managed rate cards and owner-scoped monthly budget reservations', async () => {
   const sql = await readFile(aiOperationCostBudgetMigrationPath, 'utf8');
