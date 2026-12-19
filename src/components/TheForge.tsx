@@ -822,7 +822,7 @@ export function TheForge() {
                     </div>
                   </div>
                   <div className="bg-[#121217]/50 border border-white/5 p-3 rounded-xl flex items-start gap-3 text-left">
-                    <WalletIcon className="w-5 h-5 text-emerald-300 shrink-0" />
+                    <Coins className="w-5 h-5 text-emerald-300 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <span className="text-xs font-bold text-gray-200">SERVER BUDGET & RATE CARD</span>
                       <div className="mt-1 text-[11px] text-gray-500">
