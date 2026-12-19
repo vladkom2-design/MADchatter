@@ -14,7 +14,7 @@ Dashboard остаётся control/read UI. Он не должен запуск�
 
 | Поведение | Browser single-bot AutoForge (`src/hooks/useAutoForge.ts`) | Server path (`channelDecisionOutboxConsumer` / `channelDecisionPipeline` / `responsePolicy`) | Статус |
 | --- | --- | --- | --- |
-| Trigger/cadence | Browser 1-second heartbeat, scheduled `autoForgeNextActionMs`, interval mode, urgent mention attempt with 30-second cooldown; Force/Supercharge | EventSub chat-message outbox only; one evaluation per eligible event; model `next_evaluation_ms` is not a scheduler | **Различается намеренно, нужна policy decision**: target can stay event-driven, but interval semantics must be explicitly retired or represented server-side |
+| Trigger/cadence | Browser 1-second heartbeat, scheduled `autoForgeNextActionMs`, interval mode, urgent mention attempt with 30-second cooldown; Force/Supercharge | Сейчас только EventSub chat-message outbox; один evaluation per eligible event; model `next_evaluation_ms` не запускает scheduler. Целевой Stage 14.3 добавляет finalized timestamped transcript opportunities в тот же durable decision gate | **Current server path partial; transcript trigger planned in 14.3**, без второго model loop |
 | Mention/reply | Scans last 15 chat messages for username variants, `@mention`, and spoken mention transcript; direct urgency can bypass normal interval | Exact `@botLogin` on triggering message or reply parent login; no fuzzy matching and no transcript-only mention trigger | **Partial** |
 | STOP / authorization / session | Browser store `botsGlobalStop`, execution-scope invalidation; UI/local session gates | Server checks global STOP, account authorization/revocation, channel AI opt-in, chat connectivity, session generation/lease at claim and completion | **Core server safety gate exists** |
 | Quiet / direct-only | Manual quiet, explicit temporary quiet and participation helper; direct mention/reply treated as obligation | Server `quiet` and `direct_only` deterministically require a direct address on the triggering event | **Basic parity; temporary quiet-window semantics not yet modeled server-side** |
@@ -51,13 +51,14 @@ When stream metadata is not offline, the current server decision pipeline expect
 
 The intended architecture is server-hosted: Ollama decision model, paid generation gateway, Streamlink/FFmpeg extraction, Whisper transcription and Twitch sender run in Docker on the Debian server. Dashboard sends control requests only. This avoids placing the model, video extraction or transcription load on the streaming PC. The server still needs capacity for its bounded model/media containers; a live smoke test must observe CPU/RAM and queue latency on the server.
 
-## 5. Stage 14.2 — required before any active live test
+## 5. Stage 14.2–14.3 — required before any active live test
 
 1. Add autonomous provider-cost reservation/settlement using the exact Stage 13.3b model rate card and owner/month budget. Reserve before the paid generation handoff; settle usage; mark ambiguous provider outcomes indeterminate; missing/exhausted budget blocks the call.
 2. Add a hard server-only Twitch AutoForge ownership gate in the frontend: when platform is Twitch, the browser single-bot hook must not execute `autoforgeDecide`, its autonomous timer, generation or send. Keep manual Forge UI separate. The Runtime is the only autonomous decision owner.
 3. Expose sanitized AutoForge server controls/status: observe/shadow/active mode, channel AI opt-in, STOP, quiet/direct-only, participation profile, budget readiness and explicit warnings that shadow may incur paid calls. `active` requires an explicit operator action and must never be enabled during deployment automatically.
 4. Add a conservative first-live profile, with strict evaluation/send quotas and a test procedure for rollback to shadow/STOP. Do not copy multi-bot, Kick or Joystick behavior.
 5. Complete parity or explicitly defer each browser behavior in the matrix above. Missing rules, participation-awareness, per-action limits, semantic anti-repeat and temporary quiet windows must be visible as deliberate differences, not silently assumed to exist.
+6. In Stage 14.3 add finalized timestamped transcript opportunities through the same durable inbox/outbox, context assembler, local decision gate and response policy. Correlate adjacent chat/transcript evidence and deduplicate by stream/session generation + transcript segment/window; no direct paid-provider call from Media Worker and no second AI worker.
 
 ## 6. Active-mode acceptance gate
 
@@ -74,4 +75,4 @@ Real live broadcast remains an operational acceptance activity, not a prerequisi
 
 ## 7. Stage 14.1 result and next step
 
-Stage 14.1 parity audit is complete as a source-level review. **Next: Stage 14.2 implementation**, starting with autonomous USD reservation/settlement and disabling the parallel browser Twitch AutoForge path. No code/runtime/deployment flags were changed by this audit.
+Stage 14.1 parity audit is complete as a source-level review. **Next: Stage 14.2 implementation**, starting with autonomous USD reservation/settlement and disabling the parallel browser Twitch AutoForge path. Stage 14.3 then adds finalized transcript opportunities to the same event/decision path, preserving one server decision loop. No code/runtime/deployment flags were changed by this audit.
