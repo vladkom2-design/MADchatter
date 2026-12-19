@@ -384,15 +384,12 @@ export function TheForge() {
           },
           generateId(),
         );
+        upsertServerOperation(created.operation);
         const completed = await waitForServerAIOperation(created.operation.id, {
           timeoutMs: 120_000,
-          onUpdate: (operation) => {
-            if (operation.status === "running") {
-              // Keep the existing loading toast; status is durable and can be
-              // recovered from the operation history after a page reload.
-            }
-          },
+          onUpdate: upsertServerOperation,
         });
+        upsertServerOperation(completed);
         const candidateValues = completed.result?.candidates;
         if (!Array.isArray(candidateValues) || candidateValues.length === 0 ||
             candidateValues.some((candidate) => typeof candidate !== "string" || !candidate.trim())) {
@@ -577,7 +574,12 @@ export function TheForge() {
           },
           generateId(),
         );
-        const completed = await waitForServerAIOperation(created.operation.id, { timeoutMs: 120_000 });
+        upsertServerOperation(created.operation);
+        const completed = await waitForServerAIOperation(created.operation.id, {
+          timeoutMs: 120_000,
+          onUpdate: upsertServerOperation,
+        });
+        upsertServerOperation(completed);
         const refined = completed.result?.candidates;
         if (!Array.isArray(refined) || typeof refined[0] !== "string" || !refined[0].trim()) {
           throw new Error("Серверный Refine вернул некорректный вариант.");
