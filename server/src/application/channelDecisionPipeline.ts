@@ -295,6 +295,7 @@ function generationInput(context: ChannelContext, decision: ChannelDecision): un
 export interface ChannelDecisionPipelineClaim {
   decisionId: string;
   workerId: string;
+  directlyAddressed: boolean;
 }
 
 function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
@@ -472,6 +473,7 @@ export class ChannelDecisionGenerationPipeline {
             sessionId: context.session.id,
             generation: context.session.generation,
             workerId: claim.workerId,
+            directlyAddressed,
           }, {
             ...this.generationPricing,
             inputTokenCeiling,
