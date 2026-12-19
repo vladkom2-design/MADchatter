@@ -135,7 +135,9 @@ function reset(multi = false) {
   fx.failForge = fx.failDelivery = false;
   fx.deliveryStarts = 0;
   store.setState(initial, true);
-  store.getState().setPlatform(multi ? 'kick' : 'twitch');
+  // This suite exercises the legacy browser-owned AutoForge behavior only.
+  // Twitch is server-owned and has a dedicated zero-browser-work assertion below.
+  store.getState().setPlatform('kick');
   policy.reset(); coordinator.setChannel('alpha'); coordinator.reset();
   api.actionRateLimiter.reset();
   fx.session = { username: 'fixturebot', userId: 'local1' };
@@ -154,6 +156,18 @@ function reset(multi = false) {
 function speech() { store.getState().appendAudioTranscript('I keep taking this shortcut and it keeps killing me', 'streamer'); }
 let passed = 0;
 async function scenario(name, run) { await run(); passed++; console.log(`PASS ${name}`); }
+
+await scenario('Twitch: browser AutoForge installs no decision loop and never sends', async () => {
+  reset(false);
+  store.getState().setPlatform('twitch');
+  speech();
+  await advance(60_000);
+  window.dispatchEvent(new Event('autoforge-force-check'));
+  await flush();
+  assert.equal(fx.calls.length, 0, 'Twitch browser path must not call local decision/generation');
+  assert.equal(fx.deliveryStarts, 0, 'Twitch browser path must not call a platform sender');
+  assert.equal(fx.writes.length, 0, 'Twitch browser path must never deliver a message');
+});
 
 for (const multi of [false, true]) {
   const label = multi ? 'multi-bot' : 'legacy';
