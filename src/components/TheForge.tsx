@@ -21,10 +21,13 @@ import { resolveCurrentR34lAdaptation } from "../lib/r34lAdaptation";
 import { generateId } from "../lib/ids";
 import { getServerApplicationState } from "../lib/serverApplication";
 import {
+  cancelServerAIOperation,
   createServerAIOperation,
   getServerAIBudget,
   getServerGenerationProvider,
+  listServerAIOperations,
   waitForServerAIOperation,
+  type ServerAIOperation,
 } from "../lib/serverAiOperations";
 import {
   Flame,
@@ -88,6 +91,10 @@ export function TheForge() {
     budgetConfigured: false,
     rateCardAvailable: false,
   });
+  const [serverOperations, setServerOperations] = useState<ServerAIOperation[]>([]);
+  const [serverOperationsLoading, setServerOperationsLoading] = useState(false);
+  const [serverOperationsError, setServerOperationsError] = useState<string | null>(null);
+  const [serverOperationBusyId, setServerOperationBusyId] = useState<string | null>(null);
   // effectiveMode: the mode that actually renders (CORE when STUDIO is
   // unavailable on the current viewport). Drives core-vs-studio behavior.
   const interfaceMode = useEffectiveMode();
@@ -152,6 +159,30 @@ export function TheForge() {
       requestGeneration += 1;
       window.removeEventListener("server-ai-settings-updated", loadReadiness);
     };
+  }, [platform, authTick, streamMetadata?.channelName]);
+
+  useEffect(() => {
+    let disposed = false;
+    if (platform !== "twitch" || !getServerTwitchIdentity()) {
+      setServerOperations([]);
+      setServerOperationsLoading(false);
+      setServerOperationsError(null);
+      return () => { disposed = true; };
+    }
+
+    setServerOperationsLoading(true);
+    listServerAIOperations(8).then((operations) => {
+      if (disposed) return;
+      setServerOperations(operations);
+      setServerOperationsError(null);
+    }).catch((error: unknown) => {
+      if (disposed) return;
+      setServerOperationsError(error instanceof Error ? error.message : "Не удалось загрузить историю Forge.");
+    }).finally(() => {
+      if (!disposed) setServerOperationsLoading(false);
+    });
+
+    return () => { disposed = true; };
   }, [platform, authTick, streamMetadata?.channelName]);
 
   const setupStatus = useMemo(() => {
