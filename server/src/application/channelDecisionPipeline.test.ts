@@ -468,7 +468,7 @@ test('autonomous paid generation reserves shared budget before frame capture and
     captureFrame: async () => { order.push('frame'); return image; },
     requireCostReservation: true,
     costBudgetRepository: costBudgetRepository as never,
-    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    generationPricing: { provider: 'openai', model: 'generation-test-model' },
   });
   const result = await pipeline.process(makeContext({ liveStream: true }), undefined, {
     decisionId: reservation.decisionId,
@@ -489,7 +489,7 @@ test('autonomous over-budget decision does not capture a frame or call paid gene
     visionEnabled: true,
     captureFrame: async () => { frameCalls += 1; return null; },
     requireCostReservation: true,
-    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    generationPricing: { provider: 'openai', model: 'generation-test-model' },
     costBudgetRepository: {
       reserveForDecision: async () => { throw new ChannelDecisionCostError('monthly_budget_exceeded'); },
       markProviderCallStarted: async () => true,
@@ -520,7 +520,7 @@ test('autonomous frame failure releases reservation before any provider handoff'
     visionEnabled: true,
     captureFrame: async () => { order.push('frame'); return null; },
     requireCostReservation: true,
-    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    generationPricing: { provider: 'openai', model: 'generation-test-model' },
     costBudgetRepository: {
       reserveForDecision: async () => {
         order.push('reserve');
@@ -576,7 +576,7 @@ test('ambiguous generation failure marks the autonomous reservation indeterminat
   };
   const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
     requireCostReservation: true,
-    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    generationPricing: { provider: 'openai', model: 'generation-test-model' },
     costBudgetRepository: {
       reserveForDecision: async () => { order.push('reserve'); return reservation; },
       markProviderCallStarted: async () => { order.push('marker'); return true; },
