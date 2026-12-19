@@ -28,7 +28,7 @@ const claim: AIOperationClaim = {
   },
 };
 const context = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   ownerId: claim.ownerId,
   channel: { id: claim.channelId, broadcasterId: 'twitch-1', login: 'streamer', displayName: 'Streamer', language: 'ru' },
   session: { id: claim.channelSessionId, generation: 1, startedAt: null, chatStatus: 'connected' },
