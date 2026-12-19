@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity, BrainCircuit, Check, ChevronDown, ChevronUp, CircleAlert,
-  Clock3, RefreshCw, ShieldAlert, ShieldCheck, X,
+  Clock3, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, Trash2, Wallet, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../lib/utils";
@@ -12,6 +12,17 @@ import {
   updateServerApplicationSettings,
   type ServerApplicationState,
 } from "../lib/serverApplication";
+import {
+  checkServerGenerationProvider,
+  deleteServerGenerationProvider,
+  getServerAIBudget,
+  getServerGenerationProvider,
+  saveServerGenerationProvider,
+  updateServerAIBudget,
+  type ServerAIBudget,
+  type ServerGenerationProvider,
+  type ServerGenerationProviderName,
+} from "../lib/serverAiOperations";
 
 function dateLabel(value: string | null): string {
   if (!value) return "—";
@@ -84,12 +95,43 @@ export function ServerApplicationPanel() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverProvider, setServerProvider] = useState<ServerGenerationProvider | null>(null);
+  const [serverBudget, setServerBudget] = useState<ServerAIBudget | null>(null);
+  const [providerForm, setProviderForm] = useState({
+    provider: "openai" as ServerGenerationProviderName,
+    model: "",
+    apiKey: "",
+    baseUrl: "",
+    vision: false,
+    timeoutMs: 45_000,
+  });
+  const [budgetDraft, setBudgetDraft] = useState("");
+  const [providerSaving, setProviderSaving] = useState(false);
+  const [providerChecking, setProviderChecking] = useState(false);
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [showProviderKey, setShowProviderKey] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setState(await getServerApplicationState());
+      const [applicationState, providerState, budgetState] = await Promise.all([
+        getServerApplicationState(),
+        getServerGenerationProvider(),
+        getServerAIBudget(),
+      ]);
+      setState(applicationState);
+      setServerProvider(providerState);
+      setServerBudget(budgetState);
+      setProviderForm((current) => ({
+        ...current,
+        provider: providerState.provider ?? current.provider,
+        model: providerState.model ?? current.model,
+        baseUrl: providerState.baseUrl ?? "",
+        vision: providerState.capabilities.vision,
+        timeoutMs: providerState.timeoutMs ?? 45_000,
+      }));
+      setBudgetDraft(budgetState.monthlyLimitUsd ?? "");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Не удалось загрузить состояние.";
       setError(message);
