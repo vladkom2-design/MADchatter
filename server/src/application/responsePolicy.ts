@@ -13,7 +13,8 @@ export type ResponsePolicyReason =
   | 'self_message' | 'manual_mode' | 'pipeline_skipped' | 'deliberate_silence'
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
-  | 'duplicate_content' | 'evaluation_interrupted' | 'lease_lost'
+  | 'duplicate_content' | 'near_duplicate_bot_message'
+  | 'active_human_conversation' | 'evaluation_interrupted' | 'lease_lost'
   | 'channel_ai_disabled' | 'provider_disabled' | 'decision_runtime_disabled'
   | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode'
   | 'cost_budget_not_configured' | 'cost_budget_exceeded' | 'cost_rate_card_missing'
@@ -135,6 +136,43 @@ function hashContent(value: string): string {
   return createHash('sha256').update(normalizedText(value)).digest('hex');
 }
 
+const NEAR_DUPLICATE_WINDOW_MS = 10 * 60 * 1_000;
+const NEAR_DUPLICATE_MINIMUM_UNIQUE_TOKENS = 5;
+const NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.82;
+
+function lexicalTokens(value: string): Set<string> {
+  return new Set(normalizedText(value).match(/[\\p{L}\\p{N}]+/gu) ?? []);
+}
+
+function isLexicalNearDuplicate(candidate: string, previous: string): boolean {
+  const candidateTokens = lexicalTokens(candidate);
+  const previousTokens = lexicalTokens(previous);
+  if (candidateTokens.size < NEAR_DUPLICATE_MINIMUM_UNIQUE_TOKENS ||
+      previousTokens.size < NEAR_DUPLICATE_MINIMUM_UNIQUE_TOKENS) return false;
+
+  let intersection = 0;
+  for (const token of candidateTokens) {
+    if (previousTokens.has(token)) intersection += 1;
+  }
+  const union = candidateTokens.size + previousTokens.size - intersection;
+  return union > 0 && intersection / union >= NEAR_DUPLICATE_JACCARD_THRESHOLD;
+}
+
+function isNearDuplicateOfRecentBotMessage(context: ChannelContext, candidate: string): boolean {
+  const referenceValue = context.event.currentMessage?.timestamp ??
+    context.event.transcriptSegment?.endedAt ?? context.event.createdAt;
+  const referenceTime = Date.parse(referenceValue);
+  if (!Number.isFinite(referenceTime)) return false;
+
+  return context.recentChat.some((message) => {
+    if (message.role !== 'bot' || message.messageId === context.event.currentMessage?.messageId) return false;
+    const timestamp = Date.parse(message.timestamp);
+    if (!Number.isFinite(timestamp) || timestamp > referenceTime ||
+        referenceTime - timestamp > NEAR_DUPLICATE_WINDOW_MS) return false;
+    return isLexicalNearDuplicate(candidate, message.text);
+  });
+}
+
 function suppressed(
   reasonCode: ResponsePolicyReason,
   result: ChannelDecisionPipelineResult,
@@ -160,6 +198,7 @@ export function evaluateResponsePolicy(
   if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'decision_runtime_disabled') return suppressed('decision_runtime_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'vision_frame_unavailable') return suppressed('vision_frame_unavailable', result);
+  if (result.status === 'skipped' && result.skipReason === 'active_human_conversation') return suppressed('active_human_conversation', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_not_configured') return suppressed('cost_budget_not_configured', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_exceeded') return suppressed('cost_budget_exceeded', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_rate_card_missing') return suppressed('cost_rate_card_missing', result);
@@ -184,6 +223,9 @@ export function evaluateResponsePolicy(
   if (!normalizedCandidate ||
       context.recentChat.some((message) => normalizedText(message.text) === normalizedCandidate)) {
     return suppressed('duplicate_recent_message', result);
+  }
+  if (isNearDuplicateOfRecentBotMessage(context, candidate)) {
+    return suppressed('near_duplicate_bot_message', result);
   }
 
   return {
