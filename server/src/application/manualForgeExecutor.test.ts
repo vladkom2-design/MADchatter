@@ -145,6 +145,200 @@ test('manual Forge marks the full reservation indeterminate after a provider fai
   }));
   assert.deepEqual(harness.calls, ['reserve', 'marker', 'provider', 'indeterminate']);
 });
+
+test('live Manual Forge reserves image-aware budget before capturing one server frame', async () => {
+  const calls: string[] = [];
+  const liveContext = {
+    ...context,
+    streamMetadata: {
+      ...context.streamMetadata,
+      availability: 'live',
+      observedAt: '2026-12-11T00:00:00.000Z',
+      ageMs: 5_000,
+      streamId: 'live-stream-1',
+      title: 'Тестовый эфир',
+    },
+  } as unknown as ChannelContext;
+  const liveClaim: AIOperationClaim = {
+    ...claim,
+    input: { instruction: 'Учти происходящее в эфире', contextMode: 'live_stream', candidateCount: 1 },
+  };
+  const frame = {
+    mimeType: 'image/jpeg' as const,
+    dataBase64: 'AAECAwQ=',
+  };
+  let receivedImage: unknown = null;
+  let reservedInputCeiling = 0;
+  let reservedOutputCeiling = 0;
+  const executor = createManualForgeExecutor({
+    contextAssembler: { assemble: async () => liveContext } as never,
+    generationProviderRepository: {
+      loadForOwner: async () => ({
+        configuration: { provider: 'openai' as const, model: 'gpt-test', apiKey: 'secret' },
+        visionEnabled: true,
+      }),
+    } as never,
+    costBudgetRepository: {
+      canExecuteForSession: async () => true,
+      reserveForClaim: async (_claim: unknown, pricing: { inputTokenCeiling: number; outputTokenCeiling: number }) => {
+        calls.push('reserve');
+        reservedInputCeiling = pricing.inputTokenCeiling;
+        reservedOutputCeiling = pricing.outputTokenCeiling;
+        return reservation;
+      },
+      releaseBeforeProviderCall: async () => { calls.push('release'); return true; },
+      settleAfterProviderCall: async () => { calls.push('settle'); return true; },
+      markIndeterminate: async () => { calls.push('indeterminate'); return true; },
+    } as never,
+    visionEnabled: true,
+    mediaProvider: {
+      getSnapshot: () => ({ state: 'active', streamId: 'live-stream-1' }),
+      getTranscript: async () => {
+        calls.push('transcript');
+        return [{
+          text: 'Сейчас попробуем пройти этот момент.',
+          startedAt: '2026-12-11T00:00:00.000Z',
+          endedAt: '2026-12-11T00:00:03.000Z',
+        }];
+      },
+      captureFrame: async () => {
+        calls.push('frame');
+        return frame;
+      },
+    },
+    createGateway: () => ({
+      generate: async (request: { image?: unknown }) => {
+        calls.push('provider');
+        receivedImage = request.image;
+        return {
+          json: { candidates: ['Реакция на происходящее'] },
+          text: '{"candidates":["Реакция на происходящее"]}',
+          usage: { inputTokens: 200, outputTokens: 30, totalTokens: 230 },
+          provider: 'openai',
+          model: 'gpt-test',
+          finishReason: 'stop',
+        };
+      },
+    }) as unknown as AIProviderGateway,
+  });
+
+  const result = await executor.execute({
+    claim: liveClaim,
+    signal: new AbortController().signal,
+    beginProviderCall: async () => { calls.push('marker'); return true; },
+  });
+
+  assert.deepEqual(result.result, { candidates: ['Реакция на происходящее'] });
+  assert.deepEqual(calls, ['transcript', 'reserve', 'frame', 'marker', 'provider', 'settle']);
+  assert.deepEqual(receivedImage, frame);
+  assert.ok(reservedInputCeiling >= 16_384);
+  assert.equal(reservedOutputCeiling, 1_024);
+});
+
+test('live Manual Forge fails closed without vision capability and does not reserve or capture media', async () => {
+  const calls: string[] = [];
+  const liveContext = {
+    ...context,
+    streamMetadata: {
+      ...context.streamMetadata,
+      availability: 'live',
+      observedAt: '2026-12-11T00:00:00.000Z',
+      ageMs: 5_000,
+      streamId: 'live-stream-1',
+    },
+  } as unknown as ChannelContext;
+  const liveClaim: AIOperationClaim = {
+    ...claim,
+    input: { instruction: 'Учти происходящее в эфире', contextMode: 'live_stream', candidateCount: 1 },
+  };
+  const executor = createManualForgeExecutor({
+    contextAssembler: { assemble: async () => liveContext } as never,
+    generationProviderRepository: {
+      loadForOwner: async () => ({
+        configuration: { provider: 'openai' as const, model: 'gpt-test', apiKey: 'secret' },
+        visionEnabled: false,
+      }),
+    } as never,
+    costBudgetRepository: {
+      canExecuteForSession: async () => true,
+      reserveForClaim: async () => { calls.push('reserve'); return reservation; },
+      releaseBeforeProviderCall: async () => { calls.push('release'); return true; },
+      settleAfterProviderCall: async () => { calls.push('settle'); return true; },
+      markIndeterminate: async () => { calls.push('indeterminate'); return true; },
+    } as never,
+    visionEnabled: true,
+    mediaProvider: {
+      getSnapshot: () => ({ state: 'active', streamId: 'live-stream-1' }),
+      getTranscript: async () => { calls.push('transcript'); return []; },
+      captureFrame: async () => { calls.push('frame'); return null; },
+    },
+    createGateway: () => ({
+      generate: async () => { calls.push('provider'); throw new Error('must not call provider'); },
+    }) as unknown as AIProviderGateway,
+  });
+
+  await assert.rejects(executor.execute({
+    claim: liveClaim,
+    signal: new AbortController().signal,
+    beginProviderCall: async () => { calls.push('marker'); return true; },
+  }), (error: unknown) =>
+    error instanceof Error && 'code' in error &&
+    (error as { code: string }).code === 'vision_disabled');
+  assert.deepEqual(calls, []);
+});
+
+test('live Manual Forge releases its reservation when the current frame cannot be captured', async () => {
+  const calls: string[] = [];
+  const liveContext = {
+    ...context,
+    streamMetadata: {
+      ...context.streamMetadata,
+      availability: 'live',
+      observedAt: '2026-12-11T00:00:00.000Z',
+      ageMs: 5_000,
+      streamId: 'live-stream-1',
+    },
+  } as unknown as ChannelContext;
+  const liveClaim: AIOperationClaim = {
+    ...claim,
+    input: { instruction: 'Учти происходящее в эфире', contextMode: 'live_stream', candidateCount: 1 },
+  };
+  const executor = createManualForgeExecutor({
+    contextAssembler: { assemble: async () => liveContext } as never,
+    generationProviderRepository: {
+      loadForOwner: async () => ({
+        configuration: { provider: 'openai' as const, model: 'gpt-test', apiKey: 'secret' },
+        visionEnabled: true,
+      }),
+    } as never,
+    costBudgetRepository: {
+      canExecuteForSession: async () => true,
+      reserveForClaim: async () => { calls.push('reserve'); return reservation; },
+      releaseBeforeProviderCall: async () => { calls.push('release'); return true; },
+      settleAfterProviderCall: async () => { calls.push('settle'); return true; },
+      markIndeterminate: async () => { calls.push('indeterminate'); return true; },
+    } as never,
+    visionEnabled: true,
+    mediaProvider: {
+      getSnapshot: () => ({ state: 'active', streamId: 'live-stream-1' }),
+      getTranscript: async () => { calls.push('transcript'); return []; },
+      captureFrame: async () => { calls.push('frame'); return null; },
+    },
+    createGateway: () => ({
+      generate: async () => { calls.push('provider'); throw new Error('must not call provider'); },
+    }) as unknown as AIProviderGateway,
+  });
+
+  await assert.rejects(executor.execute({
+    claim: liveClaim,
+    signal: new AbortController().signal,
+    beginProviderCall: async () => { calls.push('marker'); return true; },
+  }), (error: unknown) =>
+    error instanceof Error && 'code' in error &&
+    (error as { code: string }).code === 'frame_unavailable');
+  assert.deepEqual(calls, ['transcript', 'reserve', 'frame', 'release']);
+});
+
 test('manual Forge refuses live_stream rather than silently downgrading context', async () => {
   const harness = createHarness();
   const liveClaim = { ...claim, input: { ...claim.input, contextMode: 'live_stream' as const } };
