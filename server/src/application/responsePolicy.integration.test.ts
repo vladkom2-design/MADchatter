@@ -334,6 +334,13 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(unknownRow.rows[0]?.last_error_code, 'network_error');
   assert.equal(sends, 2, 'an ambiguous network result is never automatically resent');
 
+  // Keep the following lease-recovery assertions independent from the response
+  // cooldown: the unknown send still counts as activity, but is aged for this fixture.
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`,
+    [uncertain.intentId],
+  );
+
   const interruptedEventId = await insertEvent(6);
   const interruptedClaim = await repository.beginEvaluation({
     eventId: interruptedEventId, sessionId, generation: sessionGeneration,
@@ -573,9 +580,9 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   const pacingWorkerId = 'pacing-application-' + suffix;
   const pacingRepository = new ResponseDecisionRepository(pool, {
     workerId: pacingWorkerId,
-    minimumIntervalMs: 1_000,
-    messagesPerTenMinutes: 1,
-    messagesPerHour: 1,
+    minimumIntervalMs: 60_000,
+    messagesPerTenMinutes: 8,
+    messagesPerHour: 30,
   });
   const pacingEventId = await insertEvent(100);
   const pacingContext = contextFor(pacingEventId, 100);

@@ -1,6 +1,6 @@
 # Stage 14 — Twitch AutoForge parity
 
-**Статус на 2026-12-19:** Stage 14.1, 14.2a/b приняты. Первый server slice 14.3a/14.3b прошёл Server + PostgreSQL/Redis/Compose + Stage 9.4 chaos CI #50433766677. Переключатель Participation Awareness и DB persistence assertion прошли Dashboard/Server проверки в #50435785887; PostgreSQL/Redis/Compose integration ещё выполняется. Следующий server slice переносит response pacing (15s/8 за 10 минут/30 за час) перед локальным inference, чтобы не вызывать модели для заведомо rate-limited событий; ждёт CI. Весь Stage 14.3 ещё не принят; AI/media/active-send и production flags не включались.
+**Статус на 2026-12-19:** Stage 14.1, 14.2a/b приняты. Первый server slice 14.3a/14.3b прошёл Server + PostgreSQL/Redis/Compose + Stage 9.4 chaos CI #50433766677. Переключатель Participation Awareness и DB persistence assertion прошли полный CI #50435785887. Ранний response pacing gate (15s/8 за 10 минут/30 за час) проходит Server typecheck/383 unit/build (#50436249594), но первый integration run выявил, что старый fixture ожидал новое evaluation сразу после unknown send. Исправлена изоляция этого fixture и cooldown-тест теперь проверяет именно min-gap; повторный PostgreSQL/Redis/Compose CI ожидается. Stage14.3 остаётся in progress; AI/media/active-send и production flags не включались.
 **Дата аудита:** 2026-12-19.
 **Scope:** один owner, один собственный Twitch-канал, одна bot identity. Multi-bot, Kick и Joystick не входят в этот перенос.
 

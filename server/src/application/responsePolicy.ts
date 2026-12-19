@@ -457,56 +457,56 @@ export class ResponseDecisionRepository {
         }
         await client.query('COMMIT');
         // Apply the global response pacing before the local decision model.
-         // Durable sends, prior Shadow approvals and in-flight evaluations reserve
-         // a response slot, so a busy event stream cannot spend paid generation first.
-         const responseActivity = await client.query<ResponseActivityAdmissionRow>(
-           `WITH response_activity AS (
-              SELECT intent.created_at
-                FROM response_send_intents AS intent
-               WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
-                 AND intent.status <> 'cancelled'
-              UNION ALL
-              SELECT shadow_decision.created_at
-                FROM channel_decisions AS shadow_decision
-               WHERE shadow_decision.channel_session_id = $1
-                 AND shadow_decision.session_generation = $2
-                 AND shadow_decision.reason_code = 'shadow_mode'
-                 AND shadow_decision.decision_payload->>'wouldSend' = 'true'
-              UNION ALL
-              SELECT pending_decision.created_at
-                FROM channel_decisions AS pending_decision
-               WHERE pending_decision.channel_session_id = $1
-                 AND pending_decision.session_generation = $2
-                 AND pending_decision.status = 'evaluating'
-                 AND pending_decision.lease_until > NOW()
-                 AND pending_decision.id <> $3
-            )
-            SELECT
-              COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
-              COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
-              EXTRACT(EPOCH FROM (NOW() - MAX(activity.created_at))) * 1000 AS milliseconds_since_latest
-              FROM response_activity AS activity`,
-           [input.sessionId, input.generation, created.id],
-         );
-         const responseCounts = responseActivity.rows[0];
-         const responsePacingReached =
-           Number(responseCounts?.last_ten_minutes ?? 0) >= this.messagesPerTenMinutes ||
-           Number(responseCounts?.last_hour ?? 0) >= this.messagesPerHour ||
-           Number(responseCounts?.milliseconds_since_latest ?? Number.POSITIVE_INFINITY) < this.minimumIntervalMs;
-         if (responsePacingReached) {
-           await client.query(
-             `UPDATE channel_decisions
-                 SET status = 'suppressed', reason_code = 'rate_limit',
-                     decision_payload = '{"providerCalled":false,"policyReason":"rate_limit"}'::jsonb,
-                     lease_owner = NULL, lease_until = NULL, updated_at = NOW()
-               WHERE id = $1 AND status = 'evaluating' AND lease_owner = $2`,
-             [created.id, workerId],
-           );
-           await client.query('COMMIT');
-           return { status: 'suppressed', reasonCode: 'rate_limit' };
-         }
-         await client.query('COMMIT');
-         return { status: 'claimed', decisionId: created.id };
+        // Durable sends, prior Shadow approvals and in-flight evaluations reserve
+        // a response slot, so a busy event stream cannot spend paid generation first.
+        const responseActivity = await client.query<ResponseActivityAdmissionRow>(
+          `WITH response_activity AS (
+             SELECT intent.created_at
+               FROM response_send_intents AS intent
+              WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
+                AND intent.status <> 'cancelled'
+             UNION ALL
+             SELECT shadow_decision.created_at
+               FROM channel_decisions AS shadow_decision
+              WHERE shadow_decision.channel_session_id = $1
+                AND shadow_decision.session_generation = $2
+                AND shadow_decision.reason_code = 'shadow_mode'
+                AND shadow_decision.decision_payload->>'wouldSend' = 'true'
+             UNION ALL
+             SELECT pending_decision.created_at
+               FROM channel_decisions AS pending_decision
+              WHERE pending_decision.channel_session_id = $1
+                AND pending_decision.session_generation = $2
+                AND pending_decision.status = 'evaluating'
+                AND pending_decision.lease_until > NOW()
+                AND pending_decision.id <> $3
+           )
+           SELECT
+             COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+             COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
+             EXTRACT(EPOCH FROM (NOW() - MAX(activity.created_at))) * 1000 AS milliseconds_since_latest
+             FROM response_activity AS activity`,
+          [input.sessionId, input.generation, created.id],
+        );
+        const responseCounts = responseActivity.rows[0];
+        const responsePacingReached =
+          Number(responseCounts?.last_ten_minutes ?? 0) >= this.messagesPerTenMinutes ||
+          Number(responseCounts?.last_hour ?? 0) >= this.messagesPerHour ||
+          Number(responseCounts?.milliseconds_since_latest ?? Number.POSITIVE_INFINITY) < this.minimumIntervalMs;
+        if (responsePacingReached) {
+          await client.query(
+            `UPDATE channel_decisions
+                SET status = 'suppressed', reason_code = 'rate_limit',
+                    decision_payload = '{"providerCalled":false,"policyReason":"rate_limit"}'::jsonb,
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND status = 'evaluating' AND lease_owner = $2`,
+            [created.id, workerId],
+          );
+          await client.query('COMMIT');
+          return { status: 'suppressed', reasonCode: 'rate_limit' };
+        }
+        await client.query('COMMIT');
+        return { status: 'claimed', decisionId: created.id };
       }
 
       const existing = await client.query<DecisionRow>(
