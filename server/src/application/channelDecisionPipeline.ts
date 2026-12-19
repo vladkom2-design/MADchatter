@@ -382,8 +382,17 @@ export class ChannelDecisionGenerationPipeline {
     signal?: AbortSignal,
     claim?: ChannelDecisionPipelineClaim,
   ): Promise<ChannelDecisionPipelineResult> {
-    if (!context || context.schemaVersion !== 3 || !context.event?.id ||
-        !context.event.currentMessage?.messageId || !Array.isArray(context.recentChat) ||
+    const chatEvent = context?.event?.type === 'twitch.chat.message.received';
+    const transcriptEvent = context?.event?.type === 'twitch.stream.transcript.finalized';
+    const validChatEvent = chatEvent && Boolean(context.event.currentMessage?.messageId) &&
+      context.event.transcriptSegment === null && context.event.transcriptStreamId === null;
+    const validTranscriptEvent = transcriptEvent && context.event.currentMessage === null &&
+      Boolean(context.event.transcriptSegment?.id) &&
+      Boolean(context.event.transcriptStreamId) &&
+      context.streamMetadata.availability === 'live' &&
+      context.streamMetadata.streamId === context.event.transcriptStreamId;
+    if (!context || context.schemaVersion !== 4 || !context.event?.id ||
+        (!validChatEvent && !validTranscriptEvent) || !Array.isArray(context.recentChat) ||
         !context.memory || context.memory.schemaVersion !== 1 || typeof context.memory.contextBlock !== 'string') {
       throw new ChannelDecisionPipelineError('invalid_context');
     }
