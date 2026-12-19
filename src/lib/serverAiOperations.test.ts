@@ -3,11 +3,15 @@ import test from "node:test";
 
 import {
   cancelServerAIOperation,
+  checkServerGenerationProvider,
   createServerAIOperation,
+  deleteServerGenerationProvider,
+  getServerGenerationProvider,
   getServerAIBudget,
   getServerAIOperation,
   listServerAIOperations,
   ServerAIOperationRequestError,
+  saveServerGenerationProvider,
   updateServerAIBudget,
   waitForServerAIOperation,
   type ServerAIOperation,
@@ -164,6 +168,95 @@ test("polling treats indeterminate provider outcomes as terminal and never retri
       error.code === "indeterminate" && error.operationId === operationId,
   );
   assert.equal(reads, 1);
+});
+
+const providerReadModel = {
+  schemaVersion: 1,
+  configured: true,
+  provider: "openai",
+  model: "test-vision-model",
+  baseUrl: null,
+  capabilities: { json: true, vision: true },
+  credentialVersion: "v1",
+  health: { state: "not_checked", checkedAt: null, lastSafeErrorCode: null },
+  timeoutMs: 45_000,
+  updatedAt: "2026-12-19T00:00:00.000Z",
+};
+
+test("provider config read model contains no secret and loads through authenticated no-store GET", async () => {
+  let init: RequestInit | undefined;
+  const provider = await getServerGenerationProvider({
+    fetchImplementation: async (_input, request) => {
+      init = request;
+      return jsonResponse(providerReadModel);
+    },
+  });
+  assert.equal(init?.method, "GET");
+  assert.equal(init?.credentials, "include");
+  assert.equal(init?.cache, "no-store");
+  assert.equal(provider.configured, true);
+  assert.equal(provider.capabilities.vision, true);
+  assert.equal("apiKey" in provider, false);
+});
+
+test("provider key is sent only to server save API and never returned in read model", async () => {
+  let init: RequestInit | undefined;
+  const provider = await saveServerGenerationProvider({
+    provider: "openai",
+    model: "test-vision-model",
+    apiKey: "write-only-secret",
+    vision: true,
+    timeoutMs: 45_000,
+  }, {
+    fetchImplementation: async (_input, request) => {
+      init = request;
+      return jsonResponse(providerReadModel);
+    },
+  });
+  const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+  assert.equal(init?.method, "PUT");
+  assert.equal(init?.credentials, "include");
+  assert.equal(body.apiKey, "write-only-secret");
+  assert.equal(provider.configured, true);
+  assert.equal("apiKey" in provider, false);
+});
+
+test("provider delete and explicit check use separate routes; check is not run during read", async () => {
+  const calls: Array<{ url: string; method: string }> = [];
+  const fetchImplementation: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    calls.push({ url, method });
+    if (url.endsWith("/check")) {
+      return jsonResponse({
+        schemaVersion: 1,
+        state: "ready",
+        provider: "openai",
+        model: "test-vision-model",
+        checkedAt: "2026-12-19T00:00:00.000Z",
+        lastSafeErrorCode: null,
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      });
+    }
+    return jsonResponse({
+      schemaVersion: 1,
+      configured: false,
+      provider: null,
+      model: null,
+      baseUrl: null,
+      capabilities: { json: true, vision: false },
+      credentialVersion: null,
+      health: { state: "unknown", checkedAt: null, lastSafeErrorCode: null },
+      timeoutMs: null,
+      updatedAt: null,
+    });
+  };
+  const deleted = await deleteServerGenerationProvider({ fetchImplementation });
+  assert.equal(deleted.configured, false);
+  assert.equal(calls.length, 1);
+  const checked = await checkServerGenerationProvider({ fetchImplementation });
+  assert.equal(checked.state, "ready");
+  assert.deepEqual(calls.map((call) => call.method), ["DELETE", "POST"]);
 });
 
 test("budget client reads owner snapshot and updates it with PUT", async () => {
