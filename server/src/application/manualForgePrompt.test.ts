@@ -51,13 +51,45 @@ test('manual Forge prompt is server-context-only and omits private owner/session
   assert.ok(prompt.inputCharacters > prompt.user.length);
 });
 
-test('manual Forge does not silently substitute recent chat for requested live-stream context', () => {
+test('live-stream Forge requires fresh stream metadata and an attached server frame', () => {
+  const operation: ManualAIOperationInput = {
+    instruction: 'Учитывай происходящее на экране',
+    contextMode: 'live_stream',
+    candidateCount: 1,
+  };
   assert.throws(() => buildManualForgePrompt({
     operationType: 'forge.generate',
-    operation: { instruction: 'Use the stream', contextMode: 'live_stream', candidateCount: 1 },
+    operation,
     context,
   }), (error: unknown) =>
-    error instanceof ManualForgePromptError && error.code === 'unsupported_context_mode');
+    error instanceof ManualForgePromptError && error.code === 'live_frame_required');
+
+  const liveContext = {
+    ...context,
+    streamMetadata: {
+      ...context.streamMetadata,
+      availability: 'live',
+      observedAt: '2026-12-11T00:00:00.000Z',
+      ageMs: 5_000,
+      streamId: 'stream-1',
+      title: 'Тестовый эфир',
+    },
+  } as unknown as ChannelContext;
+  const prompt = buildManualForgePrompt({
+    operationType: 'forge.generate',
+    operation,
+    context: liveContext,
+    hasImage: true,
+    transcriptSegments: [{
+      text: 'Сейчас попробуем пройти этот момент.',
+      startedAt: '2026-12-11T00:00:00.000Z',
+      endedAt: '2026-12-11T00:00:03.000Z',
+    }],
+  });
+  assert.match(prompt.user, /liveStreamEvidence/);
+  assert.match(prompt.user, /Сейчас попробуем пройти этот момент/);
+  assert.match(prompt.user, /speakerAttribution/);
+  assert.doesNotMatch(prompt.user, /stream-1|session-private-id|owner-private-id/);
 });
 
 test('refine always expects exactly one candidate and includes the bounded draft', () => {
