@@ -128,9 +128,9 @@ async function beginAndComplete(
   message: string,
 ): Promise<{ context: ChannelContext; decisionId: string; intentId: string | null }> {
   // Most repository assertions below exercise idempotency, STOP and dispatch,
-  // not cooldown. Keep those scenarios outside the 1-second pacing window.
+  // not cooldown. Keep those scenarios outside the default 15-second pacing window.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -266,7 +266,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(sentRow.rows[0]?.twitch_message_id, 'twitch-message-1');
 
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
       WHERE id = $1`,
     [firstCompletion.intentId],
   );
@@ -344,7 +344,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   // Keep the following lease-recovery assertions independent from the response
   // cooldown: the unknown send still counts as activity, but is aged for this fixture.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`,
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds' WHERE id = $1`,
     [uncertain.intentId],
   );
 
@@ -396,7 +396,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
   // This scenario tests mid-flight opt-out, not response pacing.
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -427,7 +427,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
 
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
@@ -450,7 +450,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     [channelId],
   );
   await pool.query(
-    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '20 seconds'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,
     [sessionId],
   );
