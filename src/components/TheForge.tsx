@@ -792,79 +792,128 @@ export function TheForge() {
                 </div>
               </div>
 
-              {/* Step 3: API Key */}
-              <div className={`bg-[#121217]/50 border p-3 rounded-xl flex items-center gap-3 text-left backdrop-blur transition-colors ${setupStatus.hasApiKey ? "border-green-500/20" : "border-white/5 hover:border-white/10"}`}>
-                {setupStatus.hasApiKey ? (
-                  <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
-                ) : (
-                  <Circle className="w-5 h-5 text-gray-600 shrink-0" />
-                )}
-                <div className="flex flex-col flex-1">
-                  <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
-                    <Key className="w-3 h-3" />
-                    ADD AN API KEY
-                  </span>
-                  <span className="text-[11px] text-gray-500">
-                    {setupStatus.hasApiKey
-                      ? `Provider "${getProviderWithKey() || getActiveProvider()}" is ready`
-                      : "Open Settings in the right panel (Tuning Deck) and add an API key for your chosen AI provider."}
-                  </span>
-                  {!setupStatus.hasApiKey && (
-                    <div className="mt-2 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-gray-400">Recommended: </span>
-                        <a
-                          href="https://openrouter.ai/keys"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] font-bold text-orange-400 hover:text-orange-300 underline decoration-orange-500/40 hover:decoration-orange-400 transition-colors"
-                        >
-                          OpenRouter ↗
-                        </a>
+              {setupStatus.isTwitch ? (
+                <>
+                  <div className={`bg-[#121217]/50 border p-3 rounded-xl flex items-center gap-3 text-left backdrop-blur transition-colors ${setupStatus.hasApiKey ? "border-green-500/20" : "border-white/5 hover:border-white/10"}`}>
+                    {setupStatus.hasApiKey ? (
+                      <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-5 h-5 text-gray-600 shrink-0" />
+                    )}
+                    <div className="flex flex-col flex-1">
+                      <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                        <Key className="w-3 h-3" />
+                        SERVER GENERATION PROVIDER
+                      </span>
+                      <span className="text-[11px] text-gray-500">
+                        {serverReadiness.loading
+                          ? "Проверяем серверную конфигурацию…"
+                          : setupStatus.hasApiKey
+                            ? "Провайдер и модель настроены на сервере. Секреты остаются в зашифрованном хранилище."
+                            : "Настройте платного генератора в панели «Серверный контур». Browser API keys для Twitch Forge не используются."}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => window.dispatchEvent(new CustomEvent("open-server-ai-settings"))}
+                        className="mt-2 self-start rounded-lg border border-cyan-400/25 bg-cyan-400/[0.07] px-3 py-2 text-[10px] font-bold text-cyan-100 hover:bg-cyan-400/[0.12]"
+                      >
+                        Открыть настройки серверного AI
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-[#121217]/50 border border-white/5 p-3 rounded-xl flex items-start gap-3 text-left">
+                    <WalletIcon className="w-5 h-5 text-emerald-300 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-bold text-gray-200">SERVER BUDGET & RATE CARD</span>
+                      <div className="mt-1 text-[11px] text-gray-500">
+                        {serverReadiness.loading
+                          ? "Проверяем бюджет и тарифы модели…"
+                          : !setupStatus.budgetConfigured
+                            ? "Месячный лимит ещё не задан."
+                            : !setupStatus.rateCardAvailable
+                              ? "Для модели не задана точная rate card. Платные запросы заблокированы."
+                              : "Месячный лимит и тариф модели доступны серверу."}
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[11px] text-gray-500">
-                          Use <code className="text-[10px] font-mono bg-white/5 px-1.5 py-0.5 rounded text-gray-300 border border-white/10">google/gemini-3.8-flash</code>
-                        </span>
-                        <ThemedTooltip content="Copy model name">
-                          <button
-                            onClick={() => {
-                              navigator.clipboard.writeText("google/gemini-3.8-flash");
-                              toast.success("Model name copied!");
-                            }}
-                            className="text-gray-500 hover:text-orange-400 transition-colors"
-                          >
-                            <Copy className="w-3 h-3" />
-                          </button>
-                        </ThemedTooltip>
-                      </div>
-                      <span className="text-[10px] text-gray-600 block">
-                        Or use any other provider/key you prefer — OpenAI, Anthropic, Gemini, etc.
+                      {!setupStatus.sessionAvailable && !serverReadiness.loading && (
+                        <div className="mt-1 text-[10px] text-amber-200/80">Сначала запустите серверную Twitch-сессию и дождитесь подключения чата.</div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className={`bg-[#121217]/50 border p-3 rounded-xl flex items-center gap-3 text-left backdrop-blur transition-colors ${setupStatus.hasApiKey ? "border-green-500/20" : "border-white/5 hover:border-white/10"}`}>
+                    {setupStatus.hasApiKey ? (
+                      <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-5 h-5 text-gray-600 shrink-0" />
+                    )}
+                    <div className="flex flex-col flex-1">
+                      <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                        <Key className="w-3 h-3" />
+                        ADD AN API KEY
+                      </span>
+                      <span className="text-[11px] text-gray-500">
+                        {setupStatus.hasApiKey
+                          ? `Provider "${getProviderWithKey() || getActiveProvider()}" is ready`
+                          : "Open Settings in the right panel (Tuning Deck) and add an API key for your chosen AI provider."}
+                      </span>
+                      {!setupStatus.hasApiKey && (
+                        <div className="mt-2 space-y-1.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-gray-400">Recommended: </span>
+                            <a
+                              href="https://openrouter.ai/keys"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-bold text-orange-400 hover:text-orange-300 underline decoration-orange-500/40 hover:decoration-orange-400 transition-colors"
+                            >
+                              OpenRouter ↗
+                            </a>
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] text-gray-500">
+                              Use <code className="text-[10px] font-mono bg-white/5 px-1.5 py-0.5 rounded text-gray-300 border border-white/10">google/gemini-3.8-flash</code>
+                            </span>
+                            <ThemedTooltip content="Copy model name">
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText("google/gemini-3.8-flash");
+                                  toast.success("Model name copied!");
+                                }}
+                                className="text-gray-500 hover:text-orange-400 transition-colors"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </ThemedTooltip>
+                          </div>
+                          <span className="text-[10px] text-gray-600 block">
+                            Or use any other provider/key you prefer — OpenAI, Anthropic, Gemini, etc.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className={`bg-[#121217]/50 border p-3 rounded-xl flex items-center gap-3 text-left backdrop-blur transition-colors ${setupStatus.capturing ? "border-green-500/20" : "border-white/5 hover:border-white/10"}`}>
+                    {setupStatus.capturing ? (
+                      <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-5 h-5 text-gray-600 shrink-0" />
+                    )}
+                    <div className="flex flex-col flex-1">
+                      <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                        <Tv className="w-3 h-3" />
+                        CAPTURE WITH STREAM EMBED
+                      </span>
+                      <span className="text-[11px] text-gray-500">
+                        {setupStatus.capturing
+                          ? "Stream embed is open and capturing"
+                          : "Open the Stream Embed widget in the left panel and start capturing a browser window."}
                       </span>
                     </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Step 4: Capture with Stream Embed */}
-              <div className={`bg-[#121217]/50 border p-3 rounded-xl flex items-center gap-3 text-left backdrop-blur transition-colors ${setupStatus.capturing ? "border-green-500/20" : "border-white/5 hover:border-white/10"}`}>
-                {setupStatus.capturing ? (
-                  <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
-                ) : (
-                  <Circle className="w-5 h-5 text-gray-600 shrink-0" />
-                )}
-                <div className="flex flex-col flex-1">
-                  <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
-                    <Tv className="w-3 h-3" />
-                    CAPTURE WITH STREAM EMBED
-                  </span>
-                  <span className="text-[11px] text-gray-500">
-                    {setupStatus.capturing
-                      ? "Stream embed is open and capturing"
-                      : "Open the Stream Embed widget in the left panel and start capturing a browser window."}
-                  </span>
-                </div>
-              </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* How it works */}
