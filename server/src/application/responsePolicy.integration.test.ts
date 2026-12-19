@@ -149,7 +149,7 @@ async function insertManualSendActivity(status: 'dispatching' | 'sent' | 'unknow
        CASE WHEN $7 = 'dispatching' THEN 1 ELSE 0 END,
        CASE WHEN $7 = 'dispatching' THEN NOW() + INTERVAL '1 minute' ELSE NULL END,
        NOW() - INTERVAL '1 second',
-       CASE WHEN $7 = 'sent' THEN 'manual-' || $6::text ELSE NULL END,
+       CASE WHEN $7 = 'sent' THEN 'manual-fixture-sent' ELSE NULL END,
        CASE WHEN $7 = 'sent' THEN NOW() - INTERVAL '1 second' ELSE NULL END
      )`,
     [botUserId, 'broadcaster-' + suffix, sessionId, sessionGeneration,
