@@ -466,3 +466,6 @@ Acceptance:
 - Stage 13.4a accepted by [aggregate CI #50416739679](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679) on commit `521c1a1`: server-bound live transcript and one-shot frame evidence for Manual Forge; 364 Server unit tests, 29 PostgreSQL/Redis integration tests, 17 migrations/idempotent rerun, 34 Foundation tables, API/Runtime readiness and Stage 9.4 chaos regression passed. Real Twitch/Whisper/paid Vision checks remain deferred to Stage 19; Dashboard cutover remains Stage 13.5.
 
 - Owner-scoped GET/PUT /api/v1/ai/budget exposes current UTC-month spent/reserved/remaining usage and accepts a bounded monthly USD limit; provider/model rate-card remains system-operator managed. It rejects reductions below already committed usage. API and reservation gate passed Stage 13.3b CI #486851.
+
+
+- [Stage 14 — Twitch AutoForge parity](STAGE14_TWITCH_AUTOFORGE_PARITY_RU.md)
