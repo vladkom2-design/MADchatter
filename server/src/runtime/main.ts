@@ -45,7 +45,6 @@ import { PostgresGenerationProviderRepository, type GenerationProviderName } fro
 import { PostgresChannelDecisionCostBudgetRepository } from '../application/channelDecisionCostBudgetRepository.js';
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
-import { TranscriptOpportunityPublisher } from '../application/transcriptOpportunityPublisher.js';
 import { DurableMemoryMaintenanceService } from '../application/durableMemoryMaintenanceService.js';
 import { AIOperationWorker } from '../application/aiOperationWorker.js';
 import { PostgresAIOperationRuntimeRepository } from '../application/aiOperationRuntimeRepository.js';
@@ -86,8 +85,6 @@ interface ActiveRuntimeSession {
   applicationOutboxConsumer: ChannelDecisionOutboxConsumer;
   applicationAbortController: AbortController;
   applicationTimer: NodeJS.Timeout;
-  transcriptOpportunityPublisher: TranscriptOpportunityPublisher | null;
-  transcriptOpportunityTimer: NodeJS.Timeout | null;
   manualForgeWorker: AIOperationWorker | null;
   manualForgeWorkerTimer: NodeJS.Timeout | null;
   memoryMaintenanceTimer: NodeJS.Timeout;
@@ -366,11 +363,9 @@ async function stopActiveSession(reason: string, releaseLease: boolean): Promise
     );
     clearInterval(session.sendDispatcherTimer);
     clearInterval(session.applicationTimer);
-    if (session.transcriptOpportunityTimer) clearInterval(session.transcriptOpportunityTimer);
     if (session.manualForgeWorkerTimer) clearInterval(session.manualForgeWorkerTimer);
     clearInterval(session.memoryMaintenanceTimer);
     session.applicationAbortController.abort();
-    await session.transcriptOpportunityPublisher?.waitForIdle();
     await session.manualForgeWorker?.shutdown().catch((error: unknown) => {
       logger.warn({ sessionId: session.identity.id, errorCode: error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'manual_forge_worker_shutdown_failed' },
         'Не удалось штатно завершить Manual Forge worker до освобождения Runtime lease');
@@ -618,9 +613,6 @@ async function startRuntimeSession(): Promise<void> {
         costBudgetRepository: new PostgresChannelDecisionCostBudgetRepository(pool),
         ...(applicationGeneration.pricing ? { generationPricing: applicationGeneration.pricing } : {}),
       });
-      const transcriptOpportunityPublisher = streamMediaCoordinator
-        ? new TranscriptOpportunityPublisher(pool, identity)
-        : null;
       const streamMetadataPoller = new ChannelStreamMetadataPoller({
         intervalMs: STREAM_METADATA_POLL_MS,
         fetchSnapshot: (signal) => streamMetadataClient.getSnapshot({
@@ -908,41 +900,6 @@ async function startRuntimeSession(): Promise<void> {
       }, 1_000);
       applicationTimer.unref();
 
-      const transcriptOpportunityTimer = transcriptOpportunityPublisher && streamMediaCoordinator
-        ? setInterval(() => {
-            const current = activeSession;
-            if (!current || current.identity.id !== identity.id) return;
-            const mediaState = current.streamMediaCoordinator?.getSnapshot();
-            if (mediaState?.state !== 'active' || !mediaState.streamId) return;
-            void current.transcriptOpportunityPublisher?.pollOnce(
-              mediaState.streamId,
-              (streamId) => current.streamMediaCoordinator!.getTranscript(streamId),
-            ).then((result) => {
-              if (result && (result.published > 0 || result.scopeMatched === false)) {
-                logger.debug({
-                  sessionId: identity.id,
-                  generation: identity.generation,
-                  observed: result.observed,
-                  published: result.published,
-                  duplicates: result.duplicates,
-                  stale: result.stale,
-                  invalid: result.invalid,
-                  scopeMatched: result.scopeMatched,
-                }, 'Finalized stream transcript opportunities reconciled to the server decision outbox');
-              }
-            }).catch((error: unknown) => {
-              logger.warn({
-                sessionId: identity.id,
-                generation: identity.generation,
-                errorCode: error instanceof Error && 'code' in error
-                  ? String((error as { code: unknown }).code)
-                  : 'transcript_opportunity_publish_failed',
-              }, 'Не удалось опубликовать finalized transcript opportunity; следующий media poll повторит попытку');
-            });
-          }, 5_000)
-        : null;
-      transcriptOpportunityTimer?.unref();
-
       let manualForgeWorker: AIOperationWorker | null = null;
       let manualForgeWorkerTimer: NodeJS.Timeout | null = null;
       if (env.AI_MANUAL_FORGE_WORKER_ENABLED && generationProviderRepository) {
@@ -1015,8 +972,6 @@ async function startRuntimeSession(): Promise<void> {
         applicationOutboxConsumer,
         applicationAbortController,
         applicationTimer,
-        transcriptOpportunityPublisher,
-        transcriptOpportunityTimer,
         manualForgeWorker,
         manualForgeWorkerTimer,
         memoryMaintenanceTimer,
@@ -1176,14 +1131,6 @@ const healthServer = createServer(async (req, res) => {
             enabled: false, state: 'disabled', streamId: null, starts: 0, stops: 0,
             transcriptReads: 0, frameRequests: 0, frameFailures: 0,
             lastTransitionAt: null, lastErrorCode: null,
-          }),
-        },
-        {
-          name: 'transcriptOpportunityPublisher',
-          ...(session?.transcriptOpportunityPublisher?.getSnapshot() ?? {
-            inFlight: false, polls: 0, observed: 0, published: 0, duplicates: 0,
-            stale: 0, invalid: 0, scopeRejected: 0,
-            lastPollAt: null, lastSuccessfulPollAt: null, lastErrorCode: null,
           }),
         },
         {
