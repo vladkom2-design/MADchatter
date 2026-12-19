@@ -14,7 +14,7 @@ Dashboard остаётся control/read UI. Он не должен запуск�
 
 | Поведение | Browser single-bot AutoForge (`src/hooks/useAutoForge.ts`) | Server path (`channelDecisionOutboxConsumer` / `channelDecisionPipeline` / `responsePolicy`) | Статус |
 | --- | --- | --- | --- |
-| Trigger/cadence | Browser 1-second heartbeat, scheduled `autoForgeNextActionMs`, interval mode, urgent mention attempt with 30-second cooldown; Force/Supercharge | Сейчас только EventSub chat-message outbox; один evaluation per eligible event; model `next_evaluation_ms` не запускает scheduler. Целевой Stage 14.3 добавляет finalized timestamped transcript opportunities в тот же durable decision gate | **Current server path partial; transcript trigger planned in 14.3**, без второго model loop |
+| Trigger/cadence | Browser 1-second heartbeat, scheduled `autoForgeNextActionMs`, interval mode, urgent mention attempt with 30-second cooldown; Force/Supercharge | Только EventSub chat-message outbox запускает evaluation; timestamped transcript из Media Worker может дополнять server context для chat event, если доступен. `next_evaluation_ms` пока не запускает отдельный scheduler. Независимые transcript-only opportunities остаются Stage 17 | **Current server path partial; transcript trigger planned in 14.3**, без второго model loop |
 | Mention/reply | Scans last 15 chat messages for username variants, `@mention`, and spoken mention transcript; direct urgency can bypass normal interval | Exact `@botLogin` on triggering message or reply parent login; no fuzzy matching and no transcript-only mention trigger | **Partial** |
 | STOP / authorization / session | Browser store `botsGlobalStop`, execution-scope invalidation; UI/local session gates | Server checks global STOP, account authorization/revocation, channel AI opt-in, chat connectivity, session generation/lease at claim and completion | **Core server safety gate exists** |
 | Quiet / direct-only | Manual quiet, explicit temporary quiet and participation helper; direct mention/reply treated as obligation | Server `quiet` and `direct_only` deterministically require a direct address on the triggering event | **Basic parity; temporary quiet-window semantics not yet modeled server-side** |
@@ -58,7 +58,7 @@ The intended architecture is server-hosted: Ollama decision model, paid generati
 3. Expose sanitized AutoForge server controls/status: observe/shadow/active mode, channel AI opt-in, STOP, quiet/direct-only, participation profile, budget readiness and explicit warnings that shadow may incur paid calls. `active` requires an explicit operator action and must never be enabled during deployment automatically.
 4. Add a conservative first-live profile, with strict evaluation/send quotas and a test procedure for rollback to shadow/STOP. Do not copy multi-bot, Kick or Joystick behavior.
 5. Complete parity or explicitly defer each browser behavior in the matrix above. Missing rules, participation-awareness, per-action limits, semantic anti-repeat and temporary quiet windows must be visible as deliberate differences, not silently assumed to exist.
-6. Stage 14.3 adds finalized timestamped transcript opportunities through the same durable inbox/outbox, context assembler, local decision gate and response policy. Correlate adjacent chat/transcript evidence and deduplicate by stream/session generation + transcript segment/window; no direct paid-provider call from Media Worker and no second AI worker.
+6. Stage 14.3 must retain the existing chat-event trigger and use the already available bounded timestamped Media Worker transcript only as additional context for that chat-triggered evaluation. Do not start a new transcript polling/trigger loop in Stage 14. Independent transcript-only opportunities, adjacent-segment correlation and segment-window deduplication are deferred to Stage 17; Media Worker never calls the paid provider directly.
 
 ## 6. Active-mode acceptance gate
 
@@ -75,7 +75,7 @@ Real live broadcast remains an operational acceptance activity, not a prerequisi
 
 ## 7. Stage 14.1 result and next step
 
-Stage 14.1 source audit, 14.2a shared cost budget and 14.2b Twitch browser-loop cutover are complete and accepted by CI. **Next: Stage 14.3 — finalized transcript opportunities into the same server decision gate.** Then complete remaining deterministic policy parity and AutoForge HUD/control APIs. No code CI enabled Runtime, AI, media or active-send deployment flags.
+Stage 14.1 source audit, 14.2a shared cost budget and 14.2b Twitch browser-loop cutover are complete and accepted by CI. **Next: Stage 14.3 — deterministic participation/pacing/anti-repeat gates and AutoForge HUD/control APIs**, retaining chat-event-only triggering and server transcript as optional context. Independent transcript-only triggers remain Stage 17. No code CI enabled Runtime, AI, media or active-send deployment flags.
 
 ## Stage 14.2 acceptance — autonomous cost gate + Twitch browser ownership cutover
 
@@ -99,5 +99,5 @@ Stage 14.1 source audit, 14.2a shared cost budget and 14.2b Twitch browser-loop 
 ### Remaining active-mode blockers after Stage 14.2
 - AutoForge deterministic policy parity is still incomplete: fuzzy/spoken mention/reply evidence, participation awareness/saturation/bot-loop checks, semantic anti-repeat, per-action pacing/manual-activity cooldown, configurable quiet windows and user rules remain gaps or deliberate deferrals.
 - Runtime control plane/HUD must expose mode, STOP, quiet/direct-only, readiness, budget and suppression reasons with explicit operator mode transitions.
-- Stage 14.3 adds finalized streamer transcript opportunities to the same server decision pipeline; no second model loop.
+- Stage 14.3 keeps chat-event-only triggering and completes deterministic policy parity; server transcript remains optional context on chat events. Independent transcript-only trigger is deferred to Stage 17.
 - Real stream/provider testing was not run by CI. AI, channel AI, media, manual worker and active-send flags were not enabled. Shadow may incur cost and never auto-sends; active still needs a separate explicit operator decision after the remaining gates.
