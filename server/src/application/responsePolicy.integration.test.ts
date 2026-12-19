@@ -570,6 +570,14 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     evaluationsPerHour: 4,
   });
   for (let index = 1; index <= 2; index += 1) {
+    // This fixture measures the provider-evaluation quota, not response pacing.
+    // Age prior intents beyond both send windows while retaining the decision rows
+    // and their providerCalled markers used by the independent evaluation budget.
+    await pool.query(
+      `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 hours'
+        WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+      [budgetSessionId],
+    );
     const eventId = randomUUID();
     eventIds.push(eventId);
     const messageId = 'budget-message-' + index + '-' + suffix;
@@ -600,7 +608,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
       eventId, sessionId: budgetSessionId, generation: 2,
       broadcasterUserId: budgetBroadcasterId,
     });
-    assert.equal(claim.status, 'claimed');
+    assert.equal(claim.status, 'claimed', `budget evaluation ${index} did not claim: ${JSON.stringify(claim)}`);
     if (claim.status !== 'claimed') throw new Error('budget fixture could not claim evaluation');
     const completed = await budgetRepository.completeEvaluation({
       context: budgetContext,
