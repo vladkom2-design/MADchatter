@@ -212,6 +212,8 @@ function makeGateway(
   return { gateway: { decisionModel, generationGateway }, requests };
 }
 
+// Schema-v4 transcript-only context is a forward contract for Stage 17.
+// Stage 14 continues to trigger autonomous evaluation from Twitch chat events only.
 function makeTranscriptContext(overrides: {
   manualMode?: 'auto' | 'quiet' | 'direct_only';
 } = {}): ChannelContext {
