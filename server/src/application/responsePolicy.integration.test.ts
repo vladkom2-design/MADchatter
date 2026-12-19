@@ -47,7 +47,7 @@ function contextFor(eventId: string, index: number, patch: {
     replyTo: null,
   };
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     ownerId: 'owner-1',
     memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
     event: {
@@ -55,6 +55,8 @@ function contextFor(eventId: string, index: number, patch: {
       type: 'twitch.chat.message.received',
       createdAt: new Date().toISOString(),
       currentMessage: message,
+      transcriptSegment: null,
+      transcriptStreamId: null,
     },
     channel: { id: channelId, broadcasterId: 'broadcaster-' + suffix,
       login: 'streamer' + suffix.slice(0, 8), displayName: 'Streamer', language: 'en' },
@@ -96,7 +98,7 @@ function pipelineResult(context: ChannelContext, message: string): ChannelDecisi
     decision: {
       action: 'short_reaction', confidence: 0.94, reason: 'A concise reply fits the context.',
       responseIntent: 'React naturally to the new moment.',
-      nextEvaluationMs: 60_000, evidenceMessageIds: [context.event.currentMessage.messageId],
+      nextEvaluationMs: 60_000, evidenceMessageIds: [context.event.currentMessage!.messageId],
     },
     generation: { status: 'generated', candidates: [message] },
     provider: { name: 'openai', model: 'integration-fixture' },
@@ -508,7 +510,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
       ...baseContext,
       event: {
         ...baseContext.event,
-        currentMessage: { ...baseContext.event.currentMessage, messageId },
+        currentMessage: { ...baseContext.event.currentMessage!, messageId },
       },
       channel: {
         ...baseContext.channel,
