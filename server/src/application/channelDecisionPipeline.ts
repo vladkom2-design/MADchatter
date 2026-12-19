@@ -453,8 +453,11 @@ export class ChannelDecisionGenerationPipeline {
     const frameMayBeAttached = visionExpected && this.visionEnabled && Boolean(streamId) && Boolean(this.captureFrame);
     const generationSystem = GENERATION_SYSTEM_PROMPT;
     const generationUser = safeJson(generationInput(context, decision));
+    // UTF-8 bytes are a conservative upper bound for text token count across providers.
+    // Avoid a chars/4 heuristic: Russian and other multilingual prompts can be under-reserved.
     const inputTokenCeiling = Math.max(1,
-      Math.ceil((Buffer.byteLength(generationSystem, 'utf8') + Buffer.byteLength(generationUser, 'utf8')) / 4) +
+      Buffer.byteLength(generationSystem, 'utf8') +
+      Buffer.byteLength(generationUser, 'utf8') +
       (frameMayBeAttached ? 16_384 : 0));
     let reservation: ChannelDecisionCostReservation | null = null;
     let providerCallStarted = false;
