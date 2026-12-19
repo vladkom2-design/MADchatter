@@ -51,6 +51,7 @@ function humanMessage(
   };
 }
 
+// Keep the human-activity threshold deterministic and independent of model output.
 test('active human conversation suppresses optional participation using bounded recent chat', () => {
   const now = Date.parse('2026-11-28T19:00:00.000Z');
   const chat = [

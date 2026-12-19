@@ -71,7 +71,7 @@ function reasonLabel(value: string | null): string {
     duplicate_content: "Повтор уже отправленного текста",
     duplicate_recent_message: "Слишком похожее недавнее сообщение",
     near_duplicate_bot_message: "Бот уже недавно говорил почти то же самое",
-    active_human_conversation: "В чате идёт активный разговор, бот не перебивает",
+    active_human_conversation: "Ответ пропущен: участники сейчас активно общаются",
     invalid_candidate: "Ответ не прошёл проверку",
     channel_ai_disabled: "AI выключен для этого канала",
     provider_disabled: "Глобальный AI kill switch выключен",
