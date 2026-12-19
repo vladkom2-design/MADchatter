@@ -212,6 +212,69 @@ function makeGateway(
   return { gateway: { decisionModel, generationGateway }, requests };
 }
 
+function makeTranscriptContext(overrides: {
+  manualMode?: 'auto' | 'quiet' | 'direct_only';
+} = {}): ChannelContext {
+  const chatContext = makeContext({ liveStream: true, withTranscript: true });
+  const endedAt = new Date(Date.now() - 2_000).toISOString();
+  const startedAt = new Date(Date.now() - 5_000).toISOString();
+  return {
+    ...chatContext,
+    event: {
+      ...chatContext.event,
+      type: 'twitch.stream.transcript.finalized',
+      currentMessage: null,
+      transcriptStreamId: 'stream-1',
+      transcriptSegment: {
+        id: 'tr_current_1',
+        text: 'Стример комментирует текущий игровой момент.',
+        startedAt,
+        endedAt,
+        speakerAttribution: 'unknown',
+      },
+    },
+    participation: {
+      ...chatContext.participation,
+      manualMode: overrides.manualMode ?? 'auto',
+    },
+  };
+}
+
+test('transcript-only opportunity uses the existing local decision then paid generation pipeline', async () => {
+  const context = makeTranscriptContext();
+  const { gateway, requests } = makeGateway([
+    decision({ evidence_message_ids: ['chat-message-1'] }),
+    generation(['В эфире сейчас действительно напряжённый момент.']),
+  ]);
+
+  const result = await new ChannelDecisionGenerationPipeline(
+    gateway.decisionModel,
+    gateway.generationGateway,
+  ).process(context);
+
+  assert.equal(result.status, 'completed');
+  assert.equal(result.source, 'model');
+  assert.equal(result.generation.status, 'generated');
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => request.content.includes('twitch.stream.transcript.finalized')));
+  assert.ok(requests.every((request) => request.content.includes('Стример комментирует текущий игровой момент.')));
+  assert.ok(requests.every((request) => request.content.includes('"currentMessage":null')));
+});
+
+test('transcript-only opportunity never bypasses quiet or direct-only participation', async () => {
+  for (const mode of ['quiet', 'direct_only'] as const) {
+    const { gateway, requests } = makeGateway([decision(), generation()]);
+    const result = await new ChannelDecisionGenerationPipeline(
+      gateway.decisionModel,
+      gateway.generationGateway,
+    ).process(makeTranscriptContext({ manualMode: mode }));
+
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.skipReason, mode === 'quiet' ? 'manual_quiet' : 'manual_direct_only');
+    assert.equal(requests.length, 0);
+  }
+});
+
 test('global STOP blocks both AI calls before the gateway is touched', async () => {
   const { gateway, requests } = makeGateway([decision(), generation()]);
   const result = await new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway).process(
