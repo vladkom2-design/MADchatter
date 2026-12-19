@@ -402,7 +402,7 @@ Acceptance:
 | Streamlink owner-channel opt-in | Отдельное предварительное разрешение не является условием; использование — на собственный риск и только на своём канале по разъяснению Twitch Support, переданному оператором | Ручная активация media worker после проверки owner-channel binding и осознанного принятия риска |
 | Active-active Runtime | Не включён; single-owner acceptance действительна | Только отдельный future scale-out project, если появится реальная необходимость |
 | Live Twitch delivery | CI использует mocks; Stage 19 отдельно проверяет live ingress, AI/media chain, chat activity и видимость отправленного сообщения | Stage 19 live operational acceptance; только затем Stage 20 rollout |
-| Provider cost | Usage tokens есть; no versioned pricing catalog | Reliable currency cost and hard financial budgets |
+| Provider cost | Stage 13.3b добавляет exact provider/model rate cards, owner/month budget, pre-handoff reservation и settlement; CI acceptance и operator configuration ещё pending, defaults отсутствуют | Обязательный gate до платного shadow в Stage 19; production rollout hardening — Stage 20 |
 
 Эти gates нельзя закрывать одним зелёным CI или переименованием этапа.
 
