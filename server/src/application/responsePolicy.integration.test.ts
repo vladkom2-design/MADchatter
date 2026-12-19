@@ -256,7 +256,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     eventId: firstEventId, sessionId, generation: sessionGeneration,
     broadcasterUserId: 'broadcaster-' + suffix,
   });
-  assert.equal(firstClaim.status, 'claimed');
+  assert.equal(firstClaim.status, 'claimed', `first event claim: ${JSON.stringify(firstClaim)}`);
   if (firstClaim.status !== 'claimed') throw new Error('first decision claim failed');
 
   const concurrentClaim = await repository.beginEvaluation({
@@ -329,7 +329,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     eventId: stopEventId, sessionId, generation: sessionGeneration,
     broadcasterUserId: 'broadcaster-' + suffix,
   });
-  assert.equal(stopClaim.status, 'claimed');
+  assert.equal(stopClaim.status, 'claimed', `STOP-change fixture claim: ${JSON.stringify(stopClaim)}`);
   await pool.query(
     `UPDATE channel_settings SET participation_config = $2::jsonb WHERE channel_id = $1`,
     [channelId, JSON.stringify({ globalStop: true, manualMode: 'auto' })],
@@ -397,7 +397,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     eventId: interruptedEventId, sessionId, generation: sessionGeneration,
     broadcasterUserId: 'broadcaster-' + suffix,
   });
-  assert.equal(interruptedClaim.status, 'claimed');
+  assert.equal(interruptedClaim.status, 'claimed', `interrupted-retry fixture first claim: ${JSON.stringify(interruptedClaim)}`);
   await pool.query(
     `UPDATE channel_decisions SET lease_until = NOW() - INTERVAL '1 second'
       WHERE outbox_event_id = $1`,
@@ -688,7 +688,7 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     eventId: finalManualEventId, sessionId, generation: sessionGeneration,
     broadcasterUserId: 'broadcaster-' + suffix,
   });
-  assert.equal(finalManualClaim.status, 'claimed');
+  assert.equal(finalManualClaim.status, 'claimed', `final manual-race fixture claim: ${JSON.stringify(finalManualClaim)}`);
   const lateManualSourceId = await insertManualSendActivity('unknown');
   const finalManualResult = await pacingRepository.completeEvaluation({
     context: finalManualContext,
