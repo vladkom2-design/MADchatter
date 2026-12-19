@@ -182,7 +182,7 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     `INSERT INTO channel_settings (
        channel_id, language, persona_config, participation_config, ai_config
      ) VALUES ($1, 'en', '{}'::jsonb,
-               '{"manualMode":"auto","globalStop":false}'::jsonb,
+               '{"manualMode":"auto","globalStop":false,"awarenessEnabled":false}'::jsonb,
                '{"enabled":true}'::jsonb)`,
     [channelId],
   );
