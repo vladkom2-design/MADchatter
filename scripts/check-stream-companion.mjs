@@ -254,10 +254,14 @@ await scenario('Standard still skips a quiet zero-viewer room', async () => {
   reset(); store.getState().setParticipationProfile('standard'); clock += 360_000; speech(); await advance(1000);
   assert.equal(fx.calls.length, 0); assert.equal(fx.writes.length, 0);
 });
-await scenario('A spoken negative instruction during generation suppresses the optional action', async () => {
+await scenario('A browser decision started on a legacy platform cannot send after switching to Twitch', async () => {
   reset(); speech(); fx.holdDecision = deferred(); await advance(1000);
-  store.getState().appendAudioTranscript('fixturebot, stop talking.', 'streamer');
-  fx.holdDecision.resolve(); await flush(); assert.equal(fx.writes.length, 0);
+  assert.ok(fx.calls.length > 0, 'legacy browser decision should have started');
+  store.getState().setPlatform('twitch');
+  fx.holdDecision.resolve(); await flush();
+  window.dispatchEvent(new Event('autoforge-force-check')); await flush();
+  assert.equal(fx.writes.length, 0, 'a stale browser decision cannot send into the server-owned Twitch session');
+  assert.equal(fx.deliveryStarts, 0, 'platform switch cancels before browser sender handoff');
 });
 await scenario('Force retains operator priority while Auto-Check is paused', async () => {
   reset(); store.getState().setAutoForgeAutoCheckEnabled(false); render();
