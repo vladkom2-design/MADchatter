@@ -894,6 +894,8 @@ async function startRuntimeSession(): Promise<void> {
             contextAssembler: new ManualForgeContextAssembler(pool),
             generationProviderRepository,
             costBudgetRepository: new PostgresAIOperationCostBudgetRepository(pool),
+            mediaProvider: streamMediaCoordinator,
+            visionEnabled: env.AI_VISION_ENABLED,
           }),
           workerId: 'manual-forge-' + workerId,
           leaseMs: 30_000,
