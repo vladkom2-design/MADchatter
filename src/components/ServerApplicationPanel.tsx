@@ -439,6 +439,198 @@ export function ServerApplicationPanel() {
                     <div className="text-[9px] text-gray-600">Последнее серверное сохранение: {dateLabel(state.settings.updatedAt)}</div>
                   </section>
 
+                  <section className="space-y-3 rounded-xl border border-cyan-400/15 bg-cyan-400/[0.025] p-3">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-cyan-300" />
+                      <h3 className="text-xs font-bold">Платный генератор на сервере</h3>
+                      <span className={cn("ml-auto rounded-full border px-2 py-0.5 text-[9px]",
+                        serverProvider?.configured ? "border-emerald-300/20 text-emerald-200" : "border-amber-300/20 text-amber-200")}>
+                        {serverProvider?.configured ? "настроен" : "не настроен"}
+                      </span>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-gray-400">
+                      API-ключ хранится только на сервере в зашифрованном виде. Dashboard никогда не получает сохранённый ключ обратно.
+                      Для изменения модели или настроек нужно повторно ввести ключ.
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <label className="space-y-1 text-[10px] text-gray-400">
+                        Провайдер
+                        <select
+                          value={providerForm.provider}
+                          onChange={(event) => setProviderForm((current) => ({ ...current, provider: event.target.value as ServerGenerationProviderName }))}
+                          className="min-h-10 w-full rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100"
+                        >
+                          <option value="openai">OpenAI</option>
+                          <option value="openai-compatible">OpenAI-compatible</option>
+                          <option value="gemini">Google Gemini</option>
+                          <option value="anthropic">Anthropic Claude</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1 text-[10px] text-gray-400">
+                        Model ID
+                        <input
+                          value={providerForm.model}
+                          onChange={(event) => setProviderForm((current) => ({ ...current, model: event.target.value }))}
+                          maxLength={200}
+                          autoComplete="off"
+                          placeholder="Например, gpt-4.1-mini"
+                          className="min-h-10 w-full rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100 placeholder:text-gray-600"
+                        />
+                      </label>
+                      {providerForm.provider === "openai-compatible" && (
+                        <label className="space-y-1 text-[10px] text-gray-400 sm:col-span-2">
+                          HTTPS API Base URL
+                          <input
+                            value={providerForm.baseUrl}
+                            onChange={(event) => setProviderForm((current) => ({ ...current, baseUrl: event.target.value }))}
+                            maxLength={2048}
+                            autoComplete="url"
+                            placeholder="https://api.example.com/v1"
+                            className="min-h-10 w-full rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100 placeholder:text-gray-600"
+                          />
+                          <span className="block text-[9px] text-gray-600">Сервер принимает только HTTPS-хосты из своего allowlist.</span>
+                        </label>
+                      )}
+                      <label className="space-y-1 text-[10px] text-gray-400 sm:col-span-2">
+                        API key
+                        <div className="flex gap-1">
+                          <input
+                            type={showProviderKey ? "text" : "password"}
+                            value={providerForm.apiKey}
+                            onChange={(event) => setProviderForm((current) => ({ ...current, apiKey: event.target.value }))}
+                            maxLength={4096}
+                            autoComplete="new-password"
+                            spellCheck={false}
+                            placeholder={serverProvider?.configured ? "Ключ скрыт. Введите новый только для замены." : "Вставьте ключ провайдера"}
+                            className="min-h-10 min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100 placeholder:text-gray-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowProviderKey((value) => !value)}
+                            className="flex min-h-10 w-10 items-center justify-center rounded-lg border border-white/10 text-gray-400 hover:bg-white/5"
+                            aria-label={showProviderKey ? "Скрыть API key" : "Показать API key"}
+                          >
+                            {showProviderKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </label>
+                      <label className="flex min-h-10 items-center gap-2 rounded-lg border border-white/[0.07] px-3 text-[10px] text-gray-300">
+                        <input
+                          type="checkbox"
+                          checked={providerForm.vision}
+                          onChange={(event) => setProviderForm((current) => ({ ...current, vision: event.target.checked }))}
+                          className="accent-cyan-400"
+                        />
+                        Разрешить Vision capability
+                      </label>
+                      <label className="space-y-1 text-[10px] text-gray-400">
+                        Timeout (ms)
+                        <input
+                          type="number"
+                          min={1000}
+                          max={180000}
+                          step={1000}
+                          value={providerForm.timeoutMs}
+                          onChange={(event) => setProviderForm((current) => ({ ...current, timeoutMs: Number(event.target.value) }))}
+                          className="min-h-10 w-full rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={providerSaving || !state.available || !providerForm.apiKey.trim() || !providerForm.model.trim()}
+                        onClick={() => void saveGenerationProvider()}
+                        className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-cyan-400/25 bg-cyan-400/[0.08] px-3 text-[10px] font-bold text-cyan-100 hover:bg-cyan-400/[0.14] disabled:opacity-40"
+                      >
+                        {providerSaving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                        Сохранить ключ на сервере
+                      </button>
+                      <button
+                        type="button"
+                        disabled={providerChecking || !serverProvider?.configured}
+                        onClick={() => void checkGenerationProvider()}
+                        className="min-h-10 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-gray-300 hover:bg-white/5 disabled:opacity-40"
+                      >
+                        {providerChecking ? "Проверка…" : "Проверить"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={providerSaving || !serverProvider?.configured}
+                        onClick={() => void removeGenerationProvider()}
+                        className="flex min-h-10 items-center gap-1.5 rounded-lg border border-red-400/20 px-3 text-[10px] font-semibold text-red-200 hover:bg-red-400/[0.06] disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Удалить
+                      </button>
+                    </div>
+                    <div className="text-[9px] leading-relaxed text-gray-500">
+                      Статус: {serverProvider?.health.state ?? "не проверен"}
+                      {serverProvider?.health.checkedAt ? ` · ${dateLabel(serverProvider.health.checkedAt)}` : ""}
+                      {serverProvider?.health.lastSafeErrorCode ? ` · ${serverProvider.health.lastSafeErrorCode}` : ""}
+                      . Проверка отправляет отдельный небольшой запрос, который может тарифицироваться. Она проверяет JSON/API доступность, но не гарантирует реальную поддержку изображений.
+                    </div>
+                    {providerForm.vision && (
+                      <p className="text-[9px] leading-relaxed text-amber-200/70">
+                        Vision — явная capability-настройка оператора. Факт включения не подтверждает, что выбранная модель принимает изображения.
+                      </p>
+                    )}
+                  </section>
+
+                  <section className="space-y-3 rounded-xl border border-white/[0.08] p-3">
+                    <div className="flex items-center gap-2">
+                      <Wallet className="h-4 w-4 text-emerald-300" />
+                      <h3 className="text-xs font-bold">Месячный AI-бюджет</h3>
+                      <span className="ml-auto text-[9px] text-gray-500">USD · UTC</span>
+                    </div>
+                    {serverBudget && (
+                      <>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          {[
+                            ["Лимит", serverBudget.monthlyLimitUsd === null ? "не задан" : `${serverBudget.monthlyLimitUsd}`],
+                            ["Потрачено", `${serverBudget.spentUsd}`],
+                            ["Резерв", `${serverBudget.reservedUsd}`],
+                            ["Остаток", serverBudget.remainingUsd === null ? "—" : `${serverBudget.remainingUsd}`],
+                          ].map(([label, value]) => (
+                            <div key={label} className="rounded-lg border border-white/[0.07] bg-white/[0.025] p-2">
+                              <div className="text-[9px] uppercase tracking-wide text-gray-500">{label}</div>
+                              <div className="mt-1 truncate text-xs font-bold text-gray-200">{value}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <label className="block space-y-1 text-[10px] text-gray-400">
+                          Месячный лимит, USD
+                          <input
+                            inputMode="decimal"
+                            value={budgetDraft}
+                            onChange={(event) => setBudgetDraft(event.target.value)}
+                            maxLength={12}
+                            placeholder="Например, 25.00"
+                            className="min-h-10 w-full rounded-lg border border-white/10 bg-[#0b0d13] px-3 text-xs text-gray-100 placeholder:text-gray-600"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={budgetSaving || !state.available || !budgetDraft.trim()}
+                          onClick={() => void saveMonthlyBudget()}
+                          className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.06] px-3 text-[10px] font-bold text-emerald-100 hover:bg-emerald-400/[0.1] disabled:opacity-40"
+                        >
+                          {budgetSaving ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                          Сохранить месячный лимит
+                        </button>
+                        <div className="flex flex-wrap gap-x-3 text-[9px] text-gray-500">
+                          <span>Provider: {serverBudget.providerConfigured ? "настроен" : "не настроен"}</span>
+                          <span>Rate card: {serverBudget.rateCardAvailable ? "найдена" : "не найдена"}</span>
+                        </div>
+                        {!serverBudget.configured && (
+                          <p className="text-[9px] text-amber-200/80">Лимит не задан. Платная Forge-операция будет заблокирована до настройки месячного бюджета.</p>
+                        )}
+                        {!serverBudget.rateCardAvailable && (
+                          <p className="text-[9px] text-amber-200/80">Для выбранной модели нет активной rate card. Не запускайте платные операции, пока оператор сервера не добавит точные тарифы модели.</p>
+                        )}
+                      </>
+                    )}
+                  </section>
+
                   <section className="space-y-3 rounded-xl border border-amber-400/15 bg-amber-400/[0.035] p-3">
                     <div className="flex items-center gap-2 text-amber-200">
                       <ShieldAlert className="h-4 w-4" />
