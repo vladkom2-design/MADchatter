@@ -19,10 +19,10 @@ import { retrieveRelevantMemories, formatMemoryContext, formatDirectorNotesConte
 import { getAvailableEmoteNames } from "../lib/emotes";
 import { resolveCurrentR34lAdaptation } from "../lib/r34lAdaptation";
 import { generateId } from "../lib/ids";
+import { getServerApplicationState } from "../lib/serverApplication";
 import {
   createServerAIOperation,
   getServerAIBudget,
-  getServerApplicationState,
   getServerGenerationProvider,
   waitForServerAIOperation,
 } from "../lib/serverAiOperations";
