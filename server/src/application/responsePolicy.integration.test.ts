@@ -127,12 +127,19 @@ async function beginAndComplete(
   index: number,
   message: string,
 ): Promise<{ context: ChannelContext; decisionId: string; intentId: string | null }> {
+  // Most repository assertions below exercise idempotency, STOP and dispatch,
+  // not cooldown. Keep those scenarios outside the 1-second pacing window.
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
   const eventId = await insertEvent(index);
   const context = contextFor(eventId, index);
   const claim = await repository.beginEvaluation({
     eventId, sessionId, generation: sessionGeneration, broadcasterUserId: 'broadcaster-' + suffix,
   });
-  assert.equal(claim.status, 'claimed');
+  assert.equal(claim.status, 'claimed', `test fixture event ${index} did not claim: ${JSON.stringify(claim)}`);
   if (claim.status !== 'claimed') throw new Error('test fixture could not claim evaluation');
   const completion = await repository.completeEvaluation({
     context, result: pipelineResult(context, message),
