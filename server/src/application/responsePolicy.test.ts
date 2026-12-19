@@ -205,6 +205,39 @@ test('approved output is trimmed and deterministically hashed', () => {
   }
 });
 
+test('near-duplicate bot messages are suppressed using recent lexical overlap', () => {
+  const base = context();
+  const current = base.event.currentMessage!;
+  const previousBotMessage = {
+    ...current,
+    eventId: 'bot-event-1',
+    messageId: 'bot-message-1',
+    userId: 'bot-1',
+    login: 'madchatter',
+    displayName: 'MADchatter',
+    role: 'bot' as const,
+    text: 'That was a really great clutch play there, nice work',
+    timestamp: '2026-11-28T18:59:30.000Z',
+  };
+  const input = { ...base, recentChat: [previousBotMessage, current] };
+  const value = evaluateResponsePolicy(input, result('That was a great clutch play there, nice work'));
+  assert.equal(value.status, 'suppressed');
+  if (value.status === 'suppressed') assert.equal(value.reasonCode, 'near_duplicate_bot_message');
+});
+
+test('pre-generation participation suppression keeps its deterministic reason in the decision ledger', () => {
+  const pipeline = {
+    ...result(),
+    status: 'skipped' as const,
+    source: 'policy' as const,
+    skipReason: 'active_human_conversation' as const,
+    generation: { status: 'not_requested' as const, candidates: [] },
+  };
+  const value = evaluateResponsePolicy(context(), pipeline);
+  assert.equal(value.status, 'suppressed');
+  if (value.status === 'suppressed') assert.equal(value.reasonCode, 'active_human_conversation');
+});
+
 test('application service never repeats model work for a concurrent or completed event', async () => {
   let pipelineCalls = 0;
   const pipeline = {
