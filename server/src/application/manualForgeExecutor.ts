@@ -57,7 +57,12 @@ function safeExecutionError(error: unknown): ManualForgeExecutorError {
     if (code === 'monthly_budget_exceeded') return new ManualForgeExecutorError('monthly_budget_exceeded');
     if (code === 'model_rate_card_missing') return new ManualForgeExecutorError('provider_rate_card_missing');
     if (code === 'database_unavailable') return new ManualForgeExecutorError('cost_accounting_failed');
-    if (code === 'frame_unavailable' || code === 'frame_too_large') return new ManualForgeExecutorError('frame_unavailable');
+    if (code === 'frame_unavailable' || code === 'frame_too_large' || code === 'invalid_worker_response') {
+      return new ManualForgeExecutorError('frame_unavailable');
+    }
+    if (['worker_unavailable', 'worker_rejected', 'worker_timeout'].includes(code)) {
+      return new ManualForgeExecutorError('live_media_unavailable');
+    }
   }
   return new ManualForgeExecutorError('generation_provider_unavailable');
 }
