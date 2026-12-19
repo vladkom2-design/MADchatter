@@ -83,6 +83,7 @@ Stage 10.1 inventory подтвердил смешанную архитекту�
 - [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md)
 - [Stage 11 — Server AI Model Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)
 - [Stage 12 — Durable Memory Foundation](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md)
+- [Stage 13 — Server Forge & interactive AI](STAGE13_SERVER_FORGE_RU.md)
 - [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md)
 
 ## Принятая часть — Stage 7.1
