@@ -14,12 +14,14 @@ import {
 } from "../lib/serverApplication";
 import {
   checkServerGenerationProvider,
+  getServerDecisionRuntime,
   deleteServerGenerationProvider,
   getServerAIBudget,
   getServerGenerationProvider,
   saveServerGenerationProvider,
   updateServerAIBudget,
   type ServerAIBudget,
+  type ServerDecisionRuntimeStatus,
   type ServerGenerationProvider,
   type ServerGenerationProviderName,
 } from "../lib/serverAiOperations";
@@ -97,6 +99,7 @@ export function ServerApplicationPanel() {
   const [error, setError] = useState<string | null>(null);
   const [serverProvider, setServerProvider] = useState<ServerGenerationProvider | null>(null);
   const [serverBudget, setServerBudget] = useState<ServerAIBudget | null>(null);
+  const [decisionRuntime, setDecisionRuntime] = useState<ServerDecisionRuntimeStatus | null>(null);
   const [providerForm, setProviderForm] = useState({
     provider: "openai" as ServerGenerationProviderName,
     model: "",
@@ -115,14 +118,16 @@ export function ServerApplicationPanel() {
     setLoading(true);
     setError(null);
     try {
-      const [applicationState, providerState, budgetState] = await Promise.all([
+      const [applicationState, providerState, budgetState, decisionRuntimeState] = await Promise.all([
         getServerApplicationState(),
         getServerGenerationProvider(),
         getServerAIBudget(),
+        getServerDecisionRuntime(),
       ]);
       setState(applicationState);
       setServerProvider(providerState);
       setServerBudget(budgetState);
+      setDecisionRuntime(decisionRuntimeState);
       setProviderForm((current) => ({
         ...current,
         provider: providerState.provider ?? current.provider,
@@ -331,6 +336,47 @@ export function ServerApplicationPanel() {
     ? participation.manualMode : "auto";
   const globalStop = participation.globalStop === true;
   const session = state?.session;
+  const deployment = state?.deployment;
+  const decisionModelReady = Boolean(
+    deployment?.decisionRuntimeEnabled && decisionRuntime?.enabled && decisionRuntime.state === "ready",
+  );
+  const paidGeneratorReady = Boolean(
+    serverProvider?.configured && serverProvider.health.state === "ready",
+  );
+  const costGuardReady = Boolean(serverBudget?.configured && serverBudget.rateCardAvailable);
+  const mediaPolicyReady = Boolean(
+    deployment?.allowTextOnlyDegradedMode ||
+    (deployment?.mediaEnabled && deployment.visionEnabled && serverProvider?.capabilities.vision),
+  );
+  const replyPipelineReady = Boolean(
+    state?.automation.enabled && decisionModelReady && paidGeneratorReady && costGuardReady && mediaPolicyReady,
+  );
+  const runtimeModeLabel = deployment?.applicationMode === "active"
+    ? "ACTIVE · может отправлять в чат"
+    : "SHADOW · оценивает, но не отправляет";
+  const decisionRuntimeLabel = !deployment?.decisionRuntimeEnabled
+    ? "выключена в Runtime"
+    : decisionRuntime?.state === "ready"
+      ? "готова"
+      : decisionRuntime?.state === "model_missing"
+        ? "модель не загружена"
+        : decisionRuntime?.state === "unavailable"
+          ? "недоступна"
+          : decisionRuntime?.state === "disabled"
+            ? "выключена"
+            : "не проверена";
+  const generatorLabel = !serverProvider?.configured
+    ? "не настроен"
+    : serverProvider.health.state === "ready"
+      ? "проверен"
+      : serverProvider.health.state === "unavailable"
+        ? "ошибка проверки"
+        : "нужна проверка";
+  const mediaPolicyLabel = deployment?.allowTextOnlyDegradedMode
+    ? "разрешён text-only fallback"
+    : deployment?.mediaEnabled && deployment.visionEnabled && serverProvider?.capabilities.vision
+      ? "media + Vision настроены; фактическая работа проверяется в эфире"
+      : "не готова: нужен media + Vision или разрешённый text-only fallback";
 
   return (
     <>
@@ -658,7 +704,7 @@ export function ServerApplicationPanel() {
                         state.automation.enabled
                           ? "border-emerald-300/20 text-emerald-200"
                           : "border-amber-300/20 text-amber-200")}>
-                        {state.automation.enabled ? "готова к оценке" : "заблокирована"}
+                        {state.automation.enabled ? "базовые gates пройдены" : "заблокирована"}
                       </span>
                     </div>
                     <button type="button" disabled={saving || !state.available}
@@ -687,9 +733,52 @@ export function ServerApplicationPanel() {
                                 : state.automation.reason === "bot_authorization_unavailable"
                                   ? "Учётная запись бота требует повторной авторизации."
                                   : state.automation.enabled
-                                    ? "Условия AI-оценки выполнены. Отправка зависит от режима Runtime: shadow только оценивает, active может передать разрешённый ответ в Helix queue. Режим задаётся в Runtime, не в Dashboard."
+                                    ? "Базовые условия канала и Twitch-сессии выполнены. Готовность моделей, бюджета и media policy показана ниже отдельно."
                                     : "Автоматическая обработка пока заблокирована."}
                     </p>
+                    <div className="space-y-2 rounded-lg border border-white/[0.07] bg-black/20 p-3 text-[10px]">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-gray-500">Режим Runtime</span>
+                        <span className={cn("font-bold", deployment?.applicationMode === "active" ? "text-amber-200" : "text-cyan-200")}>
+                          {runtimeModeLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-gray-500">Локальная decision-модель</span>
+                        <span className={decisionModelReady ? "text-emerald-300" : "text-amber-200"}>
+                          {decisionRuntimeLabel}{decisionRuntime?.lastSafeErrorCode ? " · " + decisionRuntime.lastSafeErrorCode : ""}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-gray-500">Платный генератор</span>
+                        <span className={paidGeneratorReady ? "text-emerald-300" : "text-amber-200"}>{generatorLabel}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-gray-500">Тариф и месячный лимит</span>
+                        <span className={costGuardReady ? "text-emerald-300" : "text-amber-200"}>
+                          {costGuardReady ? "настроены" : "не готовы"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-gray-500">Политика изображения</span>
+                        <span className={mediaPolicyReady ? "text-emerald-300 text-right" : "text-amber-200 text-right"}>{mediaPolicyLabel}</span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 border-t border-white/[0.07] pt-2">
+                        <span className="font-semibold text-gray-300">Платный ответной контур</span>
+                        <span className={replyPipelineReady ? "font-bold text-emerald-300" : "font-bold text-amber-200"}>
+                          {replyPipelineReady ? "конфигурация готова" : "не готов"}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed text-gray-500">
+                        Проверка локальной модели не тарифицируется. Проверка платного генератора выполняется отдельно кнопкой «Проверить» и может тарифицироваться.
+                        Shadow также вызывает платную генерацию при положительном решении, расходуя настроенный бюджет, но никогда не отправляет сообщение.
+                      </p>
+                      <p className="leading-relaxed text-gray-500">
+                        {deployment?.applicationMode === "active"
+                          ? "В Runtime настроен active: разрешённые ответы могут автоматически уходить в Twitch. Сам Dashboard этот режим не включает."
+                          : "Для реальной отправки необходим отдельный переход Runtime в active после shadow-проверки и явного разрешения оператора."}
+                      </p>
+                    </div>
                   </section>
 
                   <section className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.08] p-3">
