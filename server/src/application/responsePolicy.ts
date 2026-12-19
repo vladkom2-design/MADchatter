@@ -160,7 +160,7 @@ export function evaluateResponsePolicy(
   if (context.participation.globalStop) return suppressed('global_stop', result);
   if (context.bot.authorizationStatus !== 'active') return suppressed('bot_authorization_unavailable', result);
   if (context.session.chatStatus !== 'connected') return suppressed('chat_not_connected', result);
-  if (context.event.currentMessage.role === 'bot') return suppressed('self_message', result);
+  if (context.event.currentMessage?.role === 'bot') return suppressed('self_message', result);
 
   const addressed = directAddress(context);
   if (context.participation.manualMode !== 'auto' && !addressed) return suppressed('manual_mode', result);
