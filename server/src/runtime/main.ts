@@ -41,7 +41,8 @@ import { PostgresTwitchChatSendDispatcher } from '../chat/runtime/postgresTwitch
 import type { TwitchChatSendInput } from '../chat/helixChatSender.js';
 import { AIProviderGateway } from '../application/providerGateway.js';
 import { OllamaDecisionModelGateway } from '../application/decisionModelGateway.js';
-import { PostgresGenerationProviderRepository } from '../application/generationProviderRepository.js';
+import { PostgresGenerationProviderRepository, type GenerationProviderName } from '../application/generationProviderRepository.js';
+import { PostgresChannelDecisionCostBudgetRepository } from '../application/channelDecisionCostBudgetRepository.js';
 import { decodeProviderSecretKeyring } from '../auth/providerSecretCrypto.js';
 import { ChannelDecisionOutboxConsumer } from '../application/channelDecisionOutboxConsumer.js';
 import { DurableMemoryMaintenanceService } from '../application/durableMemoryMaintenanceService.js';
@@ -249,17 +250,23 @@ function createDecisionModelGateway(): OllamaDecisionModelGateway {
 async function createApplicationGateway(twitchAccountId: string): Promise<{
   gateway: AIProviderGateway;
   visionEnabled: boolean;
+  pricing: { provider: GenerationProviderName; model: string } | null;
 }> {
   if (!env.AI_APPLICATION_ENABLED || !generationProviderRepository) {
-    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false };
+    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false, pricing: null };
   }
   const configured = await generationProviderRepository.loadForTwitchAccount(twitchAccountId);
   if (!configured) {
-    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false };
+    return { gateway: new AIProviderGateway({ provider: 'disabled', model: '' }), visionEnabled: false, pricing: null };
   }
+  const providerName = configured.configuration.provider;
+  const pricing = ['openai', 'openai-compatible', 'gemini', 'anthropic'].includes(providerName)
+    ? { provider: providerName as GenerationProviderName, model: configured.configuration.model }
+    : null;
   return {
     gateway: new AIProviderGateway(configured.configuration),
     visionEnabled: env.AI_VISION_ENABLED && configured.visionEnabled,
+    pricing,
   };
 }
 
@@ -571,7 +578,11 @@ async function startRuntimeSession(): Promise<void> {
           })
         : null;
       const applicationDecisionModel = createDecisionModelGateway();
-      let applicationGeneration: { gateway: AIProviderGateway; visionEnabled: boolean };
+      let applicationGeneration: {
+        gateway: AIProviderGateway;
+        visionEnabled: boolean;
+        pricing: { provider: GenerationProviderName; model: string } | null;
+      };
       try {
         applicationGeneration = await createApplicationGateway(identity.twitchAccountId);
       } catch (error) {
@@ -582,6 +593,7 @@ async function startRuntimeSession(): Promise<void> {
         applicationGeneration = {
           gateway: new AIProviderGateway({ provider: 'disabled', model: '' }),
           visionEnabled: false,
+          pricing: null,
         };
       }
       const applicationOutboxConsumer = new ChannelDecisionOutboxConsumer({
@@ -597,6 +609,9 @@ async function startRuntimeSession(): Promise<void> {
         ...(streamMediaCoordinator ? { streamMediaProvider: streamMediaCoordinator } : {}),
         visionEnabled: applicationGeneration.visionEnabled,
         allowTextOnlyDegradedMode: env.AI_ALLOW_TEXT_ONLY_DEGRADED_MODE,
+        requireCostReservation: env.AI_APPLICATION_ENABLED && applicationGeneration.pricing !== null,
+        costBudgetRepository: new PostgresChannelDecisionCostBudgetRepository(pool),
+        ...(applicationGeneration.pricing ? { generationPricing: applicationGeneration.pricing } : {}),
       });
       const streamMetadataPoller = new ChannelStreamMetadataPoller({
         intervalMs: STREAM_METADATA_POLL_MS,
