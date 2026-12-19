@@ -26,7 +26,6 @@ import {
   getServerApplicationState,
   getServerGenerationProvider,
   waitForServerAIOperation,
-  type ServerAIOperation,
 } from "../lib/serverAiOperations";
 import {
   Flame,
@@ -177,8 +176,6 @@ export function TheForge() {
     const toastId = isMobileCore ? undefined : toast.loading("Forging co-pilot variant batch...");
 
     try {
-      const provider = getActiveProvider();
-
       // Director notes are streamer-authored directives — they reach manual
       // Forge regardless of AutoMemory (user-authored, not auto-extracted).
       // Multi-bot uses the sending identity's own per-bot notes (parity with
@@ -419,30 +416,72 @@ export function TheForge() {
 
     const toastId = toast.loading(`Refining variant #${id}...`);
     try {
-      const provider = getActiveProvider();
-      const data = await refineSuggestion({
-        suggestion: variant,
-        refinementType: type,
-        customInstruction,
-        streamMetadata,
-        activeProvider: provider,
-        r34lContext: useAppStore.getState().r34lEnabled
-          ? resolveCurrentR34lAdaptation().promptBlock
-          : undefined,
-      });
-      if (data.tokenUsage) {
-        setLastTokenUsage({
-          prompt_tokens: data.tokenUsage.prompt_tokens,
-          completion_tokens: data.tokenUsage.completion_tokens,
-          total_tokens: data.tokenUsage.total_tokens,
-          effort_given: config?.effortLevel === "smart" ? "smart" : (config?.effortLevel || "medium"),
-          feature: "refine",
+      if (platform === "twitch") {
+        const refinementLabels: Record<string, string> = {
+          punchier: "Сделай текст короче, энергичнее и выразительнее, сохранив смысл.",
+          funnier: "Добавь уместный юмор и лёгкую иронию, не меняя факты.",
+          shorter: "Сократи сообщение до естественной короткой реплики для Twitch-чата.",
+          clearer: "Сделай формулировку яснее и естественнее для живого чата.",
+          more_natural: "Сделай фразу более разговорной, как будто её написал живой участник чата.",
+        };
+        const instruction = customInstruction?.trim() || refinementLabels[type] ||
+          `Улучши вариант по запросу: ${type}. Сохрани исходный смысл и стиль канала.`;
+        const created = await createServerAIOperation(
+          "forge.refine",
+          {
+            instruction,
+            contextMode: "recent_chat",
+            candidateText: variant.message,
+          },
+          generateId(),
+        );
+        const completed = await waitForServerAIOperation(created.operation.id, { timeoutMs: 120_000 });
+        const refined = completed.result?.candidates;
+        if (!Array.isArray(refined) || typeof refined[0] !== "string" || !refined[0].trim()) {
+          throw new Error("Серверный Refine вернул некорректный вариант.");
+        }
+        updateVariant(id, {
+          message: refined[0],
+          why_it_fits: undefined,
+        });
+        if (completed.usage?.inputTokens !== null && completed.usage?.inputTokens !== undefined &&
+            completed.usage?.outputTokens !== null && completed.usage?.outputTokens !== undefined) {
+          setLastTokenUsage({
+            prompt_tokens: completed.usage.inputTokens,
+            completion_tokens: completed.usage.outputTokens,
+            total_tokens: completed.usage.inputTokens + completed.usage.outputTokens,
+            effort_given: "medium",
+            feature: "refine",
+          });
+        } else {
+          setLastTokenUsage(null);
+        }
+      } else {
+        const provider = getActiveProvider();
+        const data = await refineSuggestion({
+          suggestion: variant,
+          refinementType: type,
+          customInstruction,
+          streamMetadata,
+          activeProvider: provider,
+          r34lContext: useAppStore.getState().r34lEnabled
+            ? resolveCurrentR34lAdaptation().promptBlock
+            : undefined,
+        });
+        if (data.tokenUsage) {
+          setLastTokenUsage({
+            prompt_tokens: data.tokenUsage.prompt_tokens,
+            completion_tokens: data.tokenUsage.completion_tokens,
+            total_tokens: data.tokenUsage.total_tokens,
+            effort_given: config?.effortLevel === "smart" ? "smart" : (config?.effortLevel || "medium"),
+            feature: "refine",
+          });
+        }
+        updateVariant(id, {
+          message: data.message,
+          why_it_fits: data.why_it_fits,
         });
       }
-      updateVariant(id, {
-        message: data.message,
-        why_it_fits: data.why_it_fits,
-      });
       toast.success("Variant refined successfully!", { id: toastId });
       playSfx('refine_complete');
     } catch (e: any) {
