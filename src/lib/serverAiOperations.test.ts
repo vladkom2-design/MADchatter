@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   cancelServerAIOperation,
   checkServerGenerationProvider,
+  getServerDecisionRuntime,
   createServerAIOperation,
   deleteServerGenerationProvider,
   getServerGenerationProvider,
@@ -257,6 +258,48 @@ test("provider delete and explicit check use separate routes; check is not run d
   const checked = await checkServerGenerationProvider({ fetchImplementation });
   assert.equal(checked.state, "ready");
   assert.deepEqual(calls.map((call) => call.method), ["DELETE", "POST"]);
+});
+
+test("decision runtime health is read from the server with an authenticated no-store GET", async () => {
+  let requestedUrl = "";
+  let init: RequestInit | undefined;
+  const result = await getServerDecisionRuntime({
+    apiBaseUrl: "https://api.example.test",
+    fetchImplementation: async (input, request) => {
+      requestedUrl = String(input);
+      init = request;
+      return jsonResponse({
+        schemaVersion: 1,
+        enabled: true,
+        model: "qwen3:1.7b",
+        state: "ready",
+        checkedAt: "2026-12-19T00:00:00.000Z",
+        lastSafeErrorCode: null,
+      });
+    },
+  });
+  assert.equal(requestedUrl, "https://api.example.test/api/v1/ai/decision-runtime");
+  assert.equal(init?.method, "GET");
+  assert.equal(init?.credentials, "include");
+  assert.equal(init?.cache, "no-store");
+  assert.equal(result.state, "ready");
+  assert.equal(result.model, "qwen3:1.7b");
+});
+
+test("decision runtime health client rejects malformed server state", async () => {
+  await assert.rejects(
+    () => getServerDecisionRuntime({
+      fetchImplementation: async () => jsonResponse({
+        schemaVersion: 1,
+        enabled: true,
+        model: "qwen3:1.7b",
+        state: "pulling",
+        checkedAt: "2026-12-19T00:00:00.000Z",
+        lastSafeErrorCode: null,
+      }),
+    }),
+    (error: unknown) => error instanceof ServerAIOperationRequestError && error.code === "invalid_response",
+  );
 });
 
 test("budget client reads owner snapshot and updates it with PUT", async () => {
