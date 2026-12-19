@@ -161,7 +161,7 @@ test("polling treats indeterminate provider outcomes as terminal and never retri
       },
     }),
     (error: unknown) => error instanceof ServerAIOperationRequestError &&
-      error.code === "provider_unavailable" && error.operationId === operationId,
+      error.code === "indeterminate" && error.operationId === operationId,
   );
   assert.equal(reads, 1);
 });
