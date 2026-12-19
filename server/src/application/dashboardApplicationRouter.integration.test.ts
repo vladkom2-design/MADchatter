@@ -198,6 +198,14 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     });
     assert.equal(initial.status, 200);
     const initialState = await initial.json() as Record<string, any>;
+    assert.deepEqual(initialState.deployment, {
+      globalAiEnabled: true,
+      applicationMode: 'shadow',
+      decisionRuntimeEnabled: true,
+      mediaEnabled: true,
+      visionEnabled: false,
+      allowTextOnlyDegradedMode: true,
+    });
     assert.equal(initialState.session.available, true);
     assert.equal(initialState.session.generation, 7);
     assert.equal(initialState.automation.enabled, false);
