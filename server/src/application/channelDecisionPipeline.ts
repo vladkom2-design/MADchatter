@@ -313,6 +313,7 @@ function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
     case 'invalid_reservation':
       return 'cost_budget_unavailable';
   }
+  return 'cost_budget_unavailable';
 }
 
 function generationPolicySkip(
