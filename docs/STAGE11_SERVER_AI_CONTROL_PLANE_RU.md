@@ -130,8 +130,10 @@ Stage 11 — контрольная плоскость и серверное р�
 4. Проверить полный decision/generation pipeline и убедиться, что shadow mode не создаёт автоматический send intent.
 5. Зафиксировать результаты и только после этого пересмотреть operational acceptance.
 
+Расширенная проверочная матрица, включая Chat Activity, safe `decision_only`, paid shadow, controlled active pilot и Dashboard Live Test Center, теперь ведётся централизованно в [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md). Список выше — исторический минимальный smoke baseline; он не заменяет полную Stage 19 проверку.
+
 До отдельного решения оператора не переводить `AI_APPLICATION_MODE=shadow` в `active` и не включать автоматическую отправку ради прохождения smoke test.
 
 ## 9. Следующий этап
 
-Следующий плановый этап — Stage 12: Durable Memory Foundation. Он добавит owner/channel/user scoped PostgreSQL memories/profiles/jokes/episodes, provenance, bounded retrieval и безопасную миграцию IndexedDB; memory context затем сможет потребляться обеими модельными ролями через отдельный versioned context contract.
+Stage 12 — Durable Memory Foundation — остаётся отдельной product migration задачей с незавершённым owner-channel import/export reconciliation. Stage 13 продолжает перенос ручного Forge и budgeted paid operations. Отложенная проверка реального Twitch-эфира не блокирует эти этапы и централизована в [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md).
