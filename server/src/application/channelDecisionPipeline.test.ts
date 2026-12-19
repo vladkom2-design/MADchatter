@@ -25,6 +25,7 @@ function makeContext(overrides: {
   withTranscript?: boolean;
   memoryContext?: string;
   awarenessEnabled?: boolean;
+  quietUntil?: string | null;
   recentChat?: ChannelContext['recentChat'];
 } = {}): ChannelContext {
   const message = {
@@ -95,6 +96,7 @@ function makeContext(overrides: {
       manualMode: overrides.manualMode ?? 'auto',
       awarenessEnabled: overrides.awarenessEnabled ?? true,
       globalStop: overrides.globalStop ?? false,
+      quietUntil: overrides.quietUntil ?? null,
       streamCompanionLimits: null,
     },
     ai: { enabled: overrides.aiEnabled ?? true },
@@ -384,6 +386,38 @@ test('manual quiet and direct-only require an explicit bot mention or a reply to
   );
   assert.equal(replyResult.status, 'completed');
   assert.equal(reply.requests.length, 2);
+});
+
+test('temporary Quiet window suppresses optional events before inference but direct addresses still pass', async () => {
+  const quietUntil = new Date(Date.now() + 10 * 60_000).toISOString();
+  const blocked = makeGateway([]);
+  const blockedResult = await new ChannelDecisionGenerationPipeline(
+    blocked.gateway.decisionModel, blocked.gateway.generationGateway,
+  ).process(makeContext({ quietUntil }));
+  assert.equal(blockedResult.status, 'skipped');
+  assert.equal(blockedResult.skipReason, 'quiet_window_active');
+  assert.equal(blocked.requests.length, 0);
+
+  const mention = makeGateway([decision(), generation()]);
+  const mentionResult = await new ChannelDecisionGenerationPipeline(
+    mention.gateway.decisionModel, mention.gateway.generationGateway,
+  ).process(makeContext({ quietUntil, text: '@madchatter what do you think?' }));
+  assert.equal(mentionResult.status, 'completed');
+  assert.equal(mention.requests.length, 2);
+
+  const reply = makeGateway([decision(), generation()]);
+  const replyResult = await new ChannelDecisionGenerationPipeline(
+    reply.gateway.decisionModel, reply.gateway.generationGateway,
+  ).process(makeContext({ quietUntil, replyTo: { login: 'MADCHATTER', text: 'Previous bot message' } }));
+  assert.equal(replyResult.status, 'completed');
+  assert.equal(reply.requests.length, 2);
+
+  const expired = makeGateway([decision(), generation()]);
+  const expiredResult = await new ChannelDecisionGenerationPipeline(
+    expired.gateway.decisionModel, expired.gateway.generationGateway,
+  ).process(makeContext({ quietUntil: new Date(Date.now() - 1_000).toISOString() }));
+  assert.equal(expiredResult.status, 'completed');
+  assert.equal(expired.requests.length, 2);
 });
 
 test('missing local decision runtime and disabled paid generation fail closed without calling a model', async () => {

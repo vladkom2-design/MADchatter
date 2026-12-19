@@ -72,8 +72,9 @@ const PERSONA_FIELDS = new Set([
   'generationMode',
 ]);
 const PARTICIPATION_FIELDS = new Set([
-  'profile', 'manualMode', 'awarenessEnabled', 'globalStop',
+  'profile', 'manualMode', 'awarenessEnabled', 'globalStop', 'quietUntil',
 ]);
+const MAX_TEMPORARY_QUIET_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,6 +82,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function boundedText(value: unknown, maximum: number): value is string {
   return typeof value === 'string' && value.length <= maximum;
+}
+function validQuietUntil(value: unknown): value is string | null {
+  if (value === null) return true;
+  if (typeof value !== 'string' || value.length > 32) return false;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) &&
+    new Date(timestamp).toISOString() === value &&
+    timestamp <= Date.now() + MAX_TEMPORARY_QUIET_WINDOW_MS;
 }
 function safeTokenCount(value: unknown): number | null {
   const count = typeof value === 'string' && /^[0-9]{1,15}$/.test(value) ? Number(value) : value;
@@ -197,6 +206,8 @@ function parseParticipationPatch(value: unknown): Record<string, unknown> | null
       if (item !== 'standard' && item !== 'stream_companion') return null;
     } else if (key === 'manualMode') {
       if (item !== 'auto' && item !== 'quiet' && item !== 'direct_only') return null;
+    } else if (key === 'quietUntil') {
+      if (!validQuietUntil(item)) return null;
     } else if (typeof item !== 'boolean') return null;
     result[key] = item;
   }
@@ -232,7 +243,7 @@ function sanitizeStoredPersona(value: unknown): Record<string, unknown> {
 function sanitizeStoredParticipation(value: unknown): Record<string, unknown> {
   const stored = isRecord(value) ? value : {};
   const candidate: Record<string, unknown> = {};
-  for (const key of ['profile', 'manualMode', 'awarenessEnabled', 'globalStop']) {
+  for (const key of ['profile', 'manualMode', 'awarenessEnabled', 'globalStop', 'quietUntil']) {
     if (key in stored) candidate[key] = stored[key];
   }
   return parseParticipationPatch(candidate) ?? {};
@@ -297,7 +308,7 @@ async function loadReadModel(
       available: false,
       deployment,
       session: null,
-      settings: { persona: {}, participation: { profile: 'standard', manualMode: 'auto', awarenessEnabled: true, globalStop: false }, aiEnabled: false, updatedAt: null },
+      settings: { persona: {}, participation: { profile: 'standard', manualMode: 'auto', awarenessEnabled: true, globalStop: false, quietUntil: null }, aiEnabled: false, updatedAt: null },
       automation: { enabled: false, state: 'not_connected', reason: 'channel_session_not_found' },
       decisions: [],
       sendIntents: [],

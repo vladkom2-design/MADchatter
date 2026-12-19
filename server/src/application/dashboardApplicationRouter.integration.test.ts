@@ -321,12 +321,15 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     );
     assert.equal(nullUsageProjection.usage, null);
 
+    const quietUntil = new Date(Date.now() + 15 * 60_000).toISOString();
     const saved = await fetch(baseUrl + '/api/application/settings', {
       method: 'PUT',
       headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         persona: { identityMode: 'custom', identityStory: 'Server-side persona', humorLevel: 68 },
-        participation: { manualMode: 'direct_only', globalStop: false, awarenessEnabled: false },
+        participation: {
+          manualMode: 'direct_only', globalStop: false, awarenessEnabled: false, quietUntil,
+        },
         ai: { enabled: true },
       }),
     });
@@ -338,6 +341,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(savedState.settings.participation.manualMode, 'direct_only');
     assert.equal(savedState.settings.participation.globalStop, false);
     assert.equal(savedState.settings.participation.awarenessEnabled, false);
+    assert.equal(savedState.settings.participation.quietUntil, quietUntil);
     assert.equal(savedState.settings.aiEnabled, true);
     assert.equal(savedState.automation.enabled, true);
 
@@ -358,6 +362,15 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     });
     assert.equal(invalid.status, 400);
 
+    const invalidQuietWindow = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        participation: { quietUntil: new Date(Date.now() + 25 * 60 * 60_000).toISOString() },
+      }),
+    });
+    assert.equal(invalidQuietWindow.status, 400);
+
     const csrfBlocked = await fetch(baseUrl + '/api/application/settings', {
       method: 'PUT',
       headers: { Origin: 'https://attacker.example', Cookie: cookie, 'Content-Type': 'application/json' },
@@ -369,11 +382,13 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       global_stop: boolean;
       manual_mode: string;
       awareness_enabled: boolean;
+      quiet_until: string | null;
       identity_story: string;
     }>(
       `SELECT participation_config->>'globalStop' = 'true' AS global_stop,
               participation_config->>'manualMode' AS manual_mode,
               participation_config->>'awarenessEnabled' = 'false' AS awareness_enabled,
+              participation_config->>'quietUntil' AS quiet_until,
               persona_config->>'botIdentityStory' AS identity_story
          FROM channel_settings WHERE channel_id = $1`,
       [channelId],
@@ -381,7 +396,17 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(persisted.rows[0]?.global_stop, true);
     assert.equal(persisted.rows[0]?.manual_mode, 'direct_only');
     assert.equal(persisted.rows[0]?.awareness_enabled, true);
+    assert.equal(persisted.rows[0]?.quiet_until, quietUntil);
     assert.equal(persisted.rows[0]?.identity_story, 'Server-side persona');
+
+    const resumed = await fetch(baseUrl + '/api/application/settings', {
+      method: 'PUT',
+      headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participation: { quietUntil: null } }),
+    });
+    assert.equal(resumed.status, 200);
+    const resumedState = await resumed.json() as Record<string, any>;
+    assert.equal(resumedState.settings.participation.quietUntil, null);
   } finally {
     if (server) await new Promise<void>((resolve, reject) =>
       server!.close((error) => error ? reject(error) : resolve()));

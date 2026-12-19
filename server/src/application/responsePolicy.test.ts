@@ -18,6 +18,7 @@ function context(patch: Partial<{
   role: 'streamer' | 'bot' | 'viewer';
   text: string;
   replyLogin: string | null;
+  quietUntil: string | null;
 }> = {}): ChannelContext {
   const message = {
     eventId: 'event-1', messageId: 'chat-1', userId: 'viewer-1',
@@ -45,7 +46,8 @@ function context(patch: Partial<{
     },
     ai: { enabled: true },
     participation: { profile: 'standard', manualMode: patch.manualMode ?? 'auto',
-      awarenessEnabled: true, globalStop: patch.globalStop ?? false, streamCompanionLimits: null },
+      awarenessEnabled: true, globalStop: patch.globalStop ?? false,
+      quietUntil: patch.quietUntil ?? null, streamCompanionLimits: null },
     recentChat: [message], streamMetadata: {
       availability: 'not_collected', observedAt: null, ageMs: null, streamId: null,
       title: null, category: null, gameId: null, startedAt: null, viewerCount: null,
@@ -152,6 +154,30 @@ test('quiet and direct-only permit only a direct mention or a reply to the bot',
     );
     assert.equal(reply.status, 'approved');
   }
+});
+
+test('temporary Quiet window blocks optional candidates but permits direct mentions and replies', () => {
+  const quietUntil = new Date(Date.now() + 10 * 60_000).toISOString();
+  const blocked = evaluateResponsePolicy(context({ quietUntil }), result());
+  assert.equal(blocked.status, 'suppressed');
+  if (blocked.status === 'suppressed') assert.equal(blocked.reasonCode, 'quiet_window_active');
+
+  const mention = evaluateResponsePolicy(
+    context({ quietUntil, text: '@madchatter answer this' }), result(),
+  );
+  assert.equal(mention.status, 'approved');
+  const reply = evaluateResponsePolicy(
+    context({ quietUntil, replyLogin: 'madchatter' }), result(),
+  );
+  assert.equal(reply.status, 'approved');
+
+  const expired = evaluateResponsePolicy(
+    context({ quietUntil: new Date(Date.now() - 1_000).toISOString() }), result(),
+  );
+  assert.equal(expired.status, 'approved');
+  const stop = evaluateResponsePolicy(context({ quietUntil, globalStop: true, text: '@madchatter answer this' }), result());
+  assert.equal(stop.status, 'suppressed');
+  if (stop.status === 'suppressed') assert.equal(stop.reasonCode, 'global_stop');
 });
 
 test('silence, skipped decisions and low confidence never produce a sendable candidate', () => {

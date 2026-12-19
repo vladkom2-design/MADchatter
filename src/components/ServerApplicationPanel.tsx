@@ -72,6 +72,7 @@ function reasonLabel(value: string | null): string {
     duplicate_recent_message: "Слишком похожее недавнее сообщение",
     near_duplicate_bot_message: "Бот уже недавно говорил почти то же самое",
     active_human_conversation: "Ответ пропущен: участники сейчас активно общаются",
+    quiet_window_active: "Временная тихая пауза ещё действует",
     invalid_candidate: "Ответ не прошёл проверку",
     channel_ai_disabled: "AI выключен для этого канала",
     provider_disabled: "Глобальный AI kill switch выключен",
@@ -223,6 +224,7 @@ export function ServerApplicationPanel() {
     manualMode?: "auto" | "quiet" | "direct_only";
     awarenessEnabled?: boolean;
     globalStop?: boolean;
+    quietUntil?: string | null;
   }) => {
     const current = useAppStore.getState();
     setSaving(true);
@@ -340,6 +342,9 @@ export function ServerApplicationPanel() {
     ? participation.manualMode : "auto";
   const awarenessEnabled = participation.awarenessEnabled !== false;
   const globalStop = participation.globalStop === true;
+  const quietUntil = typeof participation.quietUntil === "string" ? participation.quietUntil : null;
+  const quietUntilMs = quietUntil ? Date.parse(quietUntil) : Number.NaN;
+  const quietWindowActive = Number.isFinite(quietUntilMs) && quietUntilMs > Date.now();
   const session = state?.session;
   const deployment = state?.deployment;
   const decisionModelReady = Boolean(
@@ -473,6 +478,38 @@ export function ServerApplicationPanel() {
                           {label}
                         </button>
                       ))}
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-violet-400/15 bg-violet-400/[0.025] p-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="flex items-center gap-2 font-semibold text-gray-200">
+                          <Clock3 className="h-4 w-4 text-violet-300" /> Временная тихая пауза
+                        </span>
+                        <span className={quietWindowActive ? "text-violet-200" : "text-gray-500"}>
+                          {quietWindowActive && quietUntil ? `до ${dateLabel(quietUntil)}` : "не активна"}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {([5, 10, 30, 60] as const).map((minutes) => (
+                          <button key={minutes} type="button" disabled={saving || !state.available}
+                            onClick={() => void updateParticipation({
+                              quietUntil: new Date(Date.now() + minutes * 60_000).toISOString(),
+                            })}
+                            className="min-h-9 rounded-md border border-violet-400/20 bg-violet-400/[0.05] px-2 text-[10px] font-semibold text-violet-100 hover:bg-violet-400/10 disabled:opacity-40">
+                            {minutes} мин
+                          </button>
+                        ))}
+                      </div>
+                      {quietWindowActive && (
+                        <button type="button" disabled={saving || !state.available}
+                          onClick={() => void updateParticipation({ quietUntil: null })}
+                          className="min-h-9 w-full rounded-md border border-white/10 px-2 text-[10px] font-semibold text-gray-300 hover:bg-white/5 disabled:opacity-40">
+                          Снять паузу
+                        </button>
+                      )}
+                      <p className="text-[10px] leading-relaxed text-gray-500">
+                        Пауза блокирует необязательные ответы на сервере. Прямые @упоминания и ответы боту проходят;
+                        глобальный STOP блокирует всё и имеет приоритет. Пауза автоматически заканчивается по времени.
+                      </p>
                     </div>
                     <button type="button" disabled={saving || !state.available}
                       onClick={() => void updateParticipation({ awarenessEnabled: !awarenessEnabled })}

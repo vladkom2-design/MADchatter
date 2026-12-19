@@ -21,7 +21,7 @@ export type ChannelDecisionSkipReason =
   | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
   | 'self_message' | 'manual_quiet' | 'manual_direct_only'
-  | 'channel_ai_disabled' | 'active_human_conversation'
+  | 'channel_ai_disabled' | 'active_human_conversation' | 'quiet_window_active'
   | 'cost_budget_not_configured' | 'cost_budget_exceeded'
   | 'cost_rate_card_missing' | 'cost_budget_unavailable' | 'cost_budget_claim_unavailable';
 
@@ -405,6 +405,11 @@ export class ChannelDecisionGenerationPipeline {
     }
 
     const directlyAddressed = isBotDirectlyAddressed(context);
+    const quietUntilMs = context.participation.quietUntil
+      ? Date.parse(context.participation.quietUntil) : Number.NaN;
+    if (quietUntilMs > Date.now() && !directlyAddressed) {
+      return policyResult(context, 'quiet_window_active', 'A temporary Quiet window is active for optional participation.');
+    }
     if (context.participation.manualMode === 'direct_only' && !directlyAddressed) {
       return policyResult(context, 'manual_direct_only', 'Manual direct-only mode allows only direct addresses.');
     }

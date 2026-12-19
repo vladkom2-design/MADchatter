@@ -470,6 +470,41 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     [channelId],
   );
 
+  // A Quiet window enabled after model evaluation must be rechecked before a durable send intent is created.
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 hours'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
+  const quietWindowEventId = await insertEvent(12);
+  const quietWindowContext = contextFor(quietWindowEventId, 12);
+  const quietWindowClaim = await repository.beginEvaluation({
+    eventId: quietWindowEventId, sessionId, generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.equal(quietWindowClaim.status, 'claimed', `quiet-window final recheck fixture must claim: ${JSON.stringify(quietWindowClaim)}`);
+  const quietUntil = new Date(Date.now() + 60_000).toISOString();
+  await pool.query(
+    `UPDATE channel_settings
+        SET participation_config = COALESCE(participation_config, '{}'::jsonb) || jsonb_build_object('quietUntil', $2::text)
+      WHERE channel_id = $1`,
+    [channelId, quietUntil],
+  );
+  const quietWindowSuppressed = await repository.completeEvaluation({
+    context: quietWindowContext,
+    result: pipelineResult(quietWindowContext, 'This must not become a send intent during Quiet.'),
+  });
+  assert.equal(quietWindowSuppressed.status, 'suppressed');
+  if (quietWindowSuppressed.status === 'suppressed') {
+    assert.equal(quietWindowSuppressed.reasonCode, 'quiet_window_active');
+  }
+  await pool.query(
+    `UPDATE channel_settings
+        SET participation_config = COALESCE(participation_config, '{}'::jsonb) || '{"quietUntil":null}'::jsonb
+      WHERE channel_id = $1`,
+    [channelId],
+  );
+
   await pool.query(
     `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 hours'
       WHERE channel_session_id = $1 AND status <> 'cancelled'`,

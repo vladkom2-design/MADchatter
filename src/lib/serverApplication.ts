@@ -89,6 +89,7 @@ export interface ServerApplicationSettingsPatch {
     manualMode?: "auto" | "quiet" | "direct_only";
     awarenessEnabled?: boolean;
     globalStop?: boolean;
+    quietUntil?: string | null;
   };
 }
 export interface ServerApplicationRequestOptions {

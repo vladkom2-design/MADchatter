@@ -14,7 +14,7 @@ export type ResponsePolicyReason =
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
   | 'duplicate_content' | 'near_duplicate_bot_message'
-  | 'active_human_conversation' | 'evaluation_interrupted' | 'lease_lost'
+  | 'active_human_conversation' | 'quiet_window_active' | 'evaluation_interrupted' | 'lease_lost'
   | 'channel_ai_disabled' | 'provider_disabled' | 'decision_runtime_disabled'
   | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode'
   | 'cost_budget_not_configured' | 'cost_budget_exceeded' | 'cost_rate_card_missing'
@@ -199,12 +199,16 @@ export function evaluateResponsePolicy(
   if (context.event.currentMessage?.role === 'bot') return suppressed('self_message', result);
 
   const addressed = directAddress(context);
+  const quietUntilMs = context.participation.quietUntil
+    ? Date.parse(context.participation.quietUntil) : Number.NaN;
+  if (quietUntilMs > Date.now() && !addressed) return suppressed('quiet_window_active', result);
   if (context.participation.manualMode !== 'auto' && !addressed) return suppressed('manual_mode', result);
   if (result.status === 'skipped' && result.skipReason === 'channel_ai_disabled') return suppressed('channel_ai_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'provider_disabled') return suppressed('provider_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'decision_runtime_disabled') return suppressed('decision_runtime_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'vision_frame_unavailable') return suppressed('vision_frame_unavailable', result);
   if (result.status === 'skipped' && result.skipReason === 'active_human_conversation') return suppressed('active_human_conversation', result);
+  if (result.status === 'skipped' && result.skipReason === 'quiet_window_active') return suppressed('quiet_window_active', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_not_configured') return suppressed('cost_budget_not_configured', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_exceeded') return suppressed('cost_budget_exceeded', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_rate_card_missing') return suppressed('cost_rate_card_missing', result);
@@ -606,6 +610,11 @@ export class ResponseDecisionRepository {
       const addressed = evaluation.status === 'approved' && evaluation.directlyAddressed;
       if (!reasonCode && (mode === 'quiet' || mode === 'direct_only') && !addressed) {
         reasonCode = 'manual_mode';
+      }
+      const quietUntilMs = typeof currentParticipation.quietUntil === 'string'
+        ? Date.parse(currentParticipation.quietUntil) : Number.NaN;
+      if (!reasonCode && quietUntilMs > Date.now() && !addressed) {
+        reasonCode = 'quiet_window_active';
       }
 
       if (reasonCode) {

@@ -45,6 +45,7 @@ export interface ChannelContextParticipation {
   manualMode: 'auto' | 'quiet' | 'direct_only';
   awarenessEnabled: boolean;
   globalStop: boolean;
+  quietUntil?: string | null;
   streamCompanionLimits: {
     messagesPerHour: 30;
     messagesPerTenMinutes: 8;

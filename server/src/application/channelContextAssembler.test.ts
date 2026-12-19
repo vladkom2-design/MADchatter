@@ -57,6 +57,7 @@ const contextRow = {
     participationManualMode: 'direct_only',
     participationAwarenessEnabled: false,
     botsGlobalStop: true,
+    quietUntil: '2026-11-28T19:10:00.000Z',
   },
   settingsUpdatedAt: new Date('2026-11-28T17:00:00.000Z'),
   botUserId: 'bot-1',
@@ -143,6 +144,7 @@ test('assembler reads only the referenced channel session and returns bounded pe
   assert.equal(context.participation.manualMode, 'direct_only');
   assert.equal(context.participation.awarenessEnabled, false);
   assert.equal(context.participation.globalStop, true);
+  assert.equal(context.participation.quietUntil, '2026-11-28T19:10:00.000Z');
   assert.equal(context.participation.streamCompanionLimits?.messagesPerHour, 30);
   assert.deepEqual(context.recentChat.map((item) => item.messageId), ['chat-old-1', 'chat-old-2', 'chat-current']);
   assert.equal(context.recentChat[2]?.role, 'bot');
@@ -386,6 +388,7 @@ test('assembler enforces history bounds and clamps persona text and values', asy
   assert.equal(context.persona.activeProfiles.length, 12);
   assert.equal(context.persona.emoteDensity, 'moderate');
   assert.equal(context.participation.profile, 'standard');
+  assert.equal(context.participation.quietUntil, null);
   assert.equal(context.participation.streamCompanionLimits, null);
   assert.equal(context.bot.authorizationStatus, 'reauth_required');
   assert.equal(context.recentChat.length, 1);
