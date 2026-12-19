@@ -18,6 +18,16 @@ import { formatChatLog } from "../lib/chatUtils";
 import { retrieveRelevantMemories, formatMemoryContext, formatDirectorNotesContext } from "../lib/memoryRetrieval";
 import { getAvailableEmoteNames } from "../lib/emotes";
 import { resolveCurrentR34lAdaptation } from "../lib/r34lAdaptation";
+import { generateId } from "../lib/ids";
+import {
+  createServerAIOperation,
+  getServerAIBudget,
+  getServerAIOperation,
+  getServerApplicationState,
+  getServerGenerationProvider,
+  waitForServerAIOperation,
+  type ServerAIOperation,
+} from "../lib/serverAiOperations";
 import {
   Flame,
   Tv,
@@ -73,6 +83,13 @@ export function TheForge() {
   const hasForgedOnce = useAppStore((s) => s.hasForgedOnce);
   const streamCaptureActive = useAppStore((s) => s.streamCaptureActive);
   const authTick = useAppStore((s) => s.authTick);
+  const [serverReadiness, setServerReadiness] = useState({
+    loading: true,
+    sessionAvailable: false,
+    providerConfigured: false,
+    budgetConfigured: false,
+    rateCardAvailable: false,
+  });
   // effectiveMode: the mode that actually renders (CORE when STUDIO is
   // unavailable on the current viewport). Drives core-vs-studio behavior.
   const interfaceMode = useEffectiveMode();
@@ -88,21 +105,69 @@ export function TheForge() {
   // Multi-bot: the manual-send identity (manualSendBotId) lives in the store so
   // the header picker (ForgeLayout → SendAsPicker) and this send path share it.
 
+  useEffect(() => {
+    let current = true;
+    if (platform !== "twitch") {
+      setServerReadiness({
+        loading: false,
+        sessionAvailable: false,
+        providerConfigured: false,
+        budgetConfigured: false,
+        rateCardAvailable: false,
+      });
+      return () => { current = false; };
+    }
+
+    setServerReadiness((state) => ({ ...state, loading: true }));
+    Promise.all([
+      getServerApplicationState(),
+      getServerGenerationProvider(),
+      getServerAIBudget(),
+    ]).then(([applicationState, provider, budget]) => {
+      if (!current) return;
+      setServerReadiness({
+        loading: false,
+        sessionAvailable: applicationState.available && Boolean(applicationState.session?.available),
+        providerConfigured: provider.configured,
+        budgetConfigured: budget.configured,
+        rateCardAvailable: budget.rateCardAvailable,
+      });
+    }).catch(() => {
+      if (!current) return;
+      setServerReadiness({
+        loading: false,
+        sessionAvailable: false,
+        providerConfigured: false,
+        budgetConfigured: false,
+        rateCardAvailable: false,
+      });
+    });
+
+    return () => { current = false; };
+  }, [platform, authTick, streamMetadata?.channelName]);
+
   const setupStatus = useMemo(() => {
     const loggedIn = platform === "kick" ? !!getKickSession() : platform === "joystick" ? !!getJoystickSession() : !!getServerTwitchIdentity();
     const loginUsername = platform === "kick" ? getKickSession()?.username : platform === "joystick" ? getJoystickSession()?.username : getServerTwitchIdentity()?.username;
     const channelSet = !!(streamMetadata?.channelName && streamMetadata.channelName.trim().length > 0);
-    const hasApiKey = hasAnyApiKey();
+    const isTwitch = platform === "twitch";
+    const hasApiKey = isTwitch ? serverReadiness.providerConfigured : hasAnyApiKey();
     const capturing = streamCaptureActive;
-    // In Core Mode, stream capture is optional (utility dock, not required).
-    // Login is also not required for TheForge to show its UI — the CoreLaunchpadHero
-    // handles login guidance, and the CoreReadinessStrip shows login status.
-    // TheForge should show its actual Forge UI once channel + API key are set.
-    const complete = interfaceMode === "core"
-      ? channelSet && hasApiKey
-      : loggedIn && channelSet && hasApiKey && capturing;
-    return { loggedIn, loginUsername, channelSet, hasApiKey, capturing, complete };
-  }, [platform, streamMetadata?.channelName, streamCaptureActive, authTick, interfaceMode]);
+    const complete = isTwitch
+      ? loggedIn && channelSet && serverReadiness.sessionAvailable && hasApiKey &&
+        serverReadiness.budgetConfigured && serverReadiness.rateCardAvailable
+      : interfaceMode === "core"
+        ? channelSet && hasApiKey
+        : loggedIn && channelSet && hasApiKey && capturing;
+    return {
+      loggedIn, loginUsername, channelSet, hasApiKey, capturing, complete,
+      isTwitch,
+      sessionAvailable: serverReadiness.sessionAvailable,
+      budgetConfigured: serverReadiness.budgetConfigured,
+      rateCardAvailable: serverReadiness.rateCardAvailable,
+      readinessLoading: serverReadiness.loading,
+    };
+  }, [platform, streamMetadata?.channelName, streamCaptureActive, authTick, interfaceMode, serverReadiness]);
 
   const handleForge = async (forceCount?: number) => {
     if (isForging) return;
