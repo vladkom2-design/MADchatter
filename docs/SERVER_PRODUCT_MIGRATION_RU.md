@@ -87,8 +87,8 @@ Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI 
 | **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
 | **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code и selective CI прошли ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705), commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`); полный workflow_dispatch и deployment smoke ожидаются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | **P1 — in progress:** Stage 12.1–12.5 implementation passed [CI #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914) (314 Server unit tests, migrations 0001–0014/idempotent rerun, PostgreSQL import integration, API/Runtime readiness and Stage 9.4 chaos); Streamer Data UI passed [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819). Remaining: real owner-channel import/export smoke, reconciliation and cutover decision. See [Stage 12 record](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
-| **13 — Server Forge & interactive AI** | Stage 13.1–13.3b приняты; Stage 13.4a server-side live transcript + one-shot frame path принят по CI #50416739679; далее 13.4 parity и 13.5 Dashboard cutover | 11, 12 | P2 — in progress |
-| **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
+| **13 — Server Forge & interactive AI** | Core Twitch Manual Forge slice Stage 13.1–13.5 прошёл CI: server operation/budget/Vision path и Dashboard provider/budget/Generate/Refine/history/context cutover. Briefing/moment/episode synthesis deferred; real Twitch/provider/media — Stage 19 | 11, 12 | P2 — core Twitch Forge slice accepted; broader scope deferred |
+| **14 — Twitch AutoForge parity** | Stage 14.1 source audit complete. Обнаружены два blocker перед active: параллельный browser AutoForge hook для Twitch и отсутствие owner/month USD reservation в autonomous paid path. Далее 14.2 — budget gate + server-only loop; 14.3 — finalized transcript opportunities в тот же decision gate; затем policy parity/HUD | 11–13 | P2 — in progress |
 | **15 — Rules, actions & Smart Replies** | Server rule evaluation/execution, durable delayed actions, Smart Reply lifecycle и unified delivery | 12–14 | P3 |
 | **16 — R34L & adaptive learning** | Server-side chat observation, bounded learning, profile lifecycle, feedback provenance, decay и rollback | 12, 14 | P3 |
 | **17 — Independent Stream Companion driver** | Audio/visual opportunities могут запускать server evaluation без chat-event trigger | 14, 16 | P3 |
@@ -270,6 +270,16 @@ Acceptance:
 - Shadow никогда не создаёт send intent;
 - active gate остаётся явным и обратимым.
 
+### Stage 14.1 — source parity audit (завершён как документационный срез)
+
+Аудит [Stage 14 record](STAGE14_TWITCH_AUTOFORGE_PARITY_RU.md) сравнил текущий single-bot browser hook с server consumer. Подтверждены:
+- Browser hook useAutoForge всё ещё запускает autoforgeDecide из собственного 1-second heartbeat и вызывает getPlatformSendFn; Stage 13.5 перенёс только Manual Forge, не AutoForge. До server active Twitch browser hook должен быть отключён, иначе возможны два независимых decision/send path.
+- Server pipeline имеет STOP/auth/session/channel opt-in, direct-only/quiet, durable event dedupe, local decision → paid generation → sender, evaluation quotas 20/10m и 60/hour, send pacing 8/10m и 30/hour с minimum gap.
+- Критический gap: ChannelDecisionOutboxConsumer / ChannelDecisionGenerationPipeline / ResponsePolicyApplicationService не используют Stage 13.3b cost reservation/settlement. Количество оценок ограничено, но monthly USD spend не ограничен жёстким owner budget.
+- Browser имеет дополнительные функции, пока не перенесённые на сервер: fuzzy/spoken mentions, vibe/saturation/participation-awareness gates, configurable per-action pacing, manual-activity cooldown, semantic anti-repeat, user rules and parts of memory/thread/sentiment context.
+- Текущий server consumer получает только chat events; finalized transcript opportunities запланированы на Stage 14.3 в том же pipeline, а не как второй model loop.
+
+**Следующий срез — Stage 14.2:** подключить monetary budget reserve/settlement к автономной generation до provider handoff; поставить server-only ownership gate для Twitch и отключить browser decision/timer/send path; добавить sanitized mode/readiness controls и active safety gate. Active не включать до полного regression и operator approval.
 ### Stage 15 — Rules, actions & Smart Replies
 
 **Цель:** перенести rule execution и mention assistance из browser hooks в durable server services.
@@ -422,7 +432,7 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Текущая последовательность:** Stage 12 остаётся с незавершённым owner-channel import/export reconciliation; Stage 13.3b budget/rate-card и Stage 13.4a server Vision slice приняты CI. Для завершения Stage 13 остаются нужная parity/обвязка и Stage 13.5 Dashboard cutover. Затем Stage 14–18 переносят AutoForge, Rules/Smart Replies, R34L, Stream Companion и завершают frontend cutover. Stage 19 готовит и проверяет live operation/chat activity; Stage 20 отвечает за controlled production rollout и hardening.
+**Текущая последовательность:** Stage 12 остаётся с незавершённым owner-channel import/export reconciliation. Core Twitch Manual Forge slice Stage 13.1–13.5 прошёл CI; briefing/moment/episode synthesis deferred. Stage 14.1 source audit завершён: перед active необходимо подключить owner/month USD reservation к автономной генерации и отключить параллельный browser AutoForge loop для Twitch; следующий срез — Stage 14.2. Stage 14.3 добавит finalized transcript opportunities в тот же server decision gate. После AutoForge идут Stage 15–18 (Rules/Smart Replies, R34L, Stream Companion и полный browser AI cleanup). Ранний controlled shadow rehearsal возможен после денежных ограничителей; Stage 19 остаётся финальной live acceptance. Stage 20 — controlled production rollout.
 
 Отложенная проверка Stage 11 не потеряна: она включена в общий live acceptance Stage 19. До принятия cost controls Stage 13.3b не запускать платный shadow. Production behavior остаётся opt-in; AI_APPLICATION_ENABLED и channel AI не включаются автоматически.
 
