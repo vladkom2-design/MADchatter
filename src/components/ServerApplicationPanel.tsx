@@ -764,7 +764,7 @@ export function ServerApplicationPanel() {
                         <span className={mediaPolicyReady ? "text-emerald-300 text-right" : "text-amber-200 text-right"}>{mediaPolicyLabel}</span>
                       </div>
                       <div className="flex items-center justify-between gap-3 border-t border-white/[0.07] pt-2">
-                        <span className="font-semibold text-gray-300">Платный ответной контур</span>
+                        <span className="font-semibold text-gray-300">Контур платного ответа</span>
                         <span className={replyPipelineReady ? "font-bold text-emerald-300" : "font-bold text-amber-200"}>
                           {replyPipelineReady ? "конфигурация готова" : "не готов"}
                         </span>
