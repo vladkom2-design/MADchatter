@@ -73,7 +73,14 @@ export interface ChannelContext {
   /** Internal owner scope used only by server repositories; never forwarded to model prompts. */
   ownerId: string;
   memory: ChannelMemoryContext;
-  event: { id: string; type: 'twitch.chat.message.received'; createdAt: string; currentMessage: ChannelContextChatMessage };
+  event: {
+    id: string;
+    type: 'twitch.chat.message.received' | 'twitch.stream.transcript.finalized';
+    createdAt: string;
+    currentMessage: ChannelContextChatMessage | null;
+    transcriptSegment: (ChannelContextTranscriptSegment & { speakerAttribution: 'unknown' }) | null;
+    transcriptStreamId: string | null;
+  };
   channel: { id: string; broadcasterId: string; login: string; displayName: string; language: string };
   session: { id: string; generation: number; startedAt: string | null; chatStatus: string };
   bot: { userId: string; login: string; displayName: string; authorizationStatus: 'active' | 'reauth_required' | 'revoked' };
@@ -146,9 +153,20 @@ interface ChannelSettingsRow {
   contentClassificationLabels?: string[] | null;
 }
 interface RecentOutboxRow { id: string; createdAt: Date | string; payload: unknown; }
-interface ParsedEvent { sessionId: string; generation: number; message: Record<string, unknown>; createdAt: string; }
+interface ParsedEvent {
+  sessionId: string;
+  generation: number;
+  eventType: 'twitch.chat.message.received' | 'twitch.stream.transcript.finalized';
+  message: Record<string, unknown> | null;
+  transcriptSegment: ChannelContextTranscriptSegment | null;
+  transcriptStreamId: string | null;
+  createdAt: string;
+}
 
 const CHAT_EVENT_TYPE = 'twitch.chat.message.received';
+const TRANSCRIPT_EVENT_TYPE = 'twitch.stream.transcript.finalized';
+const MAX_TRANSCRIPT_SEGMENT_AGE_MS = 90_000;
+const MAX_TRANSCRIPT_SEGMENT_DURATION_MS = 60_000;
 const DEFAULT_MAX_RECENT_MESSAGES = 25;
 const MAX_RECENT_MESSAGES = 50;
 const MAX_MESSAGE_CHARACTERS = 1_200;
@@ -193,18 +211,65 @@ function parseEvent(event: OutboxDispatchEvent): ParsedEvent {
     typeof event.aggregateId !== 'string' || !event.aggregateId.trim() ||
     typeof event.createdAt !== 'string'
   ) throw new ChannelContextAssemblyError('invalid_event');
-  if (event.aggregateType !== 'channel_session' || event.eventType !== CHAT_EVENT_TYPE) {
+  if (event.aggregateType !== 'channel_session' ||
+      (event.eventType !== CHAT_EVENT_TYPE && event.eventType !== TRANSCRIPT_EVENT_TYPE)) {
     throw new ChannelContextAssemblyError('unsupported_event');
   }
   const createdAt = toIso(event.createdAt);
   const payload = asRecord(event.payload);
-  const message = payload ? asRecord(payload.message) : null;
   const generation = payload?.generation;
   if (!createdAt || !payload || payload.sessionId !== event.aggregateId ||
-      !Number.isSafeInteger(generation) || Number(generation) < 1 || !message) {
+      !Number.isSafeInteger(generation) || Number(generation) < 1) {
     throw new ChannelContextAssemblyError('invalid_event_payload');
   }
-  return { sessionId: event.aggregateId, generation: Number(generation), message, createdAt };
+
+  if (event.eventType === CHAT_EVENT_TYPE) {
+    const message = asRecord(payload.message);
+    if (!message) throw new ChannelContextAssemblyError('invalid_event_payload');
+    return {
+      sessionId: event.aggregateId,
+      generation: Number(generation),
+      eventType: CHAT_EVENT_TYPE,
+      message,
+      transcriptSegment: null,
+      transcriptStreamId: null,
+      createdAt,
+    };
+  }
+
+  const streamId = requiredText(payload.streamId);
+  const rawSegment = asRecord(payload.segment);
+  const segmentId = requiredText(rawSegment?.id);
+  const text = requiredText(rawSegment?.text);
+  const startedAt = toIso(typeof rawSegment?.startedAt === 'string' ? rawSegment.startedAt : null);
+  const endedAt = toIso(typeof rawSegment?.endedAt === 'string' ? rawSegment.endedAt : null);
+  if (!streamId || streamId.length > 100 || !rawSegment || !segmentId ||
+      !/^[A-Za-z0-9._:-]{1,80}$/.test(segmentId) || !text || text.length > MAX_MESSAGE_CHARACTERS ||
+      !startedAt || !endedAt) {
+    throw new ChannelContextAssemblyError('invalid_event_payload');
+  }
+  const startMs = Date.parse(startedAt);
+  const endMs = Date.parse(endedAt);
+  const ageMs = Date.now() - endMs;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs ||
+      endMs - startMs > MAX_TRANSCRIPT_SEGMENT_DURATION_MS ||
+      ageMs < -10_000 || ageMs > MAX_TRANSCRIPT_SEGMENT_AGE_MS) {
+    throw new ChannelContextAssemblyError('invalid_event_payload');
+  }
+  return {
+    sessionId: event.aggregateId,
+    generation: Number(generation),
+    eventType: TRANSCRIPT_EVENT_TYPE,
+    message: null,
+    transcriptSegment: {
+      id: segmentId,
+      text: text.slice(0, MAX_MESSAGE_CHARACTERS),
+      startedAt,
+      endedAt,
+    },
+    transcriptStreamId: streamId,
+    createdAt,
+  };
 }
 
 function normalizePersona(value: unknown): ChannelContextPersona {
@@ -353,8 +418,8 @@ export class ChannelContextAssembler {
 
   async assemble(event: OutboxDispatchEvent): Promise<ChannelContext> {
     const parsed = parseEvent(event);
-    const broadcasterId = requiredText(parsed.message.broadcasterUserId);
-    if (!broadcasterId) throw new ChannelContextAssemblyError('invalid_event_payload');
+    const broadcasterId = parsed.message ? requiredText(parsed.message.broadcasterUserId) : null;
+    if (parsed.eventType === CHAT_EVENT_TYPE && !broadcasterId) throw new ChannelContextAssemblyError('invalid_event_payload');
 
     let contextResult;
     try {
@@ -405,7 +470,8 @@ export class ChannelContextAssembler {
           AND stream_meta.session_id = session.id
           AND stream_meta.session_generation = session.generation
          WHERE session.id = $1 AND session.generation = $2
-           AND channel.broadcaster_id = $3 AND owner.status = 'active'
+           AND ($3::text IS NULL OR channel.broadcaster_id = $3)
+           AND owner.status = 'active'
          LIMIT 1`,
         [parsed.sessionId, parsed.generation, broadcasterId],
       );
@@ -413,10 +479,16 @@ export class ChannelContextAssembler {
 
     const row = contextResult.rows[0];
     if (!row) throw new ChannelContextAssemblyError('context_not_found');
-    const currentMessage = normalizeChatMessage(
-      parsed.message, event.id, parsed.createdAt, row.broadcasterId, row.botUserId,
-    );
-    if (!currentMessage) throw new ChannelContextAssemblyError('invalid_event_payload');
+    const currentMessage = parsed.message
+      ? normalizeChatMessage(parsed.message, event.id, parsed.createdAt, row.broadcasterId, row.botUserId)
+      : null;
+    if (parsed.eventType === CHAT_EVENT_TYPE && !currentMessage) {
+      throw new ChannelContextAssemblyError('invalid_event_payload');
+    }
+    if (parsed.eventType === TRANSCRIPT_EVENT_TYPE &&
+        (row.streamStatus !== 'live' || row.streamId !== parsed.transcriptStreamId)) {
+      throw new ChannelContextAssemblyError('context_not_found');
+    }
 
     let recentResult;
     try {
@@ -428,7 +500,8 @@ export class ChannelContextAssembler {
             AND (created_at, id) < ($3::timestamptz, $4::uuid)
           ORDER BY created_at DESC, id DESC
           LIMIT $5`,
-        [parsed.sessionId, CHAT_EVENT_TYPE, parsed.createdAt, event.id, this.maxRecentMessages - 1],
+        [parsed.sessionId, CHAT_EVENT_TYPE, parsed.createdAt, event.id,
+          Math.max(1, this.maxRecentMessages - (currentMessage ? 1 : 0))],
       );
     } catch { throw new ChannelContextAssemblyError('database_unavailable'); }
 
@@ -438,7 +511,8 @@ export class ChannelContextAssembler {
       ))
       .filter((message): message is ChannelContextChatMessage => message !== null)
       .reverse();
-    const recentChat = [...olderMessages, currentMessage].slice(-this.maxRecentMessages);
+    const recentChat = (currentMessage ? [...olderMessages, currentMessage] : olderMessages)
+      .slice(-this.maxRecentMessages);
     let characterCount = recentChat.reduce((total, message) => total + message.text.length, 0);
     while (recentChat.length > 1 && characterCount > MAX_TOTAL_CHAT_CHARACTERS) {
       const removed = recentChat.shift();
@@ -450,10 +524,19 @@ export class ChannelContextAssembler {
       : row.botAuthStatus === 'reauth_required' ? 'reauth_required' : 'active';
 
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       ownerId: row.ownerId,
       memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
-      event: { id: event.id, type: CHAT_EVENT_TYPE, createdAt: parsed.createdAt, currentMessage },
+      event: {
+        id: event.id,
+        type: parsed.eventType,
+        createdAt: parsed.createdAt,
+        currentMessage,
+        transcriptSegment: parsed.transcriptSegment
+          ? { ...parsed.transcriptSegment, speakerAttribution: 'unknown' as const }
+          : null,
+        transcriptStreamId: parsed.transcriptStreamId,
+      },
       channel: {
         id: row.channelId,
         broadcasterId: row.broadcasterId,
