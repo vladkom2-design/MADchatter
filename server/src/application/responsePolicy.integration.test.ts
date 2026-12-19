@@ -9,6 +9,7 @@ import {
 } from './responsePolicy.js';
 import type { ChannelContext } from './channelContextAssembler.js';
 import type {
+  ChannelDecisionAction,
   ChannelDecisionGenerationPipeline,
   ChannelDecisionPipelineResult,
 } from './channelDecisionPipeline.js';
