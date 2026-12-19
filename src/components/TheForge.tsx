@@ -386,18 +386,23 @@ export function TheForge() {
         if (!setupStatus.complete) {
           throw new Error("Серверный Forge пока не готов. Проверьте Twitch-сессию, провайдера, бюджет и rate card в панели «Серверный контур».");
         }
+        if (forgeContextMode === "live_stream" && !setupStatus.visionCapable) {
+          throw new Error("Для live-контекста нужно явно включить Vision capability у серверного провайдера.");
+        }
         const requestedCount = forceCount ?? (fmmState.hasForgedOnce ? 3 : 2);
         const candidateCount = Math.min(3, Math.max(1, Math.trunc(requestedCount)));
         const operatorInstruction = [
           `Создай ровно ${candidateCount} разных вариантов короткого сообщения для Twitch-чата.`,
-          "Используй текущую серверную историю чата, серверный профиль канала и серверную память. Не придумывай события или факты.",
+          forgeContextMode === "live_stream"
+            ? "Учитывай свежую речь стримера и один актуальный кадр собственного эфира, если они доступны. Не приписывай слова конкретному человеку без подтверждённой атрибуции."
+            : "Используй текущую серверную историю чата, серверный профиль канала и серверную память. Не придумывай события или факты.",
           memoryContext,
         ].filter(Boolean).join("\n\n");
         const created = await createServerAIOperation(
           "forge.generate",
           {
             instruction: operatorInstruction,
-            contextMode: "recent_chat",
+            contextMode: forgeContextMode,
             candidateCount,
           },
           generateId(),
@@ -574,6 +579,9 @@ export function TheForge() {
     const toastId = toast.loading(`Refining variant #${id}...`);
     try {
       if (platform === "twitch") {
+        if (forgeContextMode === "live_stream" && !setupStatus.visionCapable) {
+          throw new Error("Для live-контекста нужно явно включить Vision capability у серверного провайдера.");
+        }
         const refinementLabels: Record<string, string> = {
           punchier: "Сделай текст короче, энергичнее и выразительнее, сохранив смысл.",
           funnier: "Добавь уместный юмор и лёгкую иронию, не меняя факты.",
@@ -587,7 +595,7 @@ export function TheForge() {
           "forge.refine",
           {
             instruction,
-            contextMode: "recent_chat",
+            contextMode: forgeContextMode,
             candidateText: variant.message,
           },
           generateId(),
