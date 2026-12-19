@@ -670,10 +670,17 @@ export function TheForge() {
                     <span className="text-gray-400 mr-1 font-semibold">TOTAL:</span>
                     <span className="text-orange-400 font-bold">{lastTokenUsage.total_tokens}</span>
                   </div>
-                  <div className="bg-green-500/5 px-2 py-0.5 rounded border border-green-500/20">
-                    <span className="text-gray-400 mr-1 font-semibold">EST. COST:</span>
-                    <span className="text-green-400 font-bold">${calculateCost(lastTokenUsage.prompt_tokens, lastTokenUsage.completion_tokens)}</span>
-                  </div>
+                  {platform === "twitch" ? (
+                    <div className="bg-cyan-500/5 px-2 py-0.5 rounded border border-cyan-500/20">
+                      <span className="text-gray-400 mr-1 font-semibold">COST:</span>
+                      <span className="text-cyan-200 font-bold">server budget tracked</span>
+                    </div>
+                  ) : (
+                    <div className="bg-green-500/5 px-2 py-0.5 rounded border border-green-500/20">
+                      <span className="text-gray-400 mr-1 font-semibold">EST. COST:</span>
+                      <span className="text-green-400 font-bold">${calculateCost(lastTokenUsage.prompt_tokens, lastTokenUsage.completion_tokens)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
