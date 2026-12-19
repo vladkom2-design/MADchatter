@@ -100,7 +100,7 @@ Stage 11 — контрольная плоскость и серверное р�
 2. Dashboard UI для provider/model/health ещё не создан. Browser legacy provider keys/SDK calls остаются до Stage 18; новые API уже доступны.
 3. Manual Forge/Refine/Vision jobs и browser interactive flows — Stage 13.
 4. Durable memory/profile/jokes/episodic retrieval — Stage 12; сейчас не добавляется несуществующая память в local context.
-5. Versioned pricing catalog и monetary spend caps не реализованы. Есть bounded evaluation count/output limits и generation token usage, но реальную cost оценку без достоверной цены нужно показывать как unknown. Cost-aware active rollout — обязательный Stage 19 hardening item.
+5. Versioned pricing catalog и monetary spend caps не реализованы. Есть bounded evaluation count/output limits и generation token usage, но реальную cost оценку без достоверной цены нужно показывать как unknown. Cost-aware active rollout — обязательный Stage 20 hardening item; Stage 19 требует завершённого Stage 13.3b budget/rate-card gate до платного shadow.
 6. Vision capability у модели задаётся оператором; connection check не проверяет vision payload.
 7. Реальный Ollama model pull/latency/RAM, реальный paid provider и live Twitch smoke не входят в CI. Для активного пилота необходим отдельный shadow/deployment smoke с AI_APPLICATION_ENABLED оставленным off до принятия оператором результата.
 
