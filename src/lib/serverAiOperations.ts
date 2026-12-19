@@ -60,6 +60,15 @@ export interface ServerGenerationProviderCheck {
   usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null;
 }
 
+export interface ServerDecisionRuntimeStatus {
+  schemaVersion: 1;
+  enabled: boolean;
+  model: string;
+  state: "disabled" | "ready" | "model_missing" | "unavailable";
+  checkedAt: string;
+  lastSafeErrorCode: string | null;
+}
+
 export interface ServerGenerationProviderInput {
   provider: ServerGenerationProviderName;
   model: string;
@@ -489,6 +498,25 @@ export async function checkServerGenerationProvider(
     throw new ServerAIOperationRequestError("invalid_response", "Сервер вернул некорректный результат проверки провайдера.", status);
   }
   return payload as unknown as ServerGenerationProviderCheck;
+}
+
+export async function getServerDecisionRuntime(
+  options: ServerAIOperationRequestOptions = {},
+): Promise<ServerDecisionRuntimeStatus> {
+  const { payload, status } = await requestJson("/api/v1/ai/decision-runtime", "GET", undefined, options);
+  if (!isRecord(payload) || payload.schemaVersion !== 1 ||
+      typeof payload.enabled !== "boolean" ||
+      typeof payload.model !== "string" ||
+      !["disabled", "ready", "model_missing", "unavailable"].includes(String(payload.state)) ||
+      typeof payload.checkedAt !== "string" ||
+      (payload.lastSafeErrorCode !== null && typeof payload.lastSafeErrorCode !== "string")) {
+    throw new ServerAIOperationRequestError(
+      "invalid_response",
+      "Сервер вернул некорректное состояние локальной decision-модели.",
+      status,
+    );
+  }
+  return payload as unknown as ServerDecisionRuntimeStatus;
 }
 
 export async function getServerAIBudget(
