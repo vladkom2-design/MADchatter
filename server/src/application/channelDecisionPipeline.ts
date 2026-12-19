@@ -342,7 +342,7 @@ export class ChannelDecisionGenerationPipeline {
   private readonly captureFrame: ((context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>) | undefined;
   private readonly requireCostReservation: boolean;
   private readonly costBudgetRepository: ChannelDecisionPipelineConfig['costBudgetRepository'];
-  private readonly generationPricing: ChannelDecisionPricingRequest | undefined;
+  private readonly generationPricing: ChannelDecisionPipelineConfig['generationPricing'];
 
   constructor(
     private readonly decisionModel: LocalDecisionModelGateway,
