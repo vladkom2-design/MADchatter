@@ -242,7 +242,11 @@ export function createServerAIOperation(
   idempotencyKey: string,
   options: ServerAIOperationRequestOptions = {},
 ): Promise<{ operation: ServerAIOperation; replayed: boolean }> {
-  validateInput(operationType, input);
+  try {
+    validateInput(operationType, input);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
     return Promise.reject(new ServerAIOperationRequestError(
       "invalid_idempotency_key",
