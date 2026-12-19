@@ -141,7 +141,7 @@ const NEAR_DUPLICATE_MINIMUM_UNIQUE_TOKENS = 5;
 const NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.82;
 
 function lexicalTokens(value: string): Set<string> {
-  return new Set(normalizedText(value).match(/[\\p{L}\\p{N}]+/gu) ?? []);
+  return new Set(normalizedText(value).match(/[\p{L}\p{N}]+/gu) ?? []);
 }
 
 function isLexicalNearDuplicate(candidate: string, previous: string): boolean {
