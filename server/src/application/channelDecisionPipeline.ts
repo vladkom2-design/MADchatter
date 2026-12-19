@@ -296,6 +296,7 @@ export interface ChannelDecisionPipelineClaim {
   decisionId: string;
   workerId: string;
   directlyAddressed: boolean;
+  visionRequired: boolean;
 }
 
 function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
@@ -475,6 +476,7 @@ export class ChannelDecisionGenerationPipeline {
             generation: context.session.generation,
             workerId: claim.workerId,
             directlyAddressed,
+            visionRequired: frameMayBeAttached,
           }, {
             ...this.generationPricing,
             inputTokenCeiling,
