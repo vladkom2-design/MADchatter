@@ -157,6 +157,9 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       sessionCookie: { name: cookieName, secure: true, ttlDays: 1 },
       dashboardOrigin: origin,
       applicationEnabled: true,
+      decisionRuntimeEnabled: true,
+      mediaEnabled: true,
+      allowTextOnlyDegradedMode: true,
     }));
     server = createServer(app).listen(0, '127.0.0.1');
     await once(server, 'listening');
