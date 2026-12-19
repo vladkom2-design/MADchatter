@@ -221,6 +221,7 @@ export function ServerApplicationPanel() {
 
   const updateParticipation = async (patch: {
     manualMode?: "auto" | "quiet" | "direct_only";
+    awarenessEnabled?: boolean;
     globalStop?: boolean;
   }) => {
     const current = useAppStore.getState();
@@ -229,6 +230,7 @@ export function ServerApplicationPanel() {
     try {
       const updated = await updateServerApplicationSettings({ participation: patch });
       if (patch.manualMode) current.setParticipationManualMode(patch.manualMode);
+      if (patch.awarenessEnabled !== undefined) current.setParticipationAwarenessEnabled(patch.awarenessEnabled);
       if (patch.globalStop !== undefined) current.setBotsGlobalStop(patch.globalStop);
       setState(updated);
       toast.success("Серверные ограничения обновлены");
@@ -336,6 +338,7 @@ export function ServerApplicationPanel() {
   const participation = state?.settings.participation ?? {};
   const manualMode = participation.manualMode === "quiet" || participation.manualMode === "direct_only"
     ? participation.manualMode : "auto";
+  const awarenessEnabled = participation.awarenessEnabled !== false;
   const globalStop = participation.globalStop === true;
   const session = state?.session;
   const deployment = state?.deployment;
@@ -471,6 +474,19 @@ export function ServerApplicationPanel() {
                         </button>
                       ))}
                     </div>
+                    <button type="button" disabled={saving || !state.available}
+                      onClick={() => void updateParticipation({ awarenessEnabled: !awarenessEnabled })}
+                      aria-pressed={awarenessEnabled}
+                      className={cn("flex min-h-11 w-full items-center justify-between rounded-lg border px-3 text-left text-[11px] font-semibold disabled:opacity-40",
+                        awarenessEnabled ? "border-cyan-400/25 bg-cyan-400/[0.05] text-cyan-100" : "border-white/10 bg-white/[0.02] text-gray-400 hover:bg-white/5")}>
+                      <span className="flex items-center gap-2"><Activity className="h-4 w-4" /> Учитывать активность чата</span>
+                      <span>{awarenessEnabled ? "включено" : "выключено"}</span>
+                    </button>
+                    <p className="text-[10px] leading-relaxed text-gray-500">
+                      В режиме «Авто» сервер не запускает локальную AI-оценку для необязательного ответа,
+                      если за 20 секунд поступило не менее 4 сообщений от 2 разных людей.
+                      Прямое обращение к боту обходит это ограничение; Quiet, Direct-only и STOP работают независимо.
+                    </p>
                     <button type="button" disabled={saving || !state.available}
                       onClick={() => void updateParticipation({ globalStop: !globalStop })}
                       aria-pressed={globalStop}

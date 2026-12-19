@@ -365,15 +365,22 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     });
     assert.equal(csrfBlocked.status, 403);
 
-    const persisted = await pool.query<{ global_stop: boolean; manual_mode: string; identity_story: string }>(
+    const persisted = await pool.query<{
+      global_stop: boolean;
+      manual_mode: string;
+      awareness_enabled: boolean;
+      identity_story: string;
+    }>(
       `SELECT participation_config->>'globalStop' = 'true' AS global_stop,
               participation_config->>'manualMode' AS manual_mode,
+              participation_config->>'awarenessEnabled' = 'false' AS awareness_enabled,
               persona_config->>'botIdentityStory' AS identity_story
          FROM channel_settings WHERE channel_id = $1`,
       [channelId],
     );
     assert.equal(persisted.rows[0]?.global_stop, true);
     assert.equal(persisted.rows[0]?.manual_mode, 'direct_only');
+    assert.equal(persisted.rows[0]?.awareness_enabled, true);
     assert.equal(persisted.rows[0]?.identity_story, 'Server-side persona');
   } finally {
     if (server) await new Promise<void>((resolve, reject) =>
