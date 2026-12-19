@@ -466,6 +466,11 @@ export function ServerApplicationPanel() {
                       API-ключ хранится только на сервере в зашифрованном виде. Dashboard никогда не получает сохранённый ключ обратно.
                       Для изменения модели или настроек нужно повторно ввести ключ.
                     </p>
+                    <p className="text-[10px] leading-relaxed text-amber-200/75">
+                      Ручные Forge-операции обрабатывает Runtime worker только при <code>AI_MANUAL_FORGE_WORKER_ENABLED=true</code>.
+                      По умолчанию worker выключен; после изменения deployment-переменной требуется перезапуск Runtime.
+                      Dashboard не включает worker автоматически.
+                    </p>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <label className="space-y-1 text-[10px] text-gray-400">
                         Провайдер
