@@ -512,7 +512,10 @@ export async function updateServerAIBudget(
   monthlyBudgetUsd: string,
   options: ServerAIOperationRequestOptions = {},
 ): Promise<ServerAIBudget> {
-  if (typeof monthlyBudgetUsd !== "string" || !/^(?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,2})?$/.test(monthlyBudgetUsd)) {
+  const numericBudget = typeof monthlyBudgetUsd === "string" ? Number(monthlyBudgetUsd) : Number.NaN;
+  if (typeof monthlyBudgetUsd !== "string" ||
+      !/^(?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,2})?$/.test(monthlyBudgetUsd) ||
+      !Number.isFinite(numericBudget) || numericBudget < 0.01 || numericBudget > 10_000) {
     throw new ServerAIOperationRequestError("invalid_monthly_budget", "Месячный лимит должен быть в формате USD.", 400);
   }
   const { payload, status } = await requestJson(
