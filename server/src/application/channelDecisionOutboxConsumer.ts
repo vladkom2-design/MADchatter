@@ -5,6 +5,8 @@ import type { MediaTranscriptSegment } from '../media/mediaWorkerClient.js';
 import type { RuntimeSessionIdentity } from '../chat/runtime/runtimeSessionRepository.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { ChannelGenerationGateway } from './channelDecisionPipeline.js';
+import type { ChannelDecisionPricingRequest } from './channelDecisionCostBudgetRepository.js';
+import type { PostgresChannelDecisionCostBudgetRepository } from './channelDecisionCostBudgetRepository.js';
 import {
   ChannelDecisionGenerationPipeline,
   DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
@@ -38,6 +40,10 @@ export interface ChannelDecisionOutboxConsumerOptions {
   streamMediaProvider?: ChannelDecisionOutboxConsumerMediaProvider;
   visionEnabled?: boolean;
   allowTextOnlyDegradedMode?: boolean;
+  requireCostReservation?: boolean;
+  costBudgetRepository?: Pick<PostgresChannelDecisionCostBudgetRepository,
+    'reserveForDecision' | 'markProviderCallStarted' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate' | 'reconcileExpiredReservations'>;
+  generationPricing?: ChannelDecisionPricingRequest;
 }
 
 export interface ChannelDecisionOutboxConsumerSnapshot {
@@ -89,6 +95,7 @@ export class ChannelDecisionOutboxConsumer {
   private lastSuccessfulBatchAt: string | null = null;
   private readonly counters = { claimed: 0, delivered: 0, retried: 0, deadLettered: 0, leaseLost: 0 };
   private lastErrorCode: string | null = null;
+  private lastCostReconciliationAt = 0;
 
   constructor(private readonly options: ChannelDecisionOutboxConsumerOptions) {
     const workerId = safeWorkerId(options.workerId);
@@ -96,6 +103,10 @@ export class ChannelDecisionOutboxConsumer {
     if (!Number.isSafeInteger(this.maxEventAgeMs) || this.maxEventAgeMs < 1_000 ||
         this.maxEventAgeMs > 60 * 60 * 1_000) {
       throw new Error('Invalid channel decision outbox consumer event age');
+    }
+
+    if (options.requireCostReservation && (!options.costBudgetRepository || !options.generationPricing)) {
+      throw new Error('Autonomous decision cost reservation is required but not configured.');
     }
 
     this.dispatcher = new PostgresOutboxDispatcher(options.pool, {
@@ -130,6 +141,9 @@ export class ChannelDecisionOutboxConsumer {
       minimumConfidence: DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
       visionEnabled: options.visionEnabled === true,
       allowTextOnlyDegradedMode: options.allowTextOnlyDegradedMode === true,
+      requireCostReservation: options.requireCostReservation === true,
+      costBudgetRepository: options.costBudgetRepository,
+      generationPricing: options.generationPricing,
       ...(options.streamMediaProvider ? {
         captureFrame: (context, signal) => {
           const streamId = context.streamMetadata.availability === 'live'
@@ -143,10 +157,20 @@ export class ChannelDecisionOutboxConsumer {
 
   dispatchOnce(signal: AbortSignal): Promise<OutboxDispatchBatchResult> {
     if (this.inFlight) return this.inFlight;
-    const task = this.dispatcher.dispatchBatch(
+    const reconcile = this.options.costBudgetRepository &&
+      Date.now() - this.lastCostReconciliationAt >= 30_000
+      ? this.options.costBudgetRepository.reconcileExpiredReservations(100).then(() => {
+          this.lastCostReconciliationAt = Date.now();
+        })
+      : Promise.resolve();
+    const task = reconcile.catch(() => {
+      // A stale reservation remains counted as reserved/spent conservatively.
+      // Retry reconciliation on the next bounded interval; never disable the sender loop.
+      this.lastErrorCode = 'decision_cost_reconciliation_failed';
+    }).then(() => this.dispatcher.dispatchBatch(
       (event, context) => this.handleEvent(event, context),
       signal,
-    ).then((result) => {
+    )).then((result) => {
       this.lastBatch = result;
       this.lastErrorCode = null;
       this.lastSuccessfulBatchAt = new Date().toISOString();
