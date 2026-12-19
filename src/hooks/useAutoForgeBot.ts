@@ -13,6 +13,7 @@ import { speakMessage } from "../lib/tts";
 import { getActiveProvider, getApiKey } from "../lib/keys";
 import { isTrialDailyLimitError, shouldPauseTrialAutomation, trialResetRetryAt } from "../lib/trial";
 import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
+import { shouldRunBrowserAutoForge } from "../lib/autoForgeOwnership";
 import { getKickSession } from "../lib/kick";
 import { getJoystickSession } from "../lib/joystick";
 import { formatChatLog } from "../lib/chatUtils";
@@ -114,6 +115,7 @@ const URGENT_ATTEMPT_COOLDOWN_MS = 30_000;
  * goals, manual cooldown, and stale-channel guards.
  */
 export function useAutoForgeBot(botId: string) {
+  const botPlatform = useAppStore((state) => state.bots.find((bot) => bot.id === botId)?.platform ?? null);
   const isForgingRef = useRef(false);
   const forgingStartedAtRef = useRef(0);
   const lastChatLengthRef = useRef(0);
@@ -144,6 +146,7 @@ export function useAutoForgeBot(botId: string) {
       if (force) toast.info("Bot must be active and signed in to force a check.");
       return;
     }
+    if (!shouldRunBrowserAutoForge(bot.platform)) return;
     if (!store.autoForgeEnabled) {
       if (force) toast.info("Enable AutoForge to use Force.");
       return;
@@ -1133,6 +1136,11 @@ export function useAutoForgeBot(botId: string) {
               }
 
               // Won the floor — send the best variant
+              const currentPlatform = useAppStore.getState().bots.find((currentBot) => currentBot.id === botId)?.platform;
+              if (!shouldRunBrowserAutoForge(currentPlatform)) {
+                releaseFM();
+                return;
+              }
               const sendFn = getPlatformSendFn(store.platform, botId, autoForgeSendOptions);
               const channel = store.streamMetadata.channelName;
               playSfx("autoforge_action");
@@ -1310,6 +1318,11 @@ export function useAutoForgeBot(botId: string) {
               releaseFM();
               return;
             }
+            const currentPlatform = useAppStore.getState().bots.find((currentBot) => currentBot.id === botId)?.platform;
+            if (!shouldRunBrowserAutoForge(currentPlatform)) {
+              releaseFM();
+              return;
+            }
             const sendFn = getPlatformSendFn(store.platform, botId, autoForgeSendOptions);
             sendFn(channel, followupPayload).then(() => {
               if (!isSessionScopeCurrent(followupScope)) { releaseFM(); return; }
@@ -1449,6 +1462,11 @@ export function useAutoForgeBot(botId: string) {
           if (!guard.isCurrent()) {
             console.log(`[AutoForgeBot:${botId}] Aborting ${effectiveDecision} send (session changed before send)`);
             store.updateBotDecisionLogEntry(botId, decisionLogId, { outcome: "stale" });
+            releaseFM();
+            return;
+          }
+          const currentPlatform = useAppStore.getState().bots.find((currentBot) => currentBot.id === botId)?.platform;
+          if (!shouldRunBrowserAutoForge(currentPlatform)) {
             releaseFM();
             return;
           }
@@ -1674,6 +1692,10 @@ export function useAutoForgeBot(botId: string) {
   };
 
   useEffect(() => {
+    // Twitch AutoForge belongs exclusively to the server Runtime. Do not
+    // install this bot's browser heartbeat or event listeners for Twitch.
+    if (!shouldRunBrowserAutoForge(botPlatform)) return;
+
     // Stagger bot check intervals so they don't all fire at once and flood
     // the single Ollama slot. Each bot's tick is offset by its index in the
     // roster, distributed evenly across the 15s window. Without this, N
@@ -1756,7 +1778,7 @@ export function useAutoForgeBot(botId: string) {
       engagementTimersRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId]);
+  }, [botId, botPlatform]);
 
   return null;
 }
