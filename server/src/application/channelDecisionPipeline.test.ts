@@ -252,6 +252,7 @@ test('transcript-only opportunity uses the existing local decision then paid gen
   const result = await new ChannelDecisionGenerationPipeline(
     gateway.decisionModel,
     gateway.generationGateway,
+    { allowTextOnlyDegradedMode: true },
   ).process(context);
 
   assert.equal(result.status, 'completed');
