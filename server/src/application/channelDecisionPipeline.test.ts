@@ -38,7 +38,7 @@ function makeContext(overrides: {
   } as const;
 
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     ownerId: 'owner-1',
     memory: {
       schemaVersion: 1,
@@ -51,6 +51,8 @@ function makeContext(overrides: {
       type: 'twitch.chat.message.received',
       createdAt: '2026-11-28T19:00:00.000Z',
       currentMessage: message,
+      transcriptSegment: null,
+      transcriptStreamId: null,
     },
     channel: {
       id: 'channel-1',
