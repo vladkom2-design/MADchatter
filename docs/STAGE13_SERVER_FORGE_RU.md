@@ -1,6 +1,6 @@
 # Stage 13 — Server Forge & interactive AI
 
-**Статус на 2026-12-19:** Stage 13.1 принят по CI #439; Stage 13.2a — по CI #441; Stage 13.2b — по CI #446; Stage 13.3a — по CI #451; Stage 13.3b — по CI #486851 (commit `5ba1a71`). Следующий рабочий срез — Stage 13.4 Refine & Vision.
+**Статус на 2026-12-19:** Stage 13.1 принят по CI #439; Stage 13.2a — по CI #441; Stage 13.2b — по CI #446; Stage 13.3a — по CI #451; Stage 13.3b — по CI #486851; Stage 13.4a (server-side live media evidence for Manual Forge) — по aggregate CI #50416739679 на commit `521c1a1`. Следующий рабочий срез — завершение оставшихся Stage 13.4 Refine/Vision parity и Stage 13.5 Dashboard cutover.
 
 ## 1. Цель и границы
 
@@ -63,7 +63,7 @@ Security and queue safeguards:
 ## 5. Remaining Stage 13 slices
 
 1. **Stage 13.3 — Server context and Forge:** приняты 13.3a (manual context/prompt/candidate parser, CI #451) и 13.3b (model rate card, monthly owner budget, atomic cost reservation/settlement, paid executor and Runtime opt-in wiring, CI #486851). Recent-chat Forge generation работает через durable operation worker; live_stream намеренно ещё не поддерживается.
-2. **Stage 13.4 — Refine and Vision:** следующий срез. Расширить manual Forge на server-captured live evidence: bounded transcript + exactly one fresh frame из существующего Media Worker; учитывать image-token allowance в cost reservation; поддержать refine в обоих контекстных режимах; проверить capability flags, freshness, cancellation, frame cleanup и fail-closed. Browser не загружает screenshots и не вызывает provider; никаких raw media writes в PostgreSQL.
+2. **Stage 13.4 — Refine and Vision:** **13.4a server-side live evidence accepted по CI #50416739679**: bounded timestamped transcript + exactly one fresh frame из существующего Media Worker; owner/global Vision capability checks; media session/stream binding; image-token cost reservation; fail-closed до provider marker. Остаются отдельная проверка полного Refine/Vision parity и внешний real-stream/real-provider smoke в Stage 19. Browser не загружает screenshots и не вызывает provider; никаких raw media writes в PostgreSQL.
 3. **Stage 13.5 — Dashboard cutover:** использовать operation/budget API, восстанавливать jobs после reload, показывать candidates, review/edit/manual send, отображать budget/usage и убирать browser provider SDK calls только после parity/regression acceptance.
 
 Briefing/moment/episode synthesis remains deferred until the server-side context/data owners are available.
@@ -76,7 +76,7 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - The existing ChannelContextAssembler remains the source of persona, channel settings, bot authorization, bounded recent chat and current stream metadata. Existing DurableMemoryRetrievalService is reused for bounded historical context.
 - Added a separate Manual Forge prompt builder. Owner, channel, session and Twitch IDs are kept out of the model payload. Chat quotations and memory are explicitly untrusted context, not instructions.
 - Candidate parsing is strict JSON, enforces the exact requested candidate count, unique candidates, a 500-character limit and the existing chat style restrictions (no Unicode emoji or em dash).
-- Only recent_chat is supported in this slice. live_stream returns an explicit unsupported-context error; it is not silently downgraded and no screenshot/transcript is attached.
+- На checkpoint 13.3a поддерживался только recent_chat. Ограничение расширено отдельным серверным путём в Stage 13.4a; browser-owned screenshots/transcripts всё ещё не принимаются.
 - No local decision model, paid provider, Runtime polling or outbound Twitch send is invoked in 13.3a.
 - Acceptance: commit `9f58facd9d9b423458290a9c593a4eb9e2889ea1`; [GitHub Actions #451 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48499874573). Next 13.3b adds the operator-configured model rate-card, monthly reservation/budget gate, token/cost accounting and the injected paid executor.
 
@@ -86,9 +86,9 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Generated candidates remain operator-reviewed. Selection/edit/send must reuse the existing durable Twitch sender lane; no parallel sender is allowed.
 - Token/budget accounting and rate governance must be checked before every paid provider handoff in Stage 13.3; the five-pending-operation limit is not a substitute.
 - Cancellation after provider handoff may be billed and must not trigger an automatic retry. A lost worker lease after a possible side effect becomes indeterminate.
-- Vision upload is separate from operation JSON; never persist raw screenshots in that JSON.
+- Vision input не принимается от браузера и не входит в operation JSON: сервер запрашивает один актуальный кадр через существующий Media Worker. Raw JPEG не сохраняется в PostgreSQL, outbox или operation result.
 - Do not apply migrations 0015/0016 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
-- Stage 11 live-stream smoke remains separately deferred. No live Twitch broadcast is required to develop or test the recent-chat API/worker flow.
+- Реальная Streamlink/Whisper/paid Vision проверка на Twitch-эфире не входит в этот CI и централизована в [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md). Отсутствие эфира не блокирует разработку server-side slices.
 
 
 ### Stage 13.3b — Model rate card, monthly budget and paid Forge executor (принят по CI #486851)
@@ -102,3 +102,17 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Missing model rate card or owner/month budget fails closed before the provider marker. New rate card and monthly budget tables have no defaults, so paid requests remain blocked until an operator explicitly configures them.
 - Runtime polling is connected only behind `AI_MANUAL_FORGE_WORKER_ENABLED=false` by default. When explicitly enabled it is instantiated only if the existing encrypted owner-scoped provider repository is available. A PostgreSQL preflight requires exact active owner/channel/session/generation/Runtime lease, configured provider/model with an exact active rate-card and a current UTC monthly budget with positive remaining capacity before a job can be claimed. The worker timer is drained and awaited before the parent Runtime lease is released.
 - Acceptance: commit `5ba1a71bea3269f0a2fbfeaef7fdedbac338c83a`; [GitHub Actions #486851 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48685129524). Server typecheck/build и 361/361 unit tests прошли; PostgreSQL/Redis/Compose integration — 29/29, включая 17 migrations + idempotent rerun, cost reservation/settlement/over-budget блокировку, конкурентные reservation race (ровно одна из двух конкурирующих попыток получает оставшийся бюджет), API/Runtime readiness, 34 Foundation tables и Stage 9.4 chaos regression. Runtime wiring остается default-off через `AI_MANUAL_FORGE_WORKER_ENABLED=false`; этот CI не включал реальный paid provider и не применял миграции к production. Production остаётся off pending Stage 12 operator reconciliation and explicit operator-managed rate/budget rows.
+
+### Stage 13.4a — Server-side live media evidence for Manual Forge (принят по CI #50416739679)
+
+- Manual Forge accepts `contextMode='live_stream'` without accepting any browser-supplied image, transcript, stream ID, owner or channel identity. The server resolves all context from the exact active operation claim and Runtime session generation.
+- Live stream metadata must be available, include a stream ID and be fresh (maximum 180 seconds old, with at most 30 seconds of future clock skew). The existing `ChannelStreamMediaCoordinator` must be active and bound to the same stream ID; it enforces the media workload lease around transcript/frame operations.
+- Timestamped transcript is fetched from the existing Media Worker as transient evidence. Only segments ending within the last 180 seconds (plus 30 seconds future tolerance) are passed onward; prompt validation retains at most 20 segments and 4,000 characters, validates timestamps, and marks speaker attribution unavailable because no diarization contract exists.
+- A single JPEG frame is captured from the existing Media Worker only after the owner has Vision capability, global `AI_VISION_ENABLED` is enabled, stream/media binding is valid, and the cost reservation succeeds. Frame payload stays request-scoped in memory and is cleared in `finally`; no raw JPEG is persisted.
+- The budget reservation includes a conservative 16,384-token input allowance for the one image in addition to the bounded prompt bytes, plus the configured output token ceiling. Missing provider/model rate card or owner/month budget still blocks the handoff. If capture fails before the durable provider marker, the reservation is released and no paid request occurs.
+- The existing durable one-shot provider marker remains immediately before the paid gateway handoff. A provider outcome that may have started is never automatically retried; reservation becomes indeterminate on an ambiguous failure. Candidate results return through the existing AI operation; no Twitch sender or parallel delivery path is introduced.
+- Runtime passes the existing stream media coordinator and `AI_VISION_ENABLED` into ManualForgeExecutor. Media acquisition itself remains controlled by existing `TWITCH_MEDIA_ENABLED`, owner-channel binding and media workload fencing. No default/production flag was enabled by this change.
+- Prompt/executor tests cover fresh stream requirement, timestamped transcript, stale transcript exclusion, exactly one request-scoped image, image-aware cost reservation before frame capture, blocked Vision capability and reservation release when no frame is available.
+- **Acceptance:** commit `521c1a118584cf5bee951897a3845de3a1986db1`; [GitHub Actions #50416739679 — aggregate Validate server Foundation success](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679). Server typecheck/build and **364/364 unit tests** passed. PostgreSQL/Redis/Compose integration **29/29** passed; all 17 migrations applied and rerun idempotently; API/Runtime readiness confirmed with 34 Foundation tables; Stage 9.4 multi-container/network chaos regression passed. Dashboard and Media Worker suites were correctly skipped because their source areas were unchanged.
+- This CI used fake media/provider boundaries. It does **not** prove real Twitch Streamlink capture, Whisper transcript quality, real provider Vision support/billing or a live Twitch response. Those operational checks remain under Stage 19. Production migrations/flags were not enabled by this CI.
+
