@@ -421,6 +421,17 @@ export class ChannelDecisionGenerationPipeline {
     }
     if (signal?.aborted) return nonModelResult(context, 'cancelled', 'The decision request was cancelled before it started.');
 
+    // Cheap deterministic admission runs before local inference, frame capture
+    // and paid generation. Direct addresses and operator-selected modes win.
+    const participationSuppression = evaluateOptionalParticipation(context, directlyAddressed);
+    if (participationSuppression) {
+      return policyResult(
+        context,
+        participationSuppression,
+        'Optional participation is suppressed while a recent human conversation is active.',
+      );
+    }
+
     const decisionResponse = await this.decisionModel.evaluate({
       system: DECISION_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: safeJson(decisionInput(context)) }],
@@ -456,13 +467,6 @@ export class ChannelDecisionGenerationPipeline {
         provider: null,
         usage: null,
       };
-    }
-
-    // Do not pay for a generation or extract a frame when the deterministic
-    // awareness gate says an active human exchange should not be interrupted.
-    const participationSuppression = evaluateOptionalParticipation(context, directlyAddressed);
-    if (participationSuppression) {
-      return generationPolicySkip(context, decision, participationSuppression);
     }
 
     const visionExpected = context.streamMetadata.availability !== 'offline';
