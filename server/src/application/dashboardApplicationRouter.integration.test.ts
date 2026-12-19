@@ -328,6 +328,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       body: JSON.stringify({
         persona: { identityMode: 'custom', identityStory: 'Server-side persona', humorLevel: 68 },
         participation: {
+          profile: 'stream_companion',
           manualMode: 'direct_only', globalStop: false, awarenessEnabled: false, quietUntil,
         },
         ai: { enabled: true },
@@ -338,6 +339,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
     assert.equal(savedState.settings.persona.botIdentityMode, 'custom');
     assert.equal(savedState.settings.persona.botIdentityStory, 'Server-side persona');
     assert.equal(savedState.settings.persona.humorLevel, 68);
+    assert.equal(savedState.settings.participation.profile, 'stream_companion');
     assert.equal(savedState.settings.participation.manualMode, 'direct_only');
     assert.equal(savedState.settings.participation.globalStop, false);
     assert.equal(savedState.settings.participation.awarenessEnabled, false);
@@ -380,12 +382,14 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
 
     const persisted = await pool.query<{
       global_stop: boolean;
+      profile: string;
       manual_mode: string;
       awareness_enabled: boolean;
       quiet_until: string | null;
       identity_story: string;
     }>(
       `SELECT participation_config->>'globalStop' = 'true' AS global_stop,
+              participation_config->>'profile' AS profile,
               participation_config->>'manualMode' AS manual_mode,
               participation_config->>'awarenessEnabled' = 'false' AS awareness_enabled,
               participation_config->>'quietUntil' AS quiet_until,
@@ -394,6 +398,7 @@ test('Dashboard application API is owner-scoped, persists allowlisted settings a
       [channelId],
     );
     assert.equal(persisted.rows[0]?.global_stop, true);
+    assert.equal(persisted.rows[0]?.profile, 'stream_companion');
     assert.equal(persisted.rows[0]?.manual_mode, 'direct_only');
     assert.equal(persisted.rows[0]?.awareness_enabled, true);
     assert.equal(persisted.rows[0]?.quiet_until, quietUntil);

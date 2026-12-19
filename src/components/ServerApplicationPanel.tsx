@@ -221,6 +221,7 @@ export function ServerApplicationPanel() {
   };
 
   const updateParticipation = async (patch: {
+    profile?: "standard" | "stream_companion";
     manualMode?: "auto" | "quiet" | "direct_only";
     awarenessEnabled?: boolean;
     globalStop?: boolean;
@@ -338,6 +339,8 @@ export function ServerApplicationPanel() {
   if (authLoading || !account || platform !== "twitch") return null;
 
   const participation = state?.settings.participation ?? {};
+  const participationProfile = participation.profile === "stream_companion"
+    ? "stream_companion" : "standard";
   const manualMode = participation.manualMode === "quiet" || participation.manualMode === "direct_only"
     ? participation.manualMode : "auto";
   const awarenessEnabled = participation.awarenessEnabled !== false;
@@ -478,6 +481,30 @@ export function ServerApplicationPanel() {
                           {label}
                         </button>
                       ))}
+                    </div>
+                    <div className="space-y-2 rounded-lg border border-white/[0.07] bg-white/[0.015] p-3">
+                      <div className="text-[11px] font-semibold text-gray-200">Профиль pacing</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {([
+                          ["standard", "Обычный"],
+                          ["stream_companion", "Stream Companion"],
+                        ] as const).map(([profile, label]) => (
+                          <button key={profile} type="button" disabled={saving || !state.available}
+                            onClick={() => void updateParticipation({ profile })}
+                            aria-pressed={participationProfile === profile}
+                            className={cn("min-h-10 rounded-lg border px-2 text-[10px] font-semibold transition-colors disabled:opacity-40",
+                              participationProfile === profile
+                                ? "border-cyan-400/40 bg-cyan-400/10 text-cyan-200"
+                                : "border-white/10 bg-white/[0.02] text-gray-400 hover:bg-white/5")}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[10px] leading-relaxed text-gray-500">
+                        Stream Companion увеличивает паузу между основными репликами до 90 секунд,
+                        разрешает не более двух коротких follow-up с интервалом 15 секунд.
+                        Это только pacing-профиль: он не создаёт отдельный transcript-loop.
+                      </p>
                     </div>
                     <div className="space-y-2 rounded-lg border border-violet-400/15 bg-violet-400/[0.025] p-3">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
