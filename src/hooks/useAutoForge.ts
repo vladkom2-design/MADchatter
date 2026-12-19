@@ -7,6 +7,7 @@ import { useAppStore, selectMultiBotActive } from "../store";
 import { toast } from "sonner";
 import { autoforgeDecide } from "../lib/ai";
 import { getServerTwitchIdentity } from "../lib/serverTwitchAuth";
+import { shouldRunBrowserAutoForge } from "../lib/autoForgeOwnership";
 import { getKickSession } from "../lib/kick";
 import { getJoystickSession } from "../lib/joystick";
 import { getPlatformSendFn } from "../lib/platformSend";
@@ -184,12 +185,15 @@ export function useAutoForge() {
   markActionBucketRef.current = markAutoForgeActionBucket;
 
   const checkAutoForge = async (force = false) => {
+    const state = storeRef.current;
+    // Twitch AutoForge is exclusively owned by the server Runtime. Keep the
+    // browser loop available only for legacy platforms during migration.
+    if (!shouldRunBrowserAutoForge(state.platform)) return;
     // Multi-bot guard: the legacy single-bot loop stands down ONLY when
     // multi-bot is actively engaged (toggle on AND ≥2 bots authenticated).
     // With 0–1 authed bots the legacy loop keeps running so there's no dead zone.
     // (Placed inside the callback so React's rules of hooks are unaffected.)
     if (selectMultiBotActive(useAppStore.getState())) return;
-    const state = storeRef.current;
     const live = useAppStore.getState();
     const supercharged = live.superchargeActive;
     const intervalMode = !supercharged && state.autoForgeAutoCheckMode === "interval";
@@ -1058,6 +1062,10 @@ export function useAutoForge() {
           }
 
           // Send the best variant directly
+          if (!shouldRunBrowserAutoForge(useAppStore.getState().platform)) {
+            updateDecisionRef.current(decisionLogId, { outcome: "stale" });
+            return;
+          }
           const sendFn = getPlatformSendFn(state.platform, undefined, autoForgeSendOptions);
           // Final scope check before the send — the ranking + dedup checks
           // above may have taken time, and the session may have changed.
@@ -1212,6 +1220,10 @@ export function useAutoForge() {
           incrementStat("autoForgeActions");
           markActionBucketRef.current();
           
+          if (!shouldRunBrowserAutoForge(useAppStore.getState().platform)) {
+            updateDecisionRef.current(decisionLogId, { outcome: "stale" });
+            return;
+          }
           const sendFn = getPlatformSendFn(state.platform, undefined, autoForgeSendOptions);
           // Scope check before the send — the joke-engine lookup above may
           // have taken time; don't send into a stale session.
@@ -1305,6 +1317,10 @@ export function useAutoForge() {
           // session hasn't changed by the time it fires (the execution
           // guard is disposed in the finally below, so we use a plain
           // scope snapshot here).
+          if (!shouldRunBrowserAutoForge(useAppStore.getState().platform)) {
+            updateDecisionRef.current(decisionLogId, { outcome: "stale" });
+            return;
+          }
           const followupScope = captureSessionScope();
           followupTimerRef.current = setTimeout(() => {
             // Don't send into a stale session — the channel/platform/mode
@@ -1313,6 +1329,11 @@ export function useAutoForge() {
               console.log(`[AutoForge] Aborting quick_followup send (session changed during delay)`);
               updateDecisionRef.current(decisionLogId, { outcome: "stale" });
               followupTimerRef.current = null;
+              return;
+            }
+            if (!shouldRunBrowserAutoForge(useAppStore.getState().platform)) {
+              followupTimerRef.current = null;
+              updateDecisionRef.current(decisionLogId, { outcome: "stale" });
               return;
             }
             const sendFn2 = getPlatformSendFn(state.platform, undefined, autoForgeSendOptions);
@@ -1514,6 +1535,10 @@ export function useAutoForge() {
   };
 
   useEffect(() => {
+    // Do not install browser timers/listeners for Twitch: the server Runtime
+    // is the only autonomous decision and send owner for that platform.
+    if (!shouldRunBrowserAutoForge(platform)) return;
+
     // A lightweight 1s heartbeat bounds foreground deadline latency. The
     // absolute timestamp remains authoritative; suspended browsers resume via
     // the lifecycle listener below and never replay missed intervals.
@@ -1569,7 +1594,7 @@ export function useAutoForge() {
       engagementTimersRef.current.forEach(t => clearTimeout(t));
       engagementTimersRef.current.clear();
     };
-  }, []);
+  }, [platform]);
 
   return null;
 }
