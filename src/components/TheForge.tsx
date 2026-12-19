@@ -24,6 +24,7 @@ import {
   cancelServerAIOperation,
   createServerAIOperation,
   getServerAIBudget,
+  getServerAIOperation,
   getServerGenerationProvider,
   listServerAIOperations,
   waitForServerAIOperation,
@@ -207,6 +208,106 @@ export function TheForge() {
       readinessLoading: serverReadiness.loading,
     };
   }, [platform, streamMetadata?.channelName, streamCaptureActive, authTick, interfaceMode, serverReadiness]);
+
+  const refreshServerOperationHistory = async () => {
+    if (platform !== "twitch") return;
+    setServerOperationsLoading(true);
+    try {
+      const operations = await listServerAIOperations(8);
+      setServerOperations(operations);
+      setServerOperationsError(null);
+    } catch (error) {
+      setServerOperationsError(error instanceof Error ? error.message : "Не удалось загрузить историю Forge.");
+    } finally {
+      setServerOperationsLoading(false);
+    }
+  };
+
+  const upsertServerOperation = (operation: ServerAIOperation) => {
+    setServerOperations((current) => [
+      operation,
+      ...current.filter((entry) => entry.id !== operation.id),
+    ].slice(0, 8));
+  };
+
+  const restoreServerOperation = (operation: ServerAIOperation) => {
+    if (operation.status !== "succeeded") return;
+    const rawCandidates = operation.result?.candidates;
+    if (!Array.isArray(rawCandidates)) {
+      toast.error("Сохранённый результат операции не содержит вариантов.");
+      return;
+    }
+    const candidates = rawCandidates
+      .filter((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0)
+      .slice(0, 3);
+    if (candidates.length === 0) {
+      toast.error("В сохранённой операции нет пригодных вариантов.");
+      return;
+    }
+
+    const restored = candidates.map((message, index) => ({
+      variant_id: Date.now() * 10 + index,
+      profile: "server",
+      message,
+      best: index === 0,
+    }));
+    setVariants(restored);
+    useAppStore.getState().setHasForgedOnce(true);
+    if (operation.usage?.inputTokens !== null && operation.usage?.inputTokens !== undefined &&
+        operation.usage?.outputTokens !== null && operation.usage?.outputTokens !== undefined) {
+      setLastTokenUsage({
+        prompt_tokens: operation.usage.inputTokens,
+        completion_tokens: operation.usage.outputTokens,
+        total_tokens: operation.usage.inputTokens + operation.usage.outputTokens,
+        effort_given: "medium",
+        feature: operation.operationType === "forge.refine" ? "refine" : "forge",
+      });
+    } else {
+      setLastTokenUsage(null);
+    }
+    toast.success(operation.operationType === "forge.refine"
+      ? "Сохранённый Refine-результат восстановлен."
+      : "Сохранённые Forge-варианты восстановлены.");
+  };
+
+  const continueServerOperation = async (operationId: string) => {
+    setServerOperationBusyId(operationId);
+    try {
+      const completed = await waitForServerAIOperation(operationId, {
+        timeoutMs: 120_000,
+        onUpdate: upsertServerOperation,
+      });
+      upsertServerOperation(completed);
+      restoreServerOperation(completed);
+    } catch (error) {
+      try {
+        const latest = await getServerAIOperation(operationId);
+        upsertServerOperation(latest);
+      } catch {
+        // Preserve the last known history entry if the status endpoint is unavailable.
+      }
+      toast.error(error instanceof Error ? error.message : "Не удалось продолжить отслеживание Forge-операции.");
+    } finally {
+      setServerOperationBusyId(null);
+      void refreshServerOperationHistory();
+    }
+  };
+
+  const cancelServerOperation = async (operationId: string) => {
+    setServerOperationBusyId(operationId);
+    try {
+      const updated = await cancelServerAIOperation(operationId);
+      upsertServerOperation(updated);
+      toast.success(updated.status === "cancelled"
+        ? "Forge-операция отменена."
+        : "Запрос отмены передан серверному Runtime.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Не удалось отменить Forge-операцию.");
+    } finally {
+      setServerOperationBusyId(null);
+      void refreshServerOperationHistory();
+    }
+  };
 
   const handleForge = async (forceCount?: number) => {
     if (isForging) return;
