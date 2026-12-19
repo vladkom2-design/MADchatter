@@ -131,7 +131,7 @@ export function ServerApplicationPanel() {
         vision: providerState.capabilities.vision,
         timeoutMs: providerState.timeoutMs ?? 45_000,
       }));
-      setBudgetDraft(budgetState.monthlyLimitUsd ?? "");
+      setBudgetDraft(budgetState.monthlyLimitUsd === null ? "" : Number(budgetState.monthlyLimitUsd).toFixed(2));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Не удалось загрузить состояние.";
       setError(message);
@@ -313,7 +313,7 @@ export function ServerApplicationPanel() {
       const updated = await updateServerAIBudget(budgetDraft.trim());
       setServerBudget(updated);
       window.dispatchEvent(new CustomEvent("server-ai-settings-updated"));
-      setBudgetDraft(updated.monthlyLimitUsd ?? "");
+      setBudgetDraft(updated.monthlyLimitUsd === null ? "" : Number(updated.monthlyLimitUsd).toFixed(2));
       toast.success("Месячный AI-бюджет сохранён.");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Не удалось сохранить AI-бюджет.";
