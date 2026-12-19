@@ -11,6 +11,7 @@ CREATE TABLE channel_decision_cost_reservations (
   channel_session_id UUID NOT NULL REFERENCES channel_sessions(id) ON DELETE CASCADE,
   session_generation BIGINT NOT NULL CHECK (session_generation >= 1),
   lease_owner TEXT NOT NULL CHECK (length(btrim(lease_owner)) BETWEEN 1 AND 160),
+  directly_addressed BOOLEAN NOT NULL DEFAULT FALSE,
   month_start DATE NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('openai', 'openai-compatible', 'gemini', 'anthropic')),
   model TEXT NOT NULL CHECK (length(btrim(model)) BETWEEN 1 AND 200),
