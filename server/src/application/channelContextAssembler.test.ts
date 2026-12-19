@@ -256,6 +256,90 @@ test('assembler exposes fresh live metadata, offline channel fallback and fails 
   assert.ok((stale.streamMetadata.ageMs ?? 0) >= 181_000);
 });
 
+test('assembler builds transcript-only context without inventing a chat message', async () => {
+  const startedAt = new Date(Date.now() - 8_000).toISOString();
+  const endedAt = new Date(Date.now() - 3_000).toISOString();
+  const streamId = 'stream-transcript-123';
+  const row = {
+    ...contextRow,
+    streamStatus: 'live',
+    streamObservedAt: new Date(),
+    streamId,
+    streamTitle: 'A live test stream',
+  };
+  const calls: string[] = [];
+  const pool = {
+    query: async (sql: string) => {
+      calls.push(sql);
+      if (sql.includes('FROM channel_sessions AS session')) return { rows: [row] };
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  const event = makeEvent({
+    eventType: 'twitch.stream.transcript.finalized',
+    createdAt: endedAt,
+    payload: {
+      sessionId: 'session-1',
+      generation: 7,
+      streamId,
+      segment: {
+        id: 'tr_segment_123',
+        text: 'Стример комментирует текущий игровой момент.',
+        startedAt,
+        endedAt,
+      },
+    },
+  });
+
+  const context = await new ChannelContextAssembler(pool).assemble(event);
+
+  assert.equal(context.schemaVersion, 4);
+  assert.equal(context.event.type, 'twitch.stream.transcript.finalized');
+  assert.equal(context.event.currentMessage, null);
+  assert.equal(context.event.transcriptStreamId, streamId);
+  assert.deepEqual(context.event.transcriptSegment, {
+    id: 'tr_segment_123',
+    text: 'Стример комментирует текущий игровой момент.',
+    startedAt,
+    endedAt,
+    speakerAttribution: 'unknown',
+  });
+  assert.equal(context.streamMetadata.availability, 'live');
+  assert.equal(context.streamMetadata.streamId, streamId);
+  assert.deepEqual(context.recentChat, []);
+  assert.equal(calls.length, 2);
+});
+
+test('assembler rejects transcript opportunities for a stale or different current stream', async () => {
+  const startedAt = new Date(Date.now() - 8_000).toISOString();
+  const endedAt = new Date(Date.now() - 3_000).toISOString();
+  const event = makeEvent({
+    eventType: 'twitch.stream.transcript.finalized',
+    createdAt: endedAt,
+    payload: {
+      sessionId: 'session-1',
+      generation: 7,
+      streamId: 'old-stream',
+      segment: { id: 'tr_old', text: 'Old stream speech', startedAt, endedAt },
+    },
+  });
+  const pool = {
+    query: async (sql: string) => sql.includes('FROM channel_sessions AS session')
+      ? { rows: [{
+          ...contextRow,
+          streamStatus: 'live',
+          streamObservedAt: new Date(),
+          streamId: 'current-stream',
+        }] }
+      : { rows: [] },
+  } as unknown as Pool;
+
+  await assert.rejects(
+    new ChannelContextAssembler(pool).assemble(event),
+    (error: unknown) => error instanceof ChannelContextAssemblyError && error.code === 'context_not_found',
+  );
+});
+
 test('assembler fails closed when the session, broadcaster or active owner cannot be resolved', async () => {
   const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
   await assert.rejects(
