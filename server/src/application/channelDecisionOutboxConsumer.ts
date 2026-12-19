@@ -157,11 +157,11 @@ export class ChannelDecisionOutboxConsumer {
 
   dispatchOnce(signal: AbortSignal): Promise<OutboxDispatchBatchResult> {
     if (this.inFlight) return this.inFlight;
-    const reconcile = this.options.costBudgetRepository &&
-      Date.now() - this.lastCostReconciliationAt >= 30_000
-      ? this.options.costBudgetRepository.reconcileExpiredReservations(100).then(() => {
-          this.lastCostReconciliationAt = Date.now();
-        })
+    const shouldReconcileCosts = this.options.costBudgetRepository !== undefined &&
+      Date.now() - this.lastCostReconciliationAt >= 30_000;
+    if (shouldReconcileCosts) this.lastCostReconciliationAt = Date.now();
+    const reconcile = shouldReconcileCosts
+      ? this.options.costBudgetRepository!.reconcileExpiredReservations(100)
       : Promise.resolve();
     const task = reconcile.catch(() => {
       // A stale reservation remains counted as reserved/spent conservatively.
