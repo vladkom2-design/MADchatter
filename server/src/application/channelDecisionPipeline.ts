@@ -406,7 +406,7 @@ export class ChannelDecisionGenerationPipeline {
     if (context.session.chatStatus !== 'connected') {
       return policyResult(context, 'chat_not_connected', 'Twitch chat is not connected for this session.');
     }
-    if (context.event.currentMessage.role === 'bot') {
+    if (context.event.currentMessage?.role === 'bot') {
       return policyResult(context, 'self_message', 'The triggering message was sent by this bot.');
     }
 
