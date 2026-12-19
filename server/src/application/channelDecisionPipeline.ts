@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ChannelContext } from './channelContextAssembler.js';
+import { evaluateOptionalParticipation } from './channelParticipationPolicy.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { ChannelDecisionCostReservation, ChannelDecisionPricingRequest } from './channelDecisionCostBudgetRepository.js';
 import type { PostgresChannelDecisionCostBudgetRepository } from './channelDecisionCostBudgetRepository.js';
@@ -20,7 +21,8 @@ export type ChannelDecisionSkipReason =
   | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
   | 'self_message' | 'manual_quiet' | 'manual_direct_only'
-  | 'channel_ai_disabled' | 'cost_budget_not_configured' | 'cost_budget_exceeded'
+  | 'channel_ai_disabled' | 'active_human_conversation'
+  | 'cost_budget_not_configured' | 'cost_budget_exceeded'
   | 'cost_rate_card_missing' | 'cost_budget_unavailable' | 'cost_budget_claim_unavailable';
 
 export interface ChannelDecision {
@@ -454,6 +456,13 @@ export class ChannelDecisionGenerationPipeline {
         provider: null,
         usage: null,
       };
+    }
+
+    // Do not pay for a generation or extract a frame when the deterministic
+    // awareness gate says an active human exchange should not be interrupted.
+    const participationSuppression = evaluateOptionalParticipation(context, directlyAddressed);
+    if (participationSuppression) {
+      return generationPolicySkip(context, decision, participationSuppression);
     }
 
     const visionExpected = context.streamMetadata.availability !== 'offline';
