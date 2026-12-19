@@ -1,6 +1,6 @@
 # MADchatter Server — инфраструктурный roadmap
 
-Дата архитектурного/contract уточнения: **2026-12-02**  
+Дата архитектурного/contract уточнения: **2026-12-19**  
 Репозиторий: vladkom2-design/MADchatter  
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
@@ -31,13 +31,16 @@ Stage 10.2 acceptance: [CI #46789176227 — success](https://github.com/vladkom2
 | 8 | Distributed Runtime send-rate coordination | **Принят** — общий атомарный Twitch send-rate limiter на Redis; один активный Runtime по-прежнему обязателен |
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 | 11 | Server AI model control plane | **Core implementation + selective CI прошли на `ae75716a5cfa` ([Actions #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)); полный workflow_dispatch и deployment smoke ещё pending, production activation остаётся off** — private Ollama decision runtime, owner-scoped paid generation, encrypted provider keyring/rotation и health API |
-| 12 | Durable Memory Foundation | **В работе** — Stage 12.1–12.5 implementation прошла [CI #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914): 314/314 Server tests, migrations 0001–0014 + idempotent rerun, PostgreSQL import integration, API/Runtime readiness и Stage 9.4 chaos; Dashboard UI прошёл [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819). Остался ручной owner-channel smoke/reconciliation и решение о cutover; production DB/IndexedDB не менялись. [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
+| 12 | Durable Memory Foundation | **В работе** — Stage 12.1–12.5 implementation прошла [CI #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914): 314/314 Server tests, migrations 0001–0014 + idempotent rerun, PostgreSQL import integration, API/Runtime readiness и Stage 9.4 chaos; Dashboard UI прошёл [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819). Остался ручной owner-channel import/export smoke, reconciliation и решение о cutover; production DB/IndexedDB не менялись. [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
+| 13 | Server Forge & interactive AI | **В работе на code branch snapshot `5ba1a71`** — Stage 13.3 budget reservation / Runtime opt-in wiring; CI acceptance pending по текущей записи Stage 13. |
+| 19 | Live Stream & Chat Acceptance | **Запланирован** — отдельный Live Test Center, чат-активность и end-to-end live validation; инженерную подготовку можно выполнять без запуска эфира. [Stage 19](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md) |
+| 20 | Production rollout & hardening | **Запланирован после Stage 19**; не считать synthetic CI доказательством реального live-поведения. |
 
 CI теперь выборочный по изменённым областям: Dashboard, Server, Media Worker и PostgreSQL/Redis/Compose integration выполняются только для затронутых компонентов. Полный regression pipeline остаётся доступен через ручной `workflow_dispatch`. Правила и матрица описаны в [CI Policy](CI_POLICY_RU.md).
 
 ## Что осталось после Stage 9
 
-**Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 core implementation и selective CI на commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1` ([Actions #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)) прошли; полный manual workflow и live deployment smoke не закрыты. Оператор отложил live-stream smoke до момента, когда сможет запустить эфир; это не блокирует независимую разработку Stage 12. AI production flags остаются default-off. Stage 12 уже в работе; см. [Stage 12 record](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md).**
+**Infrastructure Stages 3–9 и documentation Stages 10.1/10.2 приняты. Stage 11 core implementation + selective CI прошли, но реальный inference/media/live-chat flow не был проверен на эфире. Оператор отложил запуск эфира; эта проверка теперь собрана в Stage 19 и не блокирует независимые этапы разработки. Stage 12 остаётся in progress до owner-channel import/export reconciliation; Stage 13.3 budget/rate-card work находится в реализации, его CI acceptance ещё ожидается. AI production flags остаются default-off.**
 
 Stage 10.1 inventory подтвердил смешанную архитектуру: server ingress + browser intelligence + server delivery. Stage 11 core slice разделил Twitch-chat pipeline: local Ollama decision adapter получает только bounded text, отдельный owner-configured paid generation provider получает финальный запрос после positive decision. Provider secrets теперь хранятся как owner-bound AES-256-GCM ciphertext с versioned keyring; read/write API не возвращает key. Stage 7.4 faster-whisper остаётся только STT. Consumer всё ещё запускает evaluation только по Twitch chat event; transcript-only opportunities остаются Stage 14/17. Каноническая схема и gaps: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md), [Stage 11 implementation record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md). Stage 10.2 закрепил versioned API/job/event/context contracts: [Stage 10.2 contract specification](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). Forge/Refine/Vision, AutoForge parity, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; browser paths не следует переносить.
 
@@ -48,7 +51,9 @@ Stage 10.1 inventory подтвердил смешанную архитекту�
 4. Stage 12 — durable memory foundation — **в работе**; schema foundation начат параллельно с оставшимися внешними Stage 11 gates. См. [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md).
 5. Stage 13–16 — Forge, Twitch AutoForge, Rules/Smart Replies и R34L.
 6. Stage 17 — независимый Stream Companion driver для одной Twitch bot identity.
-7. Stage 18–19 — browser AI removal и controlled production rollout.
+7. Stage 18 — frontend cutover и удаление browser AI.
+8. Stage 19 — Live Stream & Chat Acceptance (frontend Live Test Center + отдельный live gate).
+9. Stage 20 — controlled production rollout и hardening.
 
 Подробные deliverables, acceptance criteria, внешние gates и исторический backlog: [полный продуктовый roadmap](SERVER_PRODUCT_MIGRATION_RU.md).
 
@@ -78,6 +83,7 @@ Stage 10.1 inventory подтвердил смешанную архитекту�
 - [Stage 10.2 — Product API and Data Contracts](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md)
 - [Stage 11 — Server AI Model Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md)
 - [Stage 12 — Durable Memory Foundation](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md)
+- [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md)
 
 ## Принятая часть — Stage 7.1
 
