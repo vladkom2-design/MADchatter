@@ -474,6 +474,7 @@ test('autonomous paid generation reserves shared budget before frame capture and
     decisionId: reservation.decisionId,
     workerId: 'application-test-worker',
     directlyAddressed: false,
+    visionRequired: true,
   });
 
   assert.equal(result.generation.status, 'generated');
@@ -505,6 +506,7 @@ test('autonomous over-budget decision does not capture a frame or call paid gene
     decisionId: '00000000-0000-4000-8000-000000000202',
     workerId: 'application-test-worker',
     directlyAddressed: false,
+    visionRequired: true,
   });
   assert.equal(result.status, 'skipped');
   assert.equal(result.skipReason, 'cost_budget_exceeded');
@@ -535,6 +537,7 @@ test('autonomous frame failure releases reservation before any provider handoff'
           reservedMicrousd: '2500',
           providerCallStartedAt: null,
           directlyAddressed: false,
+          visionRequired: true,
         };
       },
       markProviderCallStarted: async () => { order.push('marker'); return true; },
@@ -547,6 +550,7 @@ test('autonomous frame failure releases reservation before any provider handoff'
     decisionId: '00000000-0000-4000-8000-000000000302',
     workerId: 'application-test-worker',
     directlyAddressed: false,
+    visionRequired: true,
   });
   assert.equal(result.skipReason, 'vision_frame_unavailable');
   assert.deepEqual(order, ['reserve', 'frame', 'release']);
@@ -573,6 +577,7 @@ test('ambiguous generation failure marks the autonomous reservation indeterminat
     reservedMicrousd: '2500',
     providerCallStartedAt: null,
     directlyAddressed: false,
+    visionRequired: false,
   };
   const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
     requireCostReservation: true,
@@ -589,6 +594,7 @@ test('ambiguous generation failure marks the autonomous reservation indeterminat
     decisionId: reservation.decisionId,
     workerId: 'application-test-worker',
     directlyAddressed: false,
+    visionRequired: false,
   }), /connection lost/);
   assert.deepEqual(order, ['reserve', 'marker', 'provider', 'indeterminate']);
   assert.equal(requests.length, 1, 'the local decision ran, but no successful provider result returned');
