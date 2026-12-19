@@ -195,11 +195,19 @@ function safeJson(value: unknown): string {
 
 function isBotDirectlyAddressed(context: ChannelContext): boolean {
   const botLogin = context.bot.login.trim();
+  const currentMessage = context.event.currentMessage;
+  if (!botLogin || !currentMessage) return false;
+  const escapedLogin = botLogin.replace(/[.*+?^$()|[\]\\]/g, '\\function isBotDirectlyAddressed(context: ChannelContext): boolean {
+  const botLogin = context.bot.login.trim();
   if (!botLogin) return false;
   const escapedLogin = botLogin.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
   const mention = new RegExp('(^|[^a-z0-9_])@' + escapedLogin + '(?=$|[^a-z0-9_])', 'i');
   return mention.test(context.event.currentMessage.text) ||
     context.event.currentMessage.replyTo?.login.toLowerCase() === botLogin.toLowerCase();
+}');
+  const mention = new RegExp('(^|[^a-z0-9_])@' + escapedLogin + '(?=$|[^a-z0-9_])', 'i');
+  return mention.test(currentMessage.text) ||
+    currentMessage.replyTo?.login.toLowerCase() === botLogin.toLowerCase();
 }
 
 function policyResult(
