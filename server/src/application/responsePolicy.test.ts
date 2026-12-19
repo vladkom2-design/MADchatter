@@ -225,6 +225,26 @@ test('near-duplicate bot messages are suppressed using recent lexical overlap', 
   if (value.status === 'suppressed') assert.equal(value.reasonCode, 'near_duplicate_bot_message');
 });
 
+test('near-duplicate detection recognizes Cyrillic bot replies', () => {
+  const base = context();
+  const current = base.event.currentMessage!;
+  const previousBotMessage = {
+    ...current,
+    eventId: 'bot-event-ru',
+    messageId: 'bot-message-ru',
+    userId: 'bot-1',
+    login: 'madchatter',
+    displayName: 'MADchatter',
+    role: 'bot' as const,
+    text: 'Это был действительно отличный момент, очень красиво сыграно',
+    timestamp: '2026-11-28T18:59:30.000Z',
+  };
+  const input = { ...base, recentChat: [previousBotMessage, current] };
+  const value = evaluateResponsePolicy(input, result('Это был действительно отличный момент, красиво сыграно'));
+  assert.equal(value.status, 'suppressed');
+  if (value.status === 'suppressed') assert.equal(value.reasonCode, 'near_duplicate_bot_message');
+});
+
 test('pre-generation participation suppression keeps its deterministic reason in the decision ledger', () => {
   const pipeline = {
     ...result(),
