@@ -31,6 +31,44 @@ export interface ServerAIOperation {
   indeterminateAt: string | null;
 }
 
+export type ServerGenerationProviderName = "openai" | "openai-compatible" | "gemini" | "anthropic";
+
+export interface ServerGenerationProvider {
+  schemaVersion: 1;
+  configured: boolean;
+  provider: ServerGenerationProviderName | null;
+  model: string | null;
+  baseUrl: string | null;
+  capabilities: { json: true; vision: boolean };
+  credentialVersion: string | null;
+  health: {
+    state: "unknown" | "not_checked" | "ready" | "unavailable";
+    checkedAt: string | null;
+    lastSafeErrorCode: string | null;
+  };
+  timeoutMs: number | null;
+  updatedAt: string | null;
+}
+
+export interface ServerGenerationProviderCheck {
+  schemaVersion: 1;
+  state: "not_configured" | "ready" | "unavailable";
+  provider: ServerGenerationProviderName | null;
+  model: string | null;
+  checkedAt: string;
+  lastSafeErrorCode: string | null;
+  usage: { inputTokens: number | null; outputTokens: number | null; totalTokens: number | null } | null;
+}
+
+export interface ServerGenerationProviderInput {
+  provider: ServerGenerationProviderName;
+  model: string;
+  apiKey: string;
+  baseUrl?: string;
+  vision: boolean;
+  timeoutMs: number;
+}
+
 export interface ServerAIBudget {
   currency: "USD";
   monthStart: string;
@@ -94,7 +132,7 @@ function parseOperation(value: unknown, status: number): ServerAIOperation {
 
 async function requestJson(
   path: string,
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   body: Record<string, unknown> | undefined,
   options: ServerAIOperationRequestOptions,
   extraHeaders: Record<string, string> = {},
@@ -363,6 +401,90 @@ export function waitForServerAIOperation(
     options.signal?.addEventListener("abort", onAbort, { once: true });
     void poll();
   });
+}
+
+function parseGenerationProvider(value: unknown, status: number): ServerGenerationProvider {
+  if (!isRecord(value) || value.schemaVersion !== 1 || typeof value.configured !== "boolean" ||
+      (value.provider !== null && !["openai", "openai-compatible", "gemini", "anthropic"].includes(String(value.provider))) ||
+      (value.model !== null && typeof value.model !== "string") ||
+      (value.baseUrl !== null && typeof value.baseUrl !== "string") ||
+      !isRecord(value.capabilities) || value.capabilities.json !== true ||
+      typeof value.capabilities.vision !== "boolean" || !isRecord(value.health) ||
+      !["unknown", "not_checked", "ready", "unavailable"].includes(String(value.health.state)) ||
+      (value.health.checkedAt !== null && typeof value.health.checkedAt !== "string") ||
+      (value.health.lastSafeErrorCode !== null && typeof value.health.lastSafeErrorCode !== "string") ||
+      (value.timeoutMs !== null && typeof value.timeoutMs !== "number") ||
+      (value.updatedAt !== null && typeof value.updatedAt !== "string")) {
+    throw new ServerAIOperationRequestError("invalid_response", "Сервер вернул некорректную конфигурацию генератора.", status);
+  }
+  return value as unknown as ServerGenerationProvider;
+}
+
+export async function getServerGenerationProvider(
+  options: ServerAIOperationRequestOptions = {},
+): Promise<ServerGenerationProvider> {
+  const { payload, status } = await requestJson("/api/v1/ai/generation-provider", "GET", undefined, options);
+  return parseGenerationProvider(payload, status);
+}
+
+export async function saveServerGenerationProvider(
+  input: ServerGenerationProviderInput,
+  options: ServerAIOperationRequestOptions = {},
+): Promise<ServerGenerationProvider> {
+  if (!input || !["openai", "openai-compatible", "gemini", "anthropic"].includes(input.provider) ||
+      typeof input.model !== "string" || !input.model.trim() || input.model.length > 200 ||
+      typeof input.apiKey !== "string" || !input.apiKey.trim() || input.apiKey.length > 4_096 ||
+      typeof input.vision !== "boolean" || !Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs < 1_000 || input.timeoutMs > 180_000 ||
+      (input.provider === "openai-compatible" && (typeof input.baseUrl !== "string" || !input.baseUrl.trim())) ||
+      (input.provider !== "openai-compatible" && input.baseUrl !== undefined && input.baseUrl !== "")) {
+    throw new ServerAIOperationRequestError(
+      "invalid_generation_provider",
+      "Конфигурация платного провайдера имеет недопустимый формат.",
+      400,
+    );
+  }
+  const { payload, status } = await requestJson(
+    "/api/v1/ai/generation-provider",
+    "PUT",
+    { schemaVersion: 1, ...input },
+    options,
+  );
+  return parseGenerationProvider(payload, status);
+}
+
+export async function deleteServerGenerationProvider(
+  options: ServerAIOperationRequestOptions = {},
+): Promise<ServerGenerationProvider> {
+  const { payload, status } = await requestJson(
+    "/api/v1/ai/generation-provider",
+    "DELETE",
+    undefined,
+    options,
+  );
+  return parseGenerationProvider(payload, status);
+}
+
+/** This endpoint makes an explicit, potentially billable provider check request. */
+export async function checkServerGenerationProvider(
+  options: ServerAIOperationRequestOptions = {},
+): Promise<ServerGenerationProviderCheck> {
+  const { payload, status } = await requestJson(
+    "/api/v1/ai/generation-provider/check",
+    "POST",
+    undefined,
+    options,
+  );
+  if (!isRecord(payload) || payload.schemaVersion !== 1 ||
+      !["not_configured", "ready", "unavailable"].includes(String(payload.state)) ||
+      (payload.provider !== null && !["openai", "openai-compatible", "gemini", "anthropic"].includes(String(payload.provider))) ||
+      (payload.model !== null && typeof payload.model !== "string") ||
+      typeof payload.checkedAt !== "string" ||
+      (payload.lastSafeErrorCode !== null && typeof payload.lastSafeErrorCode !== "string") ||
+      (payload.usage !== null && !isRecord(payload.usage))) {
+    throw new ServerAIOperationRequestError("invalid_response", "Сервер вернул некорректный результат проверки провайдера.", status);
+  }
+  return payload as unknown as ServerGenerationProviderCheck;
 }
 
 export async function getServerAIBudget(
