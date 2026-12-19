@@ -10,6 +10,7 @@ import {
 } from './channelDecisionPipeline.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
 import type { AIProviderImage, AIProviderResult } from './providerGateway.js';
+import { ChannelDecisionCostError } from './channelDecisionCostBudgetRepository.js';
 
 function makeContext(overrides: {
   globalStop?: boolean;
@@ -420,6 +421,177 @@ test('pipeline rejects unsupported context and unsafe output token configuration
     () => new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, { generationMaxOutputTokens: 10 }),
     /Invalid channel decision pipeline configuration/,
   );
+});
+
+test('autonomous paid generation reserves shared budget before frame capture and provider handoff', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const order: string[] = [];
+  const reservation = {
+    id: '00000000-0000-4000-8000-000000000101',
+    decisionId: '00000000-0000-4000-8000-000000000102',
+    ownerId: '00000000-0000-4000-8000-000000000103',
+    channelId: '00000000-0000-4000-8000-000000000104',
+    monthStart: '2026-12-01',
+    provider: 'openai' as const,
+    model: 'generation-test-model',
+    reservedMicrousd: '2500',
+    providerCallStartedAt: null,
+    directlyAddressed: false,
+  };
+  const costBudgetRepository = {
+    reserveForDecision: async (_claim: unknown, pricing: { inputTokenCeiling: number; outputTokenCeiling: number }) => {
+      order.push('reserve');
+      assert.ok(pricing.inputTokenCeiling >= 16_384, 'one-shot image ceiling is reserved with the prompt');
+      assert.equal(pricing.outputTokenCeiling, 768);
+      return reservation;
+    },
+    markProviderCallStarted: async () => { order.push('marker'); return true; },
+    releaseBeforeProviderCall: async () => { order.push('release'); return true; },
+    settleAfterProviderCall: async (_reservation: unknown, usage: unknown) => {
+      order.push('settle');
+      assert.deepEqual(usage, { inputTokens: 10, outputTokens: 5 });
+      return true;
+    },
+    markIndeterminate: async () => { order.push('indeterminate'); return true; },
+  };
+  const originalGenerate = gateway.generationGateway.generate.bind(gateway.generationGateway);
+  gateway.generationGateway.generate = async (...args) => {
+    order.push('provider');
+    return originalGenerate(...args);
+  };
+  const image: AIProviderImage = {
+    mimeType: 'image/jpeg',
+    dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
+  };
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
+    visionEnabled: true,
+    captureFrame: async () => { order.push('frame'); return image; },
+    requireCostReservation: true,
+    costBudgetRepository: costBudgetRepository as never,
+    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+  });
+  const result = await pipeline.process(makeContext({ liveStream: true }), undefined, {
+    decisionId: reservation.decisionId,
+    workerId: 'application-test-worker',
+    directlyAddressed: false,
+  });
+
+  assert.equal(result.generation.status, 'generated');
+  assert.deepEqual(order, ['reserve', 'frame', 'marker', 'provider', 'settle']);
+  assert.equal(requests.length, 2);
+});
+
+test('autonomous over-budget decision does not capture a frame or call paid generation', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  let frameCalls = 0;
+  let providerCalls = 0;
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
+    visionEnabled: true,
+    captureFrame: async () => { frameCalls += 1; return null; },
+    requireCostReservation: true,
+    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    costBudgetRepository: {
+      reserveForDecision: async () => { throw new ChannelDecisionCostError('monthly_budget_exceeded'); },
+      markProviderCallStarted: async () => true,
+      releaseBeforeProviderCall: async () => true,
+      settleAfterProviderCall: async () => true,
+      markIndeterminate: async () => true,
+    } as never,
+  });
+  const originalGenerate = gateway.generationGateway.generate.bind(gateway.generationGateway);
+  gateway.generationGateway.generate = async (...args) => { providerCalls += 1; return originalGenerate(...args); };
+
+  const result = await pipeline.process(makeContext({ liveStream: true }), undefined, {
+    decisionId: '00000000-0000-4000-8000-000000000202',
+    workerId: 'application-test-worker',
+    directlyAddressed: false,
+  });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.skipReason, 'cost_budget_exceeded');
+  assert.equal(frameCalls, 0);
+  assert.equal(providerCalls, 0);
+  assert.equal(requests.length, 1, 'only the local decision model is called');
+});
+
+test('autonomous frame failure releases reservation before any provider handoff', async () => {
+  const { gateway, requests } = makeGateway([decision(), generation()]);
+  const order: string[] = [];
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
+    visionEnabled: true,
+    captureFrame: async () => { order.push('frame'); return null; },
+    requireCostReservation: true,
+    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    costBudgetRepository: {
+      reserveForDecision: async () => {
+        order.push('reserve');
+        return {
+          id: '00000000-0000-4000-8000-000000000301',
+          decisionId: '00000000-0000-4000-8000-000000000302',
+          ownerId: '00000000-0000-4000-8000-000000000303',
+          channelId: '00000000-0000-4000-8000-000000000304',
+          monthStart: '2026-12-01',
+          provider: 'openai',
+          model: 'generation-test-model',
+          reservedMicrousd: '2500',
+          providerCallStartedAt: null,
+          directlyAddressed: false,
+        };
+      },
+      markProviderCallStarted: async () => { order.push('marker'); return true; },
+      releaseBeforeProviderCall: async () => { order.push('release'); return true; },
+      settleAfterProviderCall: async () => { order.push('settle'); return true; },
+      markIndeterminate: async () => { order.push('indeterminate'); return true; },
+    } as never,
+  });
+  const result = await pipeline.process(makeContext({ liveStream: true }), undefined, {
+    decisionId: '00000000-0000-4000-8000-000000000302',
+    workerId: 'application-test-worker',
+    directlyAddressed: false,
+  });
+  assert.equal(result.skipReason, 'vision_frame_unavailable');
+  assert.deepEqual(order, ['reserve', 'frame', 'release']);
+  assert.equal(requests.length, 1);
+});
+
+test('ambiguous generation failure marks the autonomous reservation indeterminate', async () => {
+  const { gateway, requests } = makeGateway([decision()]);
+  const order: string[] = [];
+  const originalGenerate = gateway.generationGateway.generate.bind(gateway.generationGateway);
+  gateway.generationGateway.generate = async (...args) => {
+    order.push('provider');
+    void originalGenerate;
+    throw new Error('connection lost after request handoff');
+  };
+  const reservation = {
+    id: '00000000-0000-4000-8000-000000000401',
+    decisionId: '00000000-0000-4000-8000-000000000402',
+    ownerId: '00000000-0000-4000-8000-000000000403',
+    channelId: '00000000-0000-4000-8000-000000000404',
+    monthStart: '2026-12-01',
+    provider: 'openai' as const,
+    model: 'generation-test-model',
+    reservedMicrousd: '2500',
+    providerCallStartedAt: null,
+    directlyAddressed: false,
+  };
+  const pipeline = new ChannelDecisionGenerationPipeline(gateway.decisionModel, gateway.generationGateway, {
+    requireCostReservation: true,
+    generationPricing: { provider: 'openai', model: 'generation-test-model', inputTokenCeiling: 1, outputTokenCeiling: 768 },
+    costBudgetRepository: {
+      reserveForDecision: async () => { order.push('reserve'); return reservation; },
+      markProviderCallStarted: async () => { order.push('marker'); return true; },
+      releaseBeforeProviderCall: async () => { order.push('release'); return true; },
+      settleAfterProviderCall: async () => { order.push('settle'); return true; },
+      markIndeterminate: async () => { order.push('indeterminate'); return true; },
+    } as never,
+  });
+  await assert.rejects(() => pipeline.process(makeContext(), undefined, {
+    decisionId: reservation.decisionId,
+    workerId: 'application-test-worker',
+    directlyAddressed: false,
+  }), /connection lost/);
+  assert.deepEqual(order, ['reserve', 'marker', 'provider', 'indeterminate']);
+  assert.equal(requests.length, 1, 'the local decision ran, but no successful provider result returned');
 });
 
 test('decision and generation system prompts preserve their separate responsibilities', () => {
