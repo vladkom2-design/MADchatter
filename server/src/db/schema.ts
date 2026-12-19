@@ -894,4 +894,47 @@ export const aiOperationCostReservations = pgTable('ai_operation_cost_reservatio
   check('ai_operation_cost_reservations_actual_check', sql.raw("(status IN ('reserved', 'released') AND actual_microusd IS NULL AND input_tokens IS NULL AND output_tokens IS NULL) OR (status IN ('settled', 'indeterminate') AND actual_microusd IS NOT NULL AND actual_microusd >= 0)")),
 ]);
 
-export const schema = { aiOperations, aiOperationEvents, aiModelRateCards, aiOwnerMonthlyBudgets, aiOperationCostReservations, durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
+export const channelDecisionCostReservations = pgTable('channel_decision_cost_reservations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  decisionId: uuid('decision_id').notNull().unique().references(() => channelDecisions.id, { onDelete: 'cascade' }),
+  ownerId: uuid('owner_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+  channelId: uuid('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  channelSessionId: uuid('channel_session_id').notNull().references(() => channelSessions.id, { onDelete: 'cascade' }),
+  sessionGeneration: bigint('session_generation', { mode: 'number' }).notNull(),
+  leaseOwner: text('lease_owner').notNull(),
+  directlyAddressed: boolean('directly_addressed').notNull().default(false),
+  monthStart: date('month_start', { mode: 'string' }).notNull(),
+  provider: text('provider').$type<'openai' | 'openai-compatible' | 'gemini' | 'anthropic'>().notNull(),
+  model: text('model').notNull(),
+  inputTokenCeiling: integer('input_token_ceiling').notNull(),
+  outputTokenCeiling: integer('output_token_ceiling').notNull(),
+  inputMicrousdPerMillionTokens: bigint('input_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  outputMicrousdPerMillionTokens: bigint('output_microusd_per_million_tokens', { mode: 'bigint' }).notNull(),
+  reservedMicrousd: bigint('reserved_microusd', { mode: 'bigint' }).notNull(),
+  providerCallStartedAt: timestamp('provider_call_started_at', { withTimezone: true }),
+  actualMicrousd: bigint('actual_microusd', { mode: 'bigint' }),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  status: text('status').$type<'reserved' | 'released' | 'settled' | 'indeterminate'>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({
+    name: 'channel_decision_cost_budget_scope_fk',
+    columns: [table.ownerId, table.monthStart],
+    foreignColumns: [aiOwnerMonthlyBudgets.ownerId, aiOwnerMonthlyBudgets.monthStart],
+  }).onDelete('cascade'),
+  index('channel_decision_cost_reservations_owner_month_idx').on(table.ownerId, table.monthStart, table.status),
+  index('channel_decision_cost_reservations_session_idx').on(table.channelSessionId, table.sessionGeneration, table.createdAt.desc()),
+  check('channel_decision_cost_reservations_generation_check', sql`${table.sessionGeneration} >= 1`),
+  check('channel_decision_cost_reservations_lease_owner_check', sql`length(btrim(${table.leaseOwner})) BETWEEN 1 AND 160`),
+  check('channel_decision_cost_reservations_provider_check', sql`${table.provider} IN ('openai', 'openai-compatible', 'gemini', 'anthropic')`),
+  check('channel_decision_cost_reservations_model_check', sql`length(btrim(${table.model})) BETWEEN 1 AND 200`),
+  check('channel_decision_cost_reservations_token_ceiling_check', sql`${table.inputTokenCeiling} BETWEEN 1 AND 1000000 AND ${table.outputTokenCeiling} BETWEEN 1 AND 8192`),
+  check('channel_decision_cost_reservations_rates_check', sql`${table.inputMicrousdPerMillionTokens} > 0 AND ${table.outputMicrousdPerMillionTokens} > 0`),
+  check('channel_decision_cost_reservations_reserved_check', sql`${table.reservedMicrousd} > 0`),
+  check('channel_decision_cost_reservations_status_check', sql`${table.status} IN ('reserved', 'released', 'settled', 'indeterminate')`),
+  check('channel_decision_cost_reservation_usage_check', sql`(${table.status} IN ('reserved', 'released') AND ${table.actualMicrousd} IS NULL AND ${table.inputTokens} IS NULL AND ${table.outputTokens} IS NULL) OR (${table.status} IN ('settled', 'indeterminate') AND ${table.actualMicrousd} IS NOT NULL AND ${table.actualMicrousd} >= 0 AND ((${table.inputTokens} IS NULL AND ${table.outputTokens} IS NULL) OR (${table.inputTokens} >= 0 AND ${table.outputTokens} >= 0)))`),
+]);
+
+export const schema = { aiOperations, aiOperationEvents, aiModelRateCards, aiOwnerMonthlyBudgets, aiOperationCostReservations, channelDecisionCostReservations, durableMemories, durableUserProfiles, durableInsideJokes, durablePersonalityStates, durableEpisodes, durableMemoryLinks, durableChannelMemoryNotes, memoryExtractionRuns, memoryImportBatches, memoryImportChunks, memoryImportOperations, appUsers, twitchAccounts, webSessions, ownerGenerationProviderConfigs, channels, channelSettings, channelSessions, channelStreamSnapshots, runtimeWorkloadLeaseCounters, runtimeWorkloadLeaseGrants, sessionEvents, outboxEvents, outboxConsumerDeliveries, channelDecisions, responseSendIntents, twitchChatSendLanes, twitchChatSendQueue, runtimeInbox };
