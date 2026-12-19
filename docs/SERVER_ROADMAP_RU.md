@@ -32,7 +32,7 @@ Stage 10.2 acceptance: [CI #46789176227 — success](https://github.com/vladkom2
 | 9 | Runtime workload coordination and failover safety | **9.1, 9.2, 9.3a–9.3e и 9.4 приняты** — общий durable FIFO для ручных и AI-отправок; [CI #266](https://github.com/vladkom2-design/MADchatter/actions/runs/46561073468): 261 Server unit tests, TypeScript typecheck, production build, PostgreSQL/Redis/Compose integration, migrations/idempotency, API/Runtime readiness, multi-container/network chaos и aggregate `Validate server Foundation` — success. Code HEAD `eba507beff2b26a116cfa9767d820b874bc277c2`. Production Runtime остаётся single-owner; active-active выключен. |
 | 11 | Server AI model control plane | **Core implementation + selective CI прошли на `ae75716a5cfa` ([Actions #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705)); полный workflow_dispatch и deployment smoke ещё pending, production activation остаётся off** — private Ollama decision runtime, owner-scoped paid generation, encrypted provider keyring/rotation и health API |
 | 12 | Durable Memory Foundation | **В работе** — Stage 12.1–12.5 implementation прошла [CI #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914): 314/314 Server tests, migrations 0001–0014 + idempotent rerun, PostgreSQL import integration, API/Runtime readiness и Stage 9.4 chaos; Dashboard UI прошёл [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819). Остался ручной owner-channel import/export smoke, reconciliation и решение о cutover; production DB/IndexedDB не менялись. [Stage 12](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
-| 13 | Server Forge & interactive AI | **В работе на code branch snapshot `5ba1a71`** — Stage 13.3 budget reservation / Runtime opt-in wiring; CI acceptance pending по текущей записи Stage 13. |
+| 13 | Server Forge & interactive AI | **В работе** — Stage 13.1–13.3b приняты; Stage 13.4a server-side live transcript + one-shot frame evidence принят по aggregate CI #50416739679 (commit `521c1a1`); следующий срез — оставшаяся Refine/Vision parity и Stage 13.5 Dashboard cutover. Реальная трансляция/Whisper/provider Vision проверяются отдельно в Stage 19. |
 | 19 | Live Stream & Chat Acceptance | **Запланирован** — отдельный Live Test Center, чат-активность и end-to-end live validation; инженерную подготовку можно выполнять без запуска эфира. [Stage 19](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md) |
 | 20 | Production rollout & hardening | **Запланирован после Stage 19**; не считать synthetic CI доказательством реального live-поведения. |
 
@@ -40,7 +40,7 @@ CI теперь выборочный по изменённым областям:
 
 ## Что осталось после Stage 9
 
-**Infrastructure Stages 3–9 и documentation Stages 10.1/10.2 приняты. Stage 11 core implementation + selective CI прошли, но реальный inference/media/live-chat flow не был проверен на эфире. Оператор отложил запуск эфира; эта проверка теперь собрана в Stage 19 и не блокирует независимые этапы разработки. Stage 12 остаётся in progress до owner-channel import/export reconciliation; Stage 13.3 budget/rate-card work находится в реализации, его CI acceptance ещё ожидается. AI production flags остаются default-off.**
+**Infrastructure Stages 3–9 и documentation Stages 10.1/10.2 приняты. Stage 11 core implementation + selective CI прошли, но реальный inference/media/live-chat flow не был проверен на эфире; операторская live-проверка централизована в Stage 19 и не блокирует независимые этапы разработки. Stage 12 остаётся in progress до owner-channel import/export reconciliation. Stage 13.1–13.3b приняты; Stage 13.4a server-side live Vision evidence прошёл aggregate CI #50416739679, Dashboard cutover остаётся следующим 13.5 срезом. AI production и media flags остаются default-off.
 
 Stage 10.1 inventory подтвердил смешанную архитектуру: server ingress + browser intelligence + server delivery. Stage 11 core slice разделил Twitch-chat pipeline: local Ollama decision adapter получает только bounded text, отдельный owner-configured paid generation provider получает финальный запрос после positive decision. Provider secrets теперь хранятся как owner-bound AES-256-GCM ciphertext с versioned keyring; read/write API не возвращает key. Stage 7.4 faster-whisper остаётся только STT. Consumer всё ещё запускает evaluation только по Twitch chat event; transcript-only opportunities остаются Stage 14/17. Каноническая схема и gaps: [AI Runtime Architecture](AI_RUNTIME_ARCHITECTURE_RU.md), [Stage 11 implementation record](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md). Stage 10.2 закрепил versioned API/job/event/context contracts: [Stage 10.2 contract specification](STAGE10_2_PRODUCT_API_AND_DATA_CONTRACTS_RU.md). Forge/Refine/Vision, AutoForge parity, Smart Replies, AutoMemory/episodic context, Rules/Sequences, R34L и часть Stream Companion ещё не имеют полного server parity. Multi-bot, Kick и Joystick исключены из целевого server MVP; browser paths не следует переносить.
 
@@ -244,27 +244,41 @@ CI #446 подтвердил 341 server unit tests, server typecheck/build, Dash
 Migration `0016` **не применялась к production**. Не запускать migrations `0015/0016` и не включать production AI до завершения Stage 12 operator reconciliation/deployment review. Live Twitch smoke остаётся отдельно отложенным и не является блокером этой части.
 
 
-## Обновление 2026-12-10 — Stage 13.3a в работе
+## Обновление 2026-12-10 — Stage 13.3a
 
 Добавлен первый срез ручного Forge: ManualForgeContextAssembler собирает контекст только по точному owner/channel/session/generation/Runtime lease, берёт последнее реальное сохранённое Twitch-сообщение, использует существующие ChannelContextAssembler и DurableMemoryRetrievalService. manualForgePrompt строит bounded prompt без внутренних идентификаторов и проверяет точный count/уникальность/стиль кандидатов. Пока поддержан только recent_chat; live_stream, Vision и transcript остаются отдельным Stage 13.4. Платный provider и worker polling не входят в Stage 13.3a. Stage 13.3a принят по [CI #451 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48499874573), commit `9f58fac`.
 
-Следующий срез 13.3b: операторская модельная rate-card, атомарный месячный budget reservation до provider handoff, учёт фактических tokens/cost и реальный injected Forge executor. При отсутствии rate-card или положительного budget provider вызов должен оставаться заблокированным.
+Следующим срезом был Stage 13.3b: операторская model rate-card, атомарный месячный budget reservation до provider handoff, учёт фактических tokens/cost и injected Forge executor. Он принят по CI #486851; без rate-card или положительного owner budget provider handoff остаётся заблокированным.
 
 
-## Обновление 2026-12-11 — Stage 13.3b в работе
+## Обновление 2026-12-11 — Stage 13.3b accepted
 
 Добавлены таблицы model rate-card, owner monthly budget и cost reservation ledger. Резервирование выполняется в PostgreSQL под блокировкой месячного budget row и проверяет точный fenced claim, active session generation/lease, Twitch account и exact owner provider/model. Стоимость хранится в integer micro-USD per million tokens; оценка входа берётся по UTF-8 byte upper-bound bounded prompt, выход резервируется по maximum output tokens. Фактическое usage нормализованного provider gateway корректирует spend; при отсутствии usage или неопределённом исходе списывается вся резервная оценка. Pre-handoff cancellation освобождает reservation.
 
-Добавлен injectable ManualForgeExecutor: повторно использует зашифрованные owner provider credentials, ManualForgeContextAssembler и strict JSON candidate parser. Он не включает local decision model или Twitch sender. Runtime polling подключён только через AI_MANUAL_FORGE_WORKER_ENABLED=false по умолчанию. До claim worker проверяет exact owner/session lease, active provider, rate-card и текущий UTC monthly budget; без любой предпосылки задача остаётся queued. При shutdown worker ждёт завершения/abort до release Runtime lease. Rate-card и monthly budget создаются без default rows. CI acceptance pending.
+Добавлен injectable ManualForgeExecutor: повторно использует зашифрованные owner provider credentials, ManualForgeContextAssembler и strict JSON candidate parser. Он не включает local decision model или Twitch sender. Runtime polling подключён только через AI_MANUAL_FORGE_WORKER_ENABLED=false по умолчанию. До claim worker проверяет exact owner/session lease, active provider, rate-card и текущий UTC monthly budget; без любой предпосылки задача остаётся queued. При shutdown worker ждёт завершения/abort до release Runtime lease. Rate-card и monthly budget создаются без default rows. Stage 13.3b принят по [CI #486851 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/48685129524): 361/361 Server unit tests и 29/29 PostgreSQL/Redis/Compose integration tests; 17 migrations/idempotent rerun, 34 Foundation tables, API/Runtime readiness и Stage 9.4 chaos regression прошли.
 
 
 ## Обновление 2026-12-11 — opt-in Runtime wiring для Manual Forge
 
 Добавлен Runtime-only флаг AI_MANUAL_FORGE_WORKER_ENABLED (default false). API процесс не принимает этот флаг, Compose передаёт его только Runtime. Worker создаётся только если включён флаг и доступен зашифрованный provider repository. До claim PostgreSQL preflight проверяет точный активный Runtime session/lease, owner/Twitch auth, совпадающий owner provider config, точную active rate card и текущий UTC monthly budget с остатком. Missing prerequisites keep jobs queued and block all provider handoff.
 
-Graceful shutdown останавливает polling timer, abort-ит текущий executor и ждёт worker shutdown до освобождения parent Runtime lease. CI acceptance pending.
+Graceful shutdown останавливает polling timer, abort-ит текущий executor и ждёт worker shutdown до освобождения parent Runtime lease. Runtime worker remains default-off via `AI_MANUAL_FORGE_WORKER_ENABLED=false`; Runtime wiring прошёл integration CI #486851.
 
 
 ## Обновление 2026-12-11 — API управления owner budget
 
-Добавлены GET /api/v1/ai/budget и PUT /api/v1/ai/budget, авторизация только через существующую HttpOnly browser session, write requests require exact Dashboard Origin, ответы no-store. API раскрывает только текущий UTC-month snapshot своего owner: monthly cap, spent, reserved, remaining, факт наличия provider config и exact active rate-card. Owner может задать лимит строкой USD с точностью до цента от $0.01 до $10,000.00. Попытка снизить его ниже committed usage (spent + reserved) вернёт 409. Глобальные rate-card цены остаются операторской конфигурацией и недоступны owner API.
+Добавлены GET /api/v1/ai/budget и PUT /api/v1/ai/budget, авторизация только через существующую HttpOnly browser session, write requests require exact Dashboard Origin, ответы no-store. API раскрывает только текущий UTC-month snapshot своего owner: monthly cap, spent, reserved, remaining, факт наличия provider config и exact active rate-card. Owner может задать лимит строкой USD с точностью до цента от $0.01 до $10,000.00. Попытка снизить его ниже committed usage (spent + reserved) вернёт 409. Глобальные rate-card цены остаются операторской конфигурацией и недоступны owner API. Budget API и pre-handoff cost reservation валидированы Stage 13.3b CI #486851.
+
+
+## Обновление 2026-12-19 — Stage 13.4a server-side live evidence accepted
+
+Добавлен серверный live-stream evidence path для Manual Forge:
+- `live_stream` требует свежие server-owned stream metadata, active Media Coordinator и совпадающий stream ID/session media lease;
+- transcript передаётся только transient и ограничивается свежестью/размером; speaker diarization не предполагается;
+- один актуальный JPEG frame захватывается только после успешной image-aware owner/month cost reservation;
+- глобальная и owner provider Vision capabilities обязательны; frame failure до provider marker освобождает reservation и блокирует paid request;
+- browser screenshot upload и сохранение raw JPEG не добавлены; существующий durable AI operation и sender boundary сохранены.
+
+[Aggregate CI #50416739679 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679), commit `521c1a118584cf5bee951897a3845de3a1986db1`: 364/364 Server unit tests, server typecheck/build, 29/29 PostgreSQL/Redis/Compose integration tests, 17 migrations + idempotent rerun, API/Runtime readiness, 34 Foundation tables и Stage 9.4 multi-container/network chaos regression — success. Dashboard и Media Worker suites были корректно skipped, так как эти директории не менялись.
+
+Реальные Twitch/Streamlink capture, Whisper transcript quality, paid provider Vision support/billing и live chat activity не тестировались; они остаются в Stage 19. `AI_MANUAL_FORGE_WORKER_ENABLED`, `AI_VISION_ENABLED`, `TWITCH_MEDIA_ENABLED` и production AI flags автоматически не включались.
