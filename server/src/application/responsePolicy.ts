@@ -714,6 +714,7 @@ export class ResponsePolicyApplicationService {
       const pipeline = await this.pipeline.process(context, signal, {
         decisionId: claim.decisionId,
         workerId,
+        directlyAddressed: directAddress(context),
       });
       const persistence = await this.decisions.completeEvaluation({
         context, result: pipeline, workerId,
