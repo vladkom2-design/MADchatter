@@ -26,11 +26,12 @@ function context(patch: Partial<{
     replyTo: patch.replyLogin ? { login: patch.replyLogin, text: 'Previous message' } : null,
   } as const;
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     ownerId: 'owner-1',
     memory: { schemaVersion: 1, contextBlock: '', estimatedTokens: 0, counts: { memories: 0, profiles: 0, jokes: 0, episodes: 0 } },
     event: { id: '00000000-0000-4000-8000-000000000001', type: 'twitch.chat.message.received',
-      createdAt: '2026-11-28T19:00:00.000Z', currentMessage: message },
+      createdAt: '2026-11-28T19:00:00.000Z', currentMessage: message,
+      transcriptSegment: null, transcriptStreamId: null },
     channel: { id: 'channel-1', broadcasterId: 'broadcaster-1', login: 'streamer',
       displayName: 'Streamer', language: 'en' },
     session: { id: 'session-1', generation: 1, startedAt: null, chatStatus: patch.chatStatus ?? 'connected' },
