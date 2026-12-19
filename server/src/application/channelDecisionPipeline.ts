@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { ChannelContext } from './channelContextAssembler.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
+import type { ChannelDecisionCostBudgetReservation, ChannelDecisionPricingRequest } from './channelDecisionCostBudgetRepository.js';
+import type { PostgresChannelDecisionCostBudgetRepository } from './channelDecisionCostBudgetRepository.js';
+import { ChannelDecisionCostError } from './channelDecisionCostBudgetRepository.js';
 import type {
   AIProviderImage,
   AIProviderMessage,
@@ -17,7 +20,8 @@ export type ChannelDecisionSkipReason =
   | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
   | 'self_message' | 'manual_quiet' | 'manual_direct_only'
-  | 'channel_ai_disabled';
+  | 'channel_ai_disabled' | 'cost_budget_not_configured' | 'cost_budget_exceeded'
+  | 'cost_rate_card_missing' | 'cost_budget_unavailable' | 'cost_budget_claim_unavailable';
 
 export interface ChannelDecision {
   action: ChannelDecisionAction;
@@ -63,6 +67,10 @@ export interface ChannelDecisionPipelineConfig {
   visionEnabled?: boolean;
   allowTextOnlyDegradedMode?: boolean;
   captureFrame?: (context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>;
+  requireCostReservation?: boolean;
+  costBudgetRepository?: Pick<PostgresChannelDecisionCostBudgetRepository,
+    'reserveForDecision' | 'markProviderCallStarted' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate'>;
+  generationPricing?: ChannelDecisionPricingRequest;
 }
 
 export type ChannelDecisionPipelineErrorCode =
@@ -284,6 +292,45 @@ function generationInput(context: ChannelContext, decision: ChannelDecision): un
   };
 }
 
+export interface ChannelDecisionPipelineClaim {
+  decisionId: string;
+  workerId: string;
+}
+
+function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
+  if (!(error instanceof ChannelDecisionCostError)) return 'cost_budget_unavailable';
+  switch (error.code) {
+    case 'monthly_budget_not_configured': return 'cost_budget_not_configured';
+    case 'monthly_budget_exceeded': return 'cost_budget_exceeded';
+    case 'model_rate_card_missing': return 'cost_rate_card_missing';
+    case 'generation_provider_changed':
+    case 'generation_provider_not_configured':
+    case 'database_unavailable':
+    case 'decision_claim_unavailable':
+    case 'provider_handoff_already_started':
+    case 'cost_reservation_unavailable':
+    case 'invalid_reservation':
+      return 'cost_budget_unavailable';
+  }
+}
+
+function generationPolicySkip(
+  context: ChannelContext,
+  decision: ChannelDecision,
+  reason: ChannelDecisionSkipReason,
+): ChannelDecisionPipelineResult {
+  return {
+    eventId: context.event.id,
+    status: 'skipped',
+    source: 'policy',
+    skipReason: reason,
+    decision,
+    generation: { status: 'not_requested', candidates: [] },
+    provider: null,
+    usage: null,
+  };
+}
+
 export class ChannelDecisionGenerationPipeline {
   private readonly decisionMaxOutputTokens: number;
   private readonly generationMaxOutputTokens: number;
@@ -291,6 +338,9 @@ export class ChannelDecisionGenerationPipeline {
   private readonly visionEnabled: boolean;
   private readonly allowTextOnlyDegradedMode: boolean;
   private readonly captureFrame: ((context: ChannelContext, signal?: AbortSignal) => Promise<AIProviderImage | null>) | undefined;
+  private readonly requireCostReservation: boolean;
+  private readonly costBudgetRepository: ChannelDecisionPipelineConfig['costBudgetRepository'];
+  private readonly generationPricing: ChannelDecisionPricingRequest | undefined;
 
   constructor(
     private readonly decisionModel: LocalDecisionModelGateway,
@@ -303,6 +353,9 @@ export class ChannelDecisionGenerationPipeline {
     this.visionEnabled = config.visionEnabled === true;
     this.allowTextOnlyDegradedMode = config.allowTextOnlyDegradedMode === true;
     this.captureFrame = config.captureFrame;
+    this.requireCostReservation = config.requireCostReservation === true;
+    this.costBudgetRepository = config.costBudgetRepository;
+    this.generationPricing = config.generationPricing;
     if (
       !Number.isSafeInteger(this.decisionMaxOutputTokens) ||
       this.decisionMaxOutputTokens < 64 ||
@@ -314,7 +367,11 @@ export class ChannelDecisionGenerationPipeline {
     ) throw new Error('Invalid channel decision pipeline configuration');
   }
 
-  async process(context: ChannelContext, signal?: AbortSignal): Promise<ChannelDecisionPipelineResult> {
+  async process(
+    context: ChannelContext,
+    signal?: AbortSignal,
+    claim?: ChannelDecisionPipelineClaim,
+  ): Promise<ChannelDecisionPipelineResult> {
     if (!context || context.schemaVersion !== 3 || !context.event?.id ||
         !context.event.currentMessage?.messageId || !Array.isArray(context.recentChat) ||
         !context.memory || context.memory.schemaVersion !== 1 || typeof context.memory.contextBlock !== 'string') {
@@ -388,59 +445,137 @@ export class ChannelDecisionGenerationPipeline {
       };
     }
 
-    let image: AIProviderImage | undefined;
     const visionExpected = context.streamMetadata.availability !== 'offline';
-    if (visionExpected) {
-      if (signal?.aborted) return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
-      const streamId = context.streamMetadata.availability === 'live'
-        ? context.streamMetadata.streamId : null;
-      try {
-        image = this.visionEnabled && streamId && this.captureFrame
-          ? (await this.captureFrame(context, signal) ?? undefined)
-          : undefined;
-      } catch {
-        image = undefined;
+    const streamId = context.streamMetadata.availability === 'live'
+      ? context.streamMetadata.streamId : null;
+    const frameMayBeAttached = visionExpected && this.visionEnabled && Boolean(streamId) && Boolean(this.captureFrame);
+    const generationSystem = GENERATION_SYSTEM_PROMPT;
+    const generationUser = safeJson(generationInput(context, decision));
+    const inputTokenCeiling = Math.max(1,
+      Math.ceil((Buffer.byteLength(generationSystem, 'utf8') + Buffer.byteLength(generationUser, 'utf8')) / 4) +
+      (frameMayBeAttached ? 16_384 : 0));
+    let reservation: ChannelDecisionCostBudgetReservation | null = null;
+    let providerCallStarted = false;
+
+    try {
+      if (this.requireCostReservation) {
+        if (!this.costBudgetRepository || !this.generationPricing || !claim ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claim.decisionId) ||
+            !claim.workerId.trim()) {
+          return generationPolicySkip(context, decision, 'cost_budget_unavailable');
+        }
+        try {
+          reservation = await this.costBudgetRepository.reserveForDecision({
+            decisionId: claim.decisionId,
+            ownerId: context.ownerId,
+            channelId: context.channel.id,
+            sessionId: context.session.id,
+            generation: context.session.generation,
+            workerId: claim.workerId,
+          }, {
+            ...this.generationPricing,
+            inputTokenCeiling,
+            outputTokenCeiling: this.generationMaxOutputTokens,
+          });
+        } catch (error) {
+          return generationPolicySkip(context, decision, costBudgetSkipReason(error));
+        }
       }
-      if (signal?.aborted) return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
-      if (!image && !this.allowTextOnlyDegradedMode) {
-        return {
-          eventId: context.event.id,
-          status: 'skipped',
-          source: 'model',
-          skipReason: 'vision_frame_unavailable',
-          decision,
-          generation: { status: 'not_requested', candidates: [] },
-          provider: null,
-          usage: null,
-        };
+
+      let image: AIProviderImage | undefined;
+      if (visionExpected) {
+        if (signal?.aborted) {
+          if (reservation) await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+          reservation = null;
+          return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
+        }
+        try {
+          image = frameMayBeAttached && streamId && this.captureFrame
+            ? (await this.captureFrame(context, signal) ?? undefined)
+            : undefined;
+        } catch {
+          image = undefined;
+        }
+        if (signal?.aborted) {
+          if (reservation) await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+          reservation = null;
+          return nonModelResult(context, 'cancelled', 'Frame capture was cancelled before paid generation.');
+        }
+        if (!image && !this.allowTextOnlyDegradedMode) {
+          if (reservation) await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+          reservation = null;
+          return {
+            eventId: context.event.id,
+            status: 'skipped',
+            source: 'model',
+            skipReason: 'vision_frame_unavailable',
+            decision,
+            generation: { status: 'not_requested', candidates: [] },
+            provider: null,
+            usage: null,
+          };
+        }
       }
+
+      if (signal?.aborted) {
+        if (reservation) await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+        reservation = null;
+        return nonModelResult(context, 'cancelled', 'Generation was cancelled before paid provider handoff.');
+      }
+      if (reservation) {
+        const canStart = await this.costBudgetRepository!.markProviderCallStarted(reservation);
+        if (!canStart) {
+          await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+          reservation = null;
+          return generationPolicySkip(context, decision, 'cost_budget_claim_unavailable');
+        }
+        providerCallStarted = true;
+      }
+
+      const generationResponse = await this.generationGateway.generate({
+        system: generationSystem,
+        messages: [{ role: 'user', content: generationUser }],
+        responseFormat: 'json',
+        temperature: 0.7,
+        maxOutputTokens: this.generationMaxOutputTokens,
+        ...(image ? { image } : {}),
+      }, signal);
+
+      if (reservation) {
+        const settled = await this.costBudgetRepository!.settleAfterProviderCall(reservation, generationResponse.usage
+          ? { inputTokens: generationResponse.usage.inputTokens, outputTokens: generationResponse.usage.outputTokens }
+          : null);
+        if (!settled) throw new ChannelDecisionCostError('database_unavailable');
+        reservation = null;
+      }
+
+      const parsedGeneration = GenerationSchema.safeParse(generationResponse.json);
+      if (!parsedGeneration.success) throw new ChannelDecisionPipelineError('invalid_generation');
+      if (decision.action !== 'full_forge' && parsedGeneration.data.candidates.length !== 1) {
+        throw new ChannelDecisionPipelineError('invalid_generation');
+      }
+
+      return {
+        eventId: context.event.id,
+        status: 'completed',
+        source: 'model',
+        skipReason: null,
+        decision,
+        generation: { status: 'generated', candidates: parsedGeneration.data.candidates },
+        provider: { name: generationResponse.provider, model: generationResponse.model },
+        usage: generationResponse.usage,
+      };
+    } catch (error) {
+      if (reservation) {
+        try {
+          if (providerCallStarted) await this.costBudgetRepository!.markIndeterminate(reservation);
+          else await this.costBudgetRepository!.releaseBeforeProviderCall(reservation);
+        } catch {
+          // A still-reserved row is reconciled after its decision lease expires.
+        }
+      }
+      throw error;
     }
-
-    const generationResponse = await this.generationGateway.generate({
-      system: GENERATION_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: safeJson(generationInput(context, decision)) }],
-      responseFormat: 'json',
-      temperature: 0.7,
-      maxOutputTokens: this.generationMaxOutputTokens,
-      ...(image ? { image } : {}),
-    }, signal);
-
-    const parsedGeneration = GenerationSchema.safeParse(generationResponse.json);
-    if (!parsedGeneration.success) throw new ChannelDecisionPipelineError('invalid_generation');
-    if (decision.action !== 'full_forge' && parsedGeneration.data.candidates.length !== 1) {
-      throw new ChannelDecisionPipelineError('invalid_generation');
-    }
-
-    return {
-      eventId: context.event.id,
-      status: 'completed',
-      source: 'model',
-      skipReason: null,
-      decision,
-      generation: { status: 'generated', candidates: parsedGeneration.data.candidates },
-      provider: { name: generationResponse.provider, model: generationResponse.model },
-      usage: generationResponse.usage,
-    };
   }
 }
 
