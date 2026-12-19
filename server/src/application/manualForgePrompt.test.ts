@@ -106,6 +106,41 @@ test('refine always expects exactly one candidate and includes the bounded draft
   assert.match(prompt.user, /Ну да, звучит как план/);
 });
 
+test('live-stream Refine preserves the draft and adds bounded server evidence', () => {
+  const liveContext = {
+    ...context,
+    streamMetadata: {
+      ...context.streamMetadata,
+      availability: 'live',
+      observedAt: new Date().toISOString(),
+      ageMs: 2_000,
+      streamId: 'live-stream-refine',
+      title: 'Текущий эфир',
+    },
+  } as unknown as ChannelContext;
+  const prompt = buildManualForgePrompt({
+    operationType: 'forge.refine',
+    operation: {
+      instruction: 'Сделай естественнее с учётом текущей ситуации',
+      contextMode: 'live_stream',
+      candidateText: 'Ну да, сейчас самое время для такого манёвра',
+    },
+    context: liveContext,
+    hasImage: true,
+    transcriptSegments: [{
+      text: 'Осторожно, сейчас будет поворот.',
+      startedAt: new Date(Date.now() - 3_000).toISOString(),
+      endedAt: new Date().toISOString(),
+    }],
+  });
+
+  assert.equal(prompt.expectedCandidateCount, 1);
+  assert.match(prompt.user, /Refine the supplied draft/);
+  assert.match(prompt.user, /Ну да, сейчас самое время для такого манёвра/);
+  assert.match(prompt.user, /Осторожно, сейчас будет поворот/);
+  assert.match(prompt.user, /one fresh server-captured JPEG/);
+});
+
 test('candidate parsing requires exact count, uniqueness and safe chat style', () => {
   assert.deepEqual(parseManualForgeCandidates({ candidates: ['Первый', 'Второй'] }, 2), ['Первый', 'Второй']);
   assert.deepEqual(parseManualForgeCandidates('{"candidates":["Один"]}', 1), ['Один']);
