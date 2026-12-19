@@ -69,7 +69,7 @@ export interface ChannelMemoryContext {
 }
 
 export interface ChannelContext {
-  schemaVersion: 3;
+  schemaVersion: 4;
   /** Internal owner scope used only by server repositories; never forwarded to model prompts. */
   ownerId: string;
   memory: ChannelMemoryContext;
