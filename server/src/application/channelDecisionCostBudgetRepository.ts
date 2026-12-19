@@ -146,7 +146,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
              FROM channel_decisions AS decision
              JOIN channel_sessions AS session ON session.id = decision.channel_session_id
              JOIN channels AS channel ON channel.id = session.channel_id
-             JOIN twitch_accounts AS account ON account.id = channel.twitch_account_id
+             JOIN twitch_accounts AS account ON account.id = session.twitch_account_id
              JOIN app_users AS owner ON owner.id = account.owner_id
              LEFT JOIN channel_settings AS settings ON settings.channel_id = channel.id
             WHERE decision.id = $1 AND account.owner_id = $2 AND session.channel_id = $3
@@ -277,7 +277,7 @@ export class PostgresChannelDecisionCostBudgetRepository {
              FROM channel_decision_cost_reservations AS reservation
              JOIN channel_decisions AS decision ON decision.id = reservation.decision_id
              JOIN channel_sessions AS session ON session.id = reservation.channel_session_id
-             JOIN twitch_accounts AS account ON account.owner_id = reservation.owner_id
+             JOIN twitch_accounts AS account ON account.id = session.twitch_account_id AND account.owner_id = reservation.owner_id
              JOIN app_users AS owner ON owner.id = account.owner_id
              JOIN channels AS channel ON channel.id = reservation.channel_id AND channel.id = session.channel_id
              JOIN owner_generation_provider_configs AS config ON config.owner_id = reservation.owner_id
