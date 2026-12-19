@@ -43,7 +43,7 @@ export interface ChannelDecisionOutboxConsumerOptions {
   requireCostReservation?: boolean;
   costBudgetRepository?: Pick<PostgresChannelDecisionCostBudgetRepository,
     'reserveForDecision' | 'markProviderCallStarted' | 'releaseBeforeProviderCall' | 'settleAfterProviderCall' | 'markIndeterminate' | 'reconcileExpiredReservations'>;
-  generationPricing?: ChannelDecisionPricingRequest;
+  generationPricing?: Pick<ChannelDecisionPricingRequest, 'provider' | 'model'>;
 }
 
 export interface ChannelDecisionOutboxConsumerSnapshot {
