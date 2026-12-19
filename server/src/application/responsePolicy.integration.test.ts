@@ -394,6 +394,12 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
     `UPDATE channel_settings SET ai_config = '{"enabled":true}'::jsonb WHERE channel_id = $1`,
     [channelId],
   );
+  // This scenario tests mid-flight opt-out, not response pacing.
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 seconds'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
   const inFlightOptOutEventId = await insertEvent(10);
   const inFlightContext = contextFor(inFlightOptOutEventId, 10);
   const inFlightClaim = await repository.beginEvaluation({
@@ -621,5 +627,32 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   assert.equal(pacingDecision.rows[0]?.status, 'suppressed');
   assert.equal(pacingDecision.rows[0]?.reason_code, 'rate_limit');
   assert.equal(pacingDecision.rows[0]?.provider_called, 'false');
+
+  
+  // Concurrent chat events serialize on the channel row. Exactly one can reserve
+  // the next response slot; the second sees that live evaluation before any model runs.
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 hours'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
+  await pool.query(
+    `UPDATE channel_decisions SET lease_until = NOW() - INTERVAL '1 second'
+      WHERE channel_session_id = $1 AND status = 'evaluating'`,
+    [sessionId],
+  );
+  const burstEvents = [await insertEvent(101), await insertEvent(102)];
+  const burstClaims = await Promise.all(burstEvents.map((eventId) =>
+    pacingRepository.beginEvaluation({
+      eventId, sessionId, generation: sessionGeneration,
+      broadcasterUserId: 'broadcaster-' + suffix,
+    }),
+  ));
+  assert.equal(burstClaims.filter((claim) => claim.status === 'claimed').length, 1);
+  assert.equal(
+    burstClaims.filter((claim) => claim.status === 'suppressed' && claim.reasonCode === 'rate_limit').length,
+    1,
+  );
+  assert.equal(burstClaims.length, 2);
 
 });

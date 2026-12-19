@@ -455,7 +455,6 @@ export class ResponseDecisionRepository {
           await client.query('COMMIT');
           return { status: 'rate_limited' };
         }
-        await client.query('COMMIT');
         // Apply the global response pacing before the local decision model.
         // Durable sends, prior Shadow approvals and in-flight evaluations reserve
         // a response slot, so a busy event stream cannot spend paid generation first.
