@@ -52,6 +52,11 @@ export interface DashboardApplicationRouterOptions {
   sessionCookie: SessionCookieConfig;
   dashboardOrigin: string;
   applicationEnabled: boolean;
+  applicationMode?: 'shadow' | 'active';
+  decisionRuntimeEnabled?: boolean;
+  mediaEnabled?: boolean;
+  visionEnabled?: boolean;
+  allowTextOnlyDegradedMode?: boolean;
 }
 
 export interface DashboardApplicationPatch {
@@ -273,11 +278,24 @@ async function loadLatestSession(pool: Pool, ownerId: string): Promise<SessionRo
   return result.rows[0] ?? null;
 }
 
-async function loadReadModel(pool: Pool, ownerId: string, applicationEnabled: boolean): Promise<Record<string, unknown>> {
+async function loadReadModel(
+  pool: Pool,
+  ownerId: string,
+  options: DashboardApplicationRouterOptions,
+): Promise<Record<string, unknown>> {
+  const deployment = {
+    globalAiEnabled: options.applicationEnabled,
+    applicationMode: options.applicationMode ?? 'shadow',
+    decisionRuntimeEnabled: options.decisionRuntimeEnabled === true,
+    mediaEnabled: options.mediaEnabled === true,
+    visionEnabled: options.visionEnabled === true,
+    allowTextOnlyDegradedMode: options.allowTextOnlyDegradedMode === true,
+  };
   const session = await loadLatestSession(pool, ownerId);
   if (!session) {
     return {
       available: false,
+      deployment,
       session: null,
       settings: { persona: {}, participation: { profile: 'standard', manualMode: 'auto', awarenessEnabled: true, globalStop: false }, aiEnabled: false, updatedAt: null },
       automation: { enabled: false, state: 'not_connected', reason: 'channel_session_not_found' },
@@ -340,10 +358,10 @@ async function loadReadModel(pool: Pool, ownerId: string, applicationEnabled: bo
   const aiEnabled = storedAiEnabled(session.ai_config);
   const participation = isRecord(session.participation_config) ? session.participation_config : {};
   const globalStop = participation.globalStop === true || participation.botsGlobalStop === true;
-  const automationReady = applicationEnabled && aiEnabled && active && !globalStop &&
+  const automationReady = options.applicationEnabled && aiEnabled && active && !globalStop &&
     session.runtime_status === 'running' && session.chat_status === 'connected' &&
     session.auth_status === 'active' && session.revoked_at === null;
-  const automationReason = !applicationEnabled ? 'global_kill_switch'
+  const automationReason = !options.applicationEnabled ? 'global_kill_switch'
     : !aiEnabled ? 'channel_ai_disabled'
       : globalStop ? 'global_stop'
         : !active ? 'session_not_active'
@@ -353,6 +371,7 @@ async function loadReadModel(pool: Pool, ownerId: string, applicationEnabled: bo
             : 'ready';
   return {
     available: true,
+    deployment,
     channel: {
       broadcasterId: session.broadcaster_id,
       login: session.channel_login,
@@ -487,7 +506,7 @@ export function createDashboardApplicationRouter(options: DashboardApplicationRo
         sendError(res, 401, 'unauthenticated', 'Требуется авторизация.');
         return;
       }
-      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options.applicationEnabled));
+      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options));
     } catch {
       sendError(res, 503, 'application_state_unavailable', 'Не удалось прочитать состояние серверного контура.');
     }
@@ -515,7 +534,7 @@ export function createDashboardApplicationRouter(options: DashboardApplicationRo
         sendError(res, 409, 'channel_session_unavailable', 'Серверный канал ещё не создан. Запустите серверную Twitch-сессию.');
         return;
       }
-      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options.applicationEnabled));
+      res.status(200).json(await loadReadModel(options.pool, owner.ownerId, options));
     } catch {
       sendError(res, 503, 'application_settings_unavailable', 'Не удалось сохранить серверные настройки.');
     }
