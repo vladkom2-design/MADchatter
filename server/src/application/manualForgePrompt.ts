@@ -174,7 +174,7 @@ export function buildManualForgePrompt(input: {
   }
   if (
     !context ||
-    context.schemaVersion !== 3 ||
+    context.schemaVersion !== 4 ||
     context.bot.authorizationStatus !== 'active' ||
     context.session.chatStatus !== 'connected' ||
     context.recentChat.length > 50 ||
