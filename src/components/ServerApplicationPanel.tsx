@@ -224,6 +224,92 @@ export function ServerApplicationPanel() {
     }
   };
 
+  const saveGenerationProvider = async () => {
+    setProviderSaving(true);
+    setError(null);
+    try {
+      const updated = await saveServerGenerationProvider({
+        provider: providerForm.provider,
+        model: providerForm.model,
+        apiKey: providerForm.apiKey,
+        ...(providerForm.provider === "openai-compatible" ? { baseUrl: providerForm.baseUrl } : {}),
+        vision: providerForm.vision,
+        timeoutMs: providerForm.timeoutMs,
+      });
+      setServerProvider(updated);
+      setProviderForm((current) => ({ ...current, apiKey: "" }));
+      setShowProviderKey(false);
+      toast.success("Конфигурация генератора сохранена на сервере. Ключ не возвращается в Dashboard.");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось сохранить провайдера.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setProviderSaving(false);
+    }
+  };
+
+  const checkGenerationProvider = async () => {
+    setProviderChecking(true);
+    setError(null);
+    const toastId = toast.loading("Проверяем серверного AI-провайдера…", {
+      description: "Будет отправлен небольшой тестовый запрос, который может тарифицироваться провайдером.",
+    });
+    try {
+      const result = await checkServerGenerationProvider();
+      const updated = await getServerGenerationProvider();
+      setServerProvider(updated);
+      if (result.state === "ready") {
+        toast.success(`Провайдер отвечает: ${result.provider} · ${result.model}`, { id: toastId });
+      } else if (result.state === "not_configured") {
+        toast.error("Серверный провайдер не настроен.", { id: toastId });
+      } else {
+        toast.error(`Проверка провайдера не прошла: ${result.lastSafeErrorCode ?? "unknown"}`, { id: toastId });
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось проверить провайдера.";
+      setError(message);
+      toast.error(message, { id: toastId });
+    } finally {
+      setProviderChecking(false);
+    }
+  };
+
+  const removeGenerationProvider = async () => {
+    if (!window.confirm("Удалить серверную конфигурацию генератора? После этого ручные Forge-запросы будут заблокированы.")) return;
+    setProviderSaving(true);
+    setError(null);
+    try {
+      const updated = await deleteServerGenerationProvider();
+      setServerProvider(updated);
+      setProviderForm((current) => ({ ...current, apiKey: "" }));
+      toast.success("Серверная конфигурация генератора удалена.");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось удалить провайдера.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setProviderSaving(false);
+    }
+  };
+
+  const saveMonthlyBudget = async () => {
+    setBudgetSaving(true);
+    setError(null);
+    try {
+      const updated = await updateServerAIBudget(budgetDraft.trim());
+      setServerBudget(updated);
+      setBudgetDraft(updated.monthlyLimitUsd ?? "");
+      toast.success("Месячный AI-бюджет сохранён.");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Не удалось сохранить AI-бюджет.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setBudgetSaving(false);
+    }
+  };
+
   if (authLoading || !account || platform !== "twitch") return null;
 
   const participation = state?.settings.participation ?? {};
