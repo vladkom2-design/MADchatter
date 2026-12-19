@@ -25,9 +25,9 @@ const rates = {
   inputTokenCeiling: 1_000,
   outputTokenCeiling: 500,
 };
-const claim = (decisionId: string, directlyAddressed = false) => ({
+const claim = (decisionId: string, directlyAddressed = false, visionRequired = false) => ({
   decisionId, ownerId, channelId, sessionId, generation: 1,
-  workerId: decisionWorker, directlyAddressed,
+  workerId: decisionWorker, directlyAddressed, visionRequired,
 });
 
 async function insertDecision(index: number, leaseMs = 120_000): Promise<string> {
@@ -201,6 +201,17 @@ test('autonomous decisions share the owner/month budget with Manual Forge and re
   await repository.markIndeterminate(addressedReservation);
 
   await pool.query(`UPDATE channel_settings SET participation_config = '{"globalStop":false,"manualMode":"auto"}'::jsonb WHERE channel_id = $1`, [channelId]);
+
+  // Vision capability is rechecked at the durable paid handoff marker.
+  await pool.query('UPDATE owner_generation_provider_configs SET vision_enabled = TRUE WHERE owner_id = $1', [ownerId]);
+  const visionDecision = await insertDecision(9);
+  const visionReservation = await repository.reserveForDecision(claim(visionDecision, false, true), rates);
+  assert.equal(visionReservation.visionRequired, true);
+  await pool.query('UPDATE owner_generation_provider_configs SET vision_enabled = FALSE WHERE owner_id = $1', [ownerId]);
+  assert.equal(await repository.markProviderCallStarted(visionReservation), false);
+  assert.equal(await repository.releaseBeforeProviderCall(visionReservation), true);
+  await pool.query('UPDATE owner_generation_provider_configs SET vision_enabled = TRUE WHERE owner_id = $1', [ownerId]);
+
   // A pre-handoff crash releases the reservation; a post-handoff crash charges it conservatively.
   const preHandoffDecision = await insertDecision(7);
   const preHandoff = await repository.reserveForDecision(claim(preHandoffDecision), rates);
