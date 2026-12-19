@@ -120,6 +120,29 @@ async function insertEvent(index: number, options: {
   return id;
 }
 
+async function insertTranscriptEvent(streamId: string, segmentId: string, text: string): Promise<string> {
+  const id = randomUUID();
+  const startedAt = new Date(Date.now() - 3_000).toISOString();
+  const endedAt = new Date(Date.now() + 2_000).toISOString();
+  await pool.query(
+    `INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, payload, created_at)
+     VALUES ($1, 'channel_session', $2, 'twitch.stream.transcript.finalized', $3::jsonb, $4)`,
+    [
+      id,
+      sessionId,
+      JSON.stringify({
+        sessionId,
+        generation: 1,
+        streamId,
+        segment: { id: segmentId, text, startedAt, endedAt },
+      }),
+      endedAt,
+    ],
+  );
+  eventIds.push(id);
+  return id;
+}
+
 function identity(): RuntimeSessionIdentity {
   return {
     id: sessionId,
@@ -415,4 +438,74 @@ test('PostgreSQL application consumer evaluates only fresh events for its Runtim
     [CONSUMER_NAME, staleEventId],
   );
   assert.equal(staleDelivery.rows.length, 0, 'stale chat remains in the durable outbox history without entering the AI delivery queue');
+
+  const liveStreamId = 'stream-' + suffix;
+  await pool.query(
+    `UPDATE channel_stream_snapshots
+        SET stream_status = 'live', stream_id = $3, observed_at = NOW()
+      WHERE channel_id = $1 AND session_id = $2 AND session_generation = 1`,
+    [channelId, sessionId, liveStreamId],
+  );
+  const transcriptText = 'Стример комментирует напряжённый игровой момент.';
+  const transcriptEventId = await insertTranscriptEvent(
+    liveStreamId,
+    'tr_segment_' + suffix,
+    transcriptText,
+  );
+  const transcriptGateway = makeGateway(true, 'A natural reply to the live commentary.');
+  const transcriptConsumer = new ChannelDecisionOutboxConsumer({
+    pool,
+    session: identity(),
+    workerId: workerId + '-transcript',
+    decisionModel: transcriptGateway.decisionModel,
+    generationGateway: transcriptGateway.generationGateway,
+    maxEventAgeMs: 120_000,
+    batchSize: 1,
+    leaseMs: 240_000,
+    deliveryMode: 'shadow',
+    visionEnabled: true,
+    streamMediaProvider: {
+      async getTranscript() {
+        return [{
+          id: 'tr_recent_' + suffix,
+          text: transcriptText,
+          startedAt: new Date(Date.now() - 3_000).toISOString(),
+          endedAt: new Date(Date.now() - 1_000).toISOString(),
+          latencyMs: 100,
+        }];
+      },
+      async captureFrame() {
+        return { mimeType: 'image/jpeg', dataBase64: '/9j/2Q==' };
+      },
+    },
+  });
+  const transcriptBatch = await transcriptConsumer.dispatchOnce(new AbortController().signal);
+  assert.equal(transcriptBatch.claimed, 1, 'the existing Runtime decision consumer claims finalized transcript opportunities');
+  assert.equal(transcriptBatch.delivered, 1);
+  assert.equal(transcriptGateway.requests, 2, 'a transcript opportunity uses one local decision and one paid generation');
+  assert.ok(transcriptGateway.contexts.every((content) => content.includes('twitch.stream.transcript.finalized')));
+  assert.ok(transcriptGateway.contexts.every((content) => content.includes(transcriptText)));
+  assert.ok(transcriptGateway.contexts.every((content) => content.includes('"currentMessage":null')));
+
+  const transcriptDecision = await pool.query<{ status: string; reason_code: string | null }>(
+    'SELECT status, reason_code FROM channel_decisions WHERE outbox_event_id = $1',
+    [transcriptEventId],
+  );
+  assert.equal(transcriptDecision.rows[0]?.status, 'suppressed');
+  assert.ok(
+    transcriptDecision.rows[0]?.reason_code === 'shadow_mode' ||
+      transcriptDecision.rows[0]?.reason_code === 'rate_limit',
+    'transcript opportunity completes under the same response policy; shadow mode never creates a send intent',
+  );
+  const transcriptIntentCount = await pool.query<{ count: string }>(
+    'SELECT COUNT(*)::text AS count FROM response_send_intents WHERE outbox_event_id = $1',
+    [transcriptEventId],
+  );
+  assert.equal(Number(transcriptIntentCount.rows[0]?.count), 0);
+  const transcriptDelivery = await pool.query<{ status: string }>(
+    `SELECT status FROM outbox_consumer_deliveries
+      WHERE consumer_name = $1 AND outbox_event_id = $2`,
+    [CONSUMER_NAME, transcriptEventId],
+  );
+  assert.equal(transcriptDelivery.rows[0]?.status, 'delivered');
 });
