@@ -113,7 +113,12 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
           if (mediaState.state !== 'active' || mediaState.streamId !== streamId) {
             throw new ManualForgeExecutorError('live_media_unavailable');
           }
-          transcriptSegments = await options.mediaProvider.getTranscript(streamId, signal);
+          const transcript = await options.mediaProvider.getTranscript(streamId, signal);
+          const nowMs = Date.now();
+          transcriptSegments = transcript.filter((segment) => {
+            const endedAt = Date.parse(segment.endedAt);
+            return Number.isFinite(endedAt) && endedAt >= nowMs - 180_000 && endedAt <= nowMs + 30_000;
+          });
         }
 
         const configuredProvider = provider.configuration.provider;
