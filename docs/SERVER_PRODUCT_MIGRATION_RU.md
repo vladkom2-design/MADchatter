@@ -87,7 +87,7 @@ Stage 10.1 и 10.2 приняты. Stage 11 core implementation и selective CI 
 | **10 — Product migration audit & contracts** | Полный entry-point inventory, parity matrix, API/data contracts, sequencing и cutover criteria | Stage 3–9 | **Принят по documentation CI #46789176227** |
 | **11 — Server AI model control plane** | Server-only Ollama decision runtime + отдельный owner-scoped paid generation provider, encrypted versioned keyring/rotation, health/readiness API, bounded generation/usage telemetry | 10 | Core code и selective CI прошли ([run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705), commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`); полный workflow_dispatch и deployment smoke ожидаются. Pricing catalog и cost-based spend limits остаются отдельным production-hardening item |
 | **12 — Durable Memory Foundation** | PostgreSQL memory/profile/joke/personality/episode stores, retrieval, retention, import/export | 10, 11 | **P1 — in progress:** Stage 12.1–12.5 implementation passed [CI #430](https://github.com/vladkom2-design/MADchatter/actions/runs/47087124914) (314 Server unit tests, migrations 0001–0014/idempotent rerun, PostgreSQL import integration, API/Runtime readiness and Stage 9.4 chaos); Streamer Data UI passed [CI #429](https://github.com/vladkom2-design/MADchatter/actions/runs/47086579819). Remaining: real owner-channel import/export smoke, reconciliation and cutover decision. See [Stage 12 record](STAGE12_DURABLE_MEMORY_FOUNDATION_RU.md) |
-| **13 — Server Forge & interactive AI** | Server generation/refinement/ranking/briefing/vision APIs; browser SDK calls для этих flows удалены после cutover | 11, 12 | P2 |
+| **13 — Server Forge & interactive AI** | Stage 13.1–13.3b приняты; Stage 13.4a server-side live transcript + one-shot frame path принят по CI #50416739679; далее 13.4 parity и 13.5 Dashboard cutover | 11, 12 | P2 — in progress |
 | **14 — Twitch AutoForge parity** | Server-owned single-bot autonomous loop с parity по policy, context, pacing, anti-repeat и shadow comparison | 11–13 | P2 |
 | **15 — Rules, actions & Smart Replies** | Server rule evaluation/execution, durable delayed actions, Smart Reply lifecycle и unified delivery | 12–14 | P3 |
 | **16 — R34L & adaptive learning** | Server-side chat observation, bounded learning, profile lifecycle, feedback provenance, decay и rollback | 12, 14 | P3 |
@@ -197,7 +197,7 @@ Acceptance:
 
 ### Stage 13 — Server Forge & interactive AI
 
-**Статус:** Stage 13.1 accepted (CI #439). Stage 13.2a owner-scoped operation API accepted (CI #441). Stage 13.2b worker/lease kernel accepted (CI #446, commit `df92026`). Worker remains injectable; Runtime wiring and paid executor are deferred to Stage 13.3. Stage 13.3a (manual context assembly and bounded prompt/candidate parser) is implemented; CI acceptance pending. No paid call is connected yet. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
+**Статус на 2026-12-19:** Stage 13.1–13.3b приняты по CI #439/#441/#446/#451/#486851. Stage 13.4a (server-side live transcript + one-shot frame evidence for Manual Forge) принят по aggregate CI #50416739679 на commit `521c1a1`. Следующий срез — оставшаяся Refine/Vision parity и Stage 13.5 Dashboard cutover. Реальная Twitch/Whisper/paid Vision проверка остаётся внешним gate Stage 19. Details: [Stage 13](STAGE13_SERVER_FORGE_RU.md).
 
 **Цель:** первым продуктовым вертикальным срезом перенести пользовательские генерации.
 
@@ -220,7 +220,7 @@ Acceptance:
 - Injectable single-flight worker supports lease renewal, cooperative cancellation and graceful shutdown. CI #446 passed server typecheck, 341 server unit tests, production build, Dashboard checks, 31 media-worker tests, PostgreSQL/Redis/Compose, migration idempotency (16 migrations), API/Runtime readiness, 31 Foundation tables, Stage 9.4 chaos and aggregate validation.
 
 Остаётся:
-- Stage 13.3a adds server-authoritative recent-chat/persona/memory context, bounded prompt construction and strict candidate parsing (CI pending). Stage 13.3b adds the configured model rate card, monthly budget reservation, token/cost accounting and paid executor. Runtime polling is now gated by AI_MANUAL_FORGE_WORKER_ENABLED=false by default, with PostgreSQL preflight requiring exact rate-card and budget availability before claims. CI acceptance is pending.
+- Stage 13.3a server-authoritative recent-chat/persona/memory context и strict candidate parsing приняты по CI #451. Stage 13.3b model rate-card, owner/month budget reservation, token/cost accounting и paid executor приняты по CI #486851. Stage 13.4a добавил серверный live transcript + one-shot frame path с image-aware reservation, freshness checks, media lease binding и fail-closed; aggregate CI #50416739679 прошёл. Runtime polling и media/AI activation остаются default-off. Реальный Twitch/Whisper/provider Vision smoke не входит в CI и отложен в Stage 19.
 - Server-authoritative context, paid Forge execution, strict candidate parsing, token/cost accounting and result history.
 - Refine/Vision execution and bounded one-shot image handling.
 - Dashboard cutover with refresh/reconnect recovery and operator review/edit/manual send.
@@ -422,7 +422,7 @@ Acceptance:
 
 ## 7. Что делаем следующим
 
-**Текущая последовательность после Stage 13:** завершить оставшиеся Stage 12 operator reconciliation и Stage 13.3b budget/rate-card acceptance; затем двигаться по Stage 14–18 (AutoForge, Rules/Smart Replies, R34L, Stream Companion и frontend cutover). Stage 19 готовит и проверяет live operation/chat activity; Stage 20 отвечает за controlled production rollout и hardening.
+**Текущая последовательность:** Stage 12 остаётся с незавершённым owner-channel import/export reconciliation; Stage 13.3b budget/rate-card и Stage 13.4a server Vision slice приняты CI. Для завершения Stage 13 остаются нужная parity/обвязка и Stage 13.5 Dashboard cutover. Затем Stage 14–18 переносят AutoForge, Rules/Smart Replies, R34L, Stream Companion и завершают frontend cutover. Stage 19 готовит и проверяет live operation/chat activity; Stage 20 отвечает за controlled production rollout и hardening.
 
 Отложенная проверка Stage 11 не потеряна: она включена в общий live acceptance Stage 19. До принятия cost controls Stage 13.3b не запускать платный shadow. Production behavior остаётся opt-in; AI_APPLICATION_ENABLED и channel AI не включаются автоматически.
 
@@ -462,6 +462,7 @@ Acceptance:
 - [Stage 10.1 — Product AI Entry-Point Inventory](STAGE10_1_PRODUCT_AI_ENTRYPOINT_INVENTORY_RU.md)
 - [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md)
 
-- Stage 13.3b adds operator-managed exact provider/model rate cards, owner/month budget counters, pre-handoff cost reservations, actual token settlement and an injectable paid Forge executor. No defaults exist; missing budget or rate card blocks the provider before the durable handoff marker. CI acceptance pending.
+- Stage 13.3b accepted by [CI #486851](https://github.com/vladkom2-design/MADchatter/actions/runs/48685129524): operator-managed exact provider/model rate cards, owner/month budget counters, pre-handoff cost reservations, actual token settlement and an injectable paid Forge executor. No defaults exist; missing budget or rate card blocks the provider before the durable handoff marker.
+- Stage 13.4a accepted by [aggregate CI #50416739679](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679) on commit `521c1a1`: server-bound live transcript and one-shot frame evidence for Manual Forge; 364 Server unit tests, 29 PostgreSQL/Redis integration tests, 17 migrations/idempotent rerun, 34 Foundation tables, API/Runtime readiness and Stage 9.4 chaos regression passed. Real Twitch/Whisper/paid Vision checks remain deferred to Stage 19; Dashboard cutover remains Stage 13.5.
 
 - Owner-scoped GET/PUT /api/v1/ai/budget exposes current UTC-month spent/reserved/remaining usage and accepts a bounded monthly USD limit; provider/model rate-card remains system-operator managed. It rejects reductions below already committed usage. CI acceptance pending.
