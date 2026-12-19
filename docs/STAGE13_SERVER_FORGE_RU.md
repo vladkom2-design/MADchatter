@@ -87,7 +87,7 @@ Briefing/moment/episode synthesis remains deferred until the server-side context
 - Token/budget accounting and rate governance must be checked before every paid provider handoff in Stage 13.3; the five-pending-operation limit is not a substitute.
 - Cancellation after provider handoff may be billed and must not trigger an automatic retry. A lost worker lease after a possible side effect becomes indeterminate.
 - Vision input не принимается от браузера и не входит в operation JSON: сервер запрашивает один актуальный кадр через существующий Media Worker. Raw JPEG не сохраняется в PostgreSQL, outbox или operation result.
-- Do not apply migrations 0015/0016 or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
+- Do not apply migrations `0015`–`0017` to production or enable production AI through this work until the separate Stage 12 operator reconciliation and deployment review are complete.
 - Реальная Streamlink/Whisper/paid Vision проверка на Twitch-эфире не входит в этот CI и централизована в [Stage 19 — Live Stream & Chat Acceptance](STAGE19_LIVE_STREAM_ACCEPTANCE_RU.md). Отсутствие эфира не блокирует разработку server-side slices.
 
 
