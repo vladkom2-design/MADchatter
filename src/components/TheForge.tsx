@@ -779,7 +779,7 @@ export function TheForge() {
                 <div className="flex flex-col flex-1">
                   <span className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
                     <LogIn className="w-3 h-3" />
-                    LOG IN WITH <span style={{ color: "#9146FF" }}>TWITCH</span> <span style={{ color: "#53fc18" }}>KICK</span> OR <span style={{ color: "#FF6B35" }}>JOYSTICK</span>
+                    {setupStatus.isTwitch ? "CONNECT TWITCH ACCOUNT" : <>LOG IN WITH <span style={{ color: "#9146FF" }}>TWITCH</span> <span style={{ color: "#53fc18" }}>KICK</span> OR <span style={{ color: "#FF6B35" }}>JOYSTICK</span></>}
                   </span>
                   <span className="text-[11px] text-gray-500">
                     {setupStatus.loggedIn
@@ -941,11 +941,11 @@ export function TheForge() {
               <div className="space-y-1.5">
                 <div className="flex items-start gap-2 text-[11px] text-gray-500">
                   <span className="text-purple-400 font-mono font-bold shrink-0">1.</span>
-                  <span><span className="text-gray-300 font-semibold">Capture</span> — Share a browser window or turn on audio transcription in the left panel.</span>
+                  <span><span className="text-gray-300 font-semibold">{setupStatus.isTwitch ? "Connect" : "Capture"}</span> — {setupStatus.isTwitch ? "Twitch chat, stream metadata and optional media are collected by the server; browser capture is not used." : "Share a browser window or turn on audio transcription in the left panel."}</span>
                 </div>
                 <div className="flex items-start gap-2 text-[11px] text-gray-500">
                   <span className="text-teal-400 font-mono font-bold shrink-0">2.</span>
-                  <span><span className="text-gray-300 font-semibold">Tune</span> — Set humor, chaos levels, profiles, and custom instructions in the Deck.</span>
+                  <span><span className="text-gray-300 font-semibold">Tune</span> — {setupStatus.isTwitch ? "Configure the server-owned persona, provider and budget in the Server panel." : "Set humor, chaos levels, profiles, and custom instructions in the Deck."}</span>
                 </div>
                 <div className="flex items-start gap-2 text-[11px] text-gray-500">
                   <span className="text-orange-400 font-mono font-bold shrink-0">3.</span>
