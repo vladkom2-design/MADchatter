@@ -13,7 +13,6 @@ CREATE TABLE channel_decision_cost_reservations (
   lease_owner TEXT NOT NULL CHECK (length(btrim(lease_owner)) BETWEEN 1 AND 160),
   directly_addressed BOOLEAN NOT NULL DEFAULT FALSE,
   vision_required BOOLEAN NOT NULL DEFAULT FALSE,
-  vision_required BOOLEAN NOT NULL DEFAULT FALSE,
   month_start DATE NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('openai', 'openai-compatible', 'gemini', 'anthropic')),
   model TEXT NOT NULL CHECK (length(btrim(model)) BETWEEN 1 AND 200),
