@@ -5,7 +5,7 @@
 Рабочая ветка: feature/server-foundation  
 Stage 10.1 acceptance: [CI #274 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46778972587)  
 Stage 10.2 contract acceptance: [CI #46789176227 — success](https://github.com/vladkom2-design/MADchatter/actions/runs/46789176227) on content commit d7f0e9940fe4c2c67df0796a410f14e12f6f8230
-Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); selective CI passed on [run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) at commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`; its deferred live validation is now consolidated into Stage 19. Code branch checkpoint before this documentation update: `5ba1a71bea3269f0a2fbfeaef7fdedbac338c83a` (Stage 13.3 budget reservation work; CI acceptance pending).
+Stage 11 implementation record: [Server AI Control Plane](STAGE11_SERVER_AI_CONTROL_PLANE_RU.md); selective CI passed on [run #330](https://github.com/vladkom2-design/MADchatter/actions/runs/46798134705) at commit `ae75716a5cfa62320fb9b22d35c2877bcd1bcad1`; its deferred live validation is consolidated into Stage 19. Latest Stage 13.4a code checkpoint: `521c1a118584cf5bee951897a3845de3a1986db1`; aggregate CI #50416739679 passed.
 
 **Это roadmap полного переноса нужных AI-функций на сервер, а не продолжение Stage 9.** Infrastructure Stages 3–9 и документационные Stage 10.1/10.2 приняты. Stage 11 реализовал первый runtime slice: server-local decision model, отдельный paid generation provider и owner-scoped encrypted provider control plane. Product parity не завершён: browser Forge/AutoForge, legacy provider keys, память, Rules и другие продуктовые flows ещё мигрируют.
 
@@ -402,7 +402,7 @@ Acceptance:
 | Streamlink owner-channel opt-in | Отдельное предварительное разрешение не является условием; использование — на собственный риск и только на своём канале по разъяснению Twitch Support, переданному оператором | Ручная активация media worker после проверки owner-channel binding и осознанного принятия риска |
 | Active-active Runtime | Не включён; single-owner acceptance действительна | Только отдельный future scale-out project, если появится реальная необходимость |
 | Live Twitch delivery | CI использует mocks; Stage 19 отдельно проверяет live ingress, AI/media chain, chat activity и видимость отправленного сообщения | Stage 19 live operational acceptance; только затем Stage 20 rollout |
-| Provider cost | Stage 13.3b добавляет exact provider/model rate cards, owner/month budget, pre-handoff reservation и settlement; CI acceptance и operator configuration ещё pending, defaults отсутствуют | Обязательный gate до платного shadow в Stage 19; production rollout hardening — Stage 20 |
+| Provider cost | Stage 13.3b и его cost reservation/settlement CI приняты (#486851); exact provider/model rate cards и owner/month limits остаются operator-managed и без defaults | Фактическая конфигурация rate card + owner budget обязательна до платного shadow в Stage 19; production rollout hardening — Stage 20 |
 
 Эти gates нельзя закрывать одним зелёным CI или переименованием этапа.
 
@@ -465,4 +465,4 @@ Acceptance:
 - Stage 13.3b accepted by [CI #486851](https://github.com/vladkom2-design/MADchatter/actions/runs/48685129524): operator-managed exact provider/model rate cards, owner/month budget counters, pre-handoff cost reservations, actual token settlement and an injectable paid Forge executor. No defaults exist; missing budget or rate card blocks the provider before the durable handoff marker.
 - Stage 13.4a accepted by [aggregate CI #50416739679](https://github.com/vladkom2-design/MADchatter/actions/runs/50416739679) on commit `521c1a1`: server-bound live transcript and one-shot frame evidence for Manual Forge; 364 Server unit tests, 29 PostgreSQL/Redis integration tests, 17 migrations/idempotent rerun, 34 Foundation tables, API/Runtime readiness and Stage 9.4 chaos regression passed. Real Twitch/Whisper/paid Vision checks remain deferred to Stage 19; Dashboard cutover remains Stage 13.5.
 
-- Owner-scoped GET/PUT /api/v1/ai/budget exposes current UTC-month spent/reserved/remaining usage and accepts a bounded monthly USD limit; provider/model rate-card remains system-operator managed. It rejects reductions below already committed usage. CI acceptance pending.
+- Owner-scoped GET/PUT /api/v1/ai/budget exposes current UTC-month spent/reserved/remaining usage and accepts a bounded monthly USD limit; provider/model rate-card remains system-operator managed. It rejects reductions below already committed usage. API and reservation gate passed Stage 13.3b CI #486851.
