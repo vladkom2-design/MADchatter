@@ -192,5 +192,6 @@ export function createManualForgeExecutor(options: ManualForgeExecutorOptions): 
         // after the provider request or failure path completes.
         image = undefined;
       }
-    },;
+    },
+  };
 }
