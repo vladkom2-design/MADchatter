@@ -299,3 +299,6 @@ Acceptance:
 - [CI #50420315850](https://github.com/vladkom2-design/MADchatter/actions/runs/50420315850) — chat/live-stream context selector, Generate/Refine context propagation, Dashboard typecheck/regression/build + aggregate success.
 - Runtime Manual Forge worker remains AI_MANUAL_FORGE_WORKER_ENABLED=false by default; no deployment flag or production AI/media setting was enabled.
 - No real paid provider call, Streamlink/Whisper capture or Twitch live send was performed. Live operational evidence remains Stage 19.
+
+
+- [Stage 14 — Twitch AutoForge parity](STAGE14_TWITCH_AUTOFORGE_PARITY_RU.md)
