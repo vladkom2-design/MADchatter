@@ -234,12 +234,14 @@ export const VariantCard: React.FC<VariantCardProps> = ({
               ~{Math.ceil(variant.message.length / 4.1)} TKNS
             </Badge>
           </ThemedTooltip>
-          <Badge
-            variant="outline"
-            className="text-[9px] bg-purple-500/10 border-purple-500/20 text-purple-400 font-bold font-mono pointer-events-none"
-          >
-            CONF: {Math.round(variant.confidence * 100)}%
-          </Badge>
+          {typeof variant.confidence === "number" && (
+            <Badge
+              variant="outline"
+              className="text-[9px] bg-purple-500/10 border-purple-500/20 text-purple-400 font-bold font-mono pointer-events-none"
+            >
+              CONF: {Math.round(variant.confidence * 100)}%
+            </Badge>
+          )}
         </div>
       </div>
 
