@@ -304,12 +304,15 @@ function normalizeParticipation(value: unknown): ChannelContextParticipation {
     ['standard', 'stream_companion'] as const, 'standard');
   const awareness = config.awarenessEnabled ?? config.participationAwarenessEnabled;
   const globalStop = config.globalStop ?? config.botsGlobalStop;
+  const quietUntil = typeof config.quietUntil === 'string' && Number.isFinite(Date.parse(config.quietUntil))
+    ? config.quietUntil : null;
   return {
     profile,
     manualMode: validEnum(config.manualMode ?? config.participationManualMode,
       ['auto', 'quiet', 'direct_only'] as const, 'auto'),
     awarenessEnabled: typeof awareness === 'boolean' ? awareness : true,
     globalStop: typeof globalStop === 'boolean' ? globalStop : false,
+    quietUntil,
     streamCompanionLimits: profile === 'stream_companion' ? {
       messagesPerHour: 30,
       messagesPerTenMinutes: 8,
