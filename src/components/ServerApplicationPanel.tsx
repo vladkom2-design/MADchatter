@@ -68,6 +68,7 @@ function reasonLabel(value: string | null): string {
     manual_mode: "Текущий режим участия запрещает ответ",
     low_confidence: "Недостаточная уверенность",
     rate_limit: "Ограничение частоты сообщений",
+    action_rate_limit: "Лимит для этого типа ответа исчерпан",
     duplicate_content: "Повтор уже отправленного текста",
     duplicate_recent_message: "Слишком похожее недавнее сообщение",
     near_duplicate_bot_message: "Бот уже недавно говорил почти то же самое",

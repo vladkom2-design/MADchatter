@@ -769,4 +769,105 @@ test('PostgreSQL response policy is idempotent, revalidates controls and hands o
   );
   assert.equal(burstClaims.length, 2);
 
+  // Per-action pacing mirrors the legacy actionRateLimiter defaults but is reserved
+  // immediately after local inference and before frame capture / paid generation.
+  const actionPacingWorkerId = 'action-pacing-' + suffix;
+  const actionPacingRepository = new ResponseDecisionRepository(pool, {
+    workerId: actionPacingWorkerId,
+    minimumIntervalMs: 1_000,
+    messagesPerTenMinutes: 8,
+    messagesPerHour: 30,
+    perActionRateLimits: {
+      short_reaction: { maxPerTenMinutes: 2, maxPerHour: 2, cooldownMs: 60_000 },
+    },
+  });
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '2 hours'
+      WHERE channel_session_id = $1 AND status <> 'cancelled'`,
+    [sessionId],
+  );
+  const actionSeedEventId = await insertEvent(120);
+  const actionSeedContext = contextFor(actionSeedEventId, 120);
+  const actionSeedClaim = await actionPacingRepository.beginEvaluation({
+    eventId: actionSeedEventId, sessionId, generation: sessionGeneration,
+    broadcasterUserId: 'broadcaster-' + suffix,
+  });
+  assert.equal(actionSeedClaim.status, 'claimed');
+  const actionSeedComplete = await actionPacingRepository.completeEvaluation({
+    context: actionSeedContext,
+    result: pipelineResult(actionSeedContext, 'This seeds the short reaction action cooldown.'),
+    workerId: actionPacingWorkerId,
+  });
+  assert.equal(actionSeedComplete.status, 'intent_created');
+  if (actionSeedComplete.status !== 'intent_created') throw new Error('per-action seed did not create an intent');
+  await pool.query(
+    `UPDATE response_send_intents SET created_at = NOW() - INTERVAL '5 seconds' WHERE id = $1`,
+    [actionSeedComplete.intentId],
+  );
+
+  const actionLimitedEventId = await insertEvent(121);
+  const actionLimitedContext = contextFor(actionLimitedEventId, 121);
+  let actionReservationCalls = 0;
+  let paidGenerationCalls = 0;
+  const actionAwarePipeline = {
+    async process(
+      pipelineContext: ChannelContext,
+      _signal?: AbortSignal,
+      claim?: { reserveAction?: (action: ChannelDecisionAction) => Promise<boolean> },
+    ): Promise<ChannelDecisionPipelineResult> {
+      actionReservationCalls += 1;
+      const allowed = await claim?.reserveAction?.('short_reaction');
+      if (!allowed) {
+        return {
+          eventId: pipelineContext.event.id,
+          status: 'skipped',
+          source: 'policy',
+          skipReason: 'action_rate_limit',
+          decision: {
+            action: 'short_reaction',
+            confidence: 0.94,
+            reason: 'The per-action cooldown is active.',
+            responseIntent: 'React briefly.',
+            nextEvaluationMs: 60_000,
+            evidenceMessageIds: [pipelineContext.event.currentMessage!.messageId],
+          },
+          generation: { status: 'not_requested', candidates: [] },
+          provider: null,
+          usage: null,
+        };
+      }
+      paidGenerationCalls += 1;
+      return pipelineResult(pipelineContext, 'This action should not pass the cooldown.');
+    },
+  } as unknown as ChannelDecisionGenerationPipeline;
+  const actionAwareApplication = new ResponsePolicyApplicationService(
+    actionPacingRepository, actionAwarePipeline, actionPacingWorkerId,
+  );
+  const actionLimitedResult = await actionAwareApplication.process(actionLimitedContext);
+  assert.equal(actionLimitedResult.status, 'evaluated');
+  if (actionLimitedResult.status === 'evaluated') {
+    assert.equal(actionLimitedResult.pipeline.skipReason, 'action_rate_limit');
+    assert.equal(actionLimitedResult.persistence.status, 'suppressed');
+    if (actionLimitedResult.persistence.status === 'suppressed') {
+      assert.equal(actionLimitedResult.persistence.reasonCode, 'action_rate_limit');
+    }
+  }
+  assert.equal(actionReservationCalls, 1);
+  assert.equal(paidGenerationCalls, 0);
+  const actionLimitedRow = await pool.query<{
+    status: string;
+    reason_code: string;
+    action: string | null;
+    provider_called: string;
+  }>(
+    `SELECT status, reason_code, action,
+            decision_payload->>'providerCalled' AS provider_called
+       FROM channel_decisions WHERE outbox_event_id = $1`,
+    [actionLimitedEventId],
+  );
+  assert.equal(actionLimitedRow.rows[0]?.status, 'suppressed');
+  assert.equal(actionLimitedRow.rows[0]?.reason_code, 'action_rate_limit');
+  assert.equal(actionLimitedRow.rows[0]?.action, 'short_reaction');
+  assert.equal(actionLimitedRow.rows[0]?.provider_called, 'false');
+
 });

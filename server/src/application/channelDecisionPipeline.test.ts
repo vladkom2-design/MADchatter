@@ -6,6 +6,7 @@ import {
   ChannelDecisionGenerationPipeline,
   ChannelDecisionPipelineError,
   channelDecisionPrompts,
+  type ChannelDecisionAction,
   type ChannelGenerationGateway,
 } from './channelDecisionPipeline.js';
 import type { LocalDecisionModelGateway } from './decisionModelGateway.js';
@@ -446,6 +447,40 @@ test('missing local decision runtime and disabled paid generation fail closed wi
   );
   assert.equal(cancelledResult.skipReason, 'cancelled');
   assert.equal(cancelled.requests.length, 0);
+});
+
+test('per-action reservation suppresses before frame capture and paid generation', async () => {
+  const { gateway, requests } = makeGateway([decision({ action: 'full_forge' }), generation()]);
+  const reservedActions: ChannelDecisionAction[] = [];
+  let frameCaptureCalls = 0;
+  const pipeline = new ChannelDecisionGenerationPipeline(
+    gateway.decisionModel,
+    gateway.generationGateway,
+    {
+      visionEnabled: true,
+      captureFrame: async () => {
+        frameCaptureCalls += 1;
+        return null;
+      },
+    },
+  );
+  const result = await pipeline.process(makeContext({ liveStream: true }), undefined, {
+    decisionId: '00000000-0000-4000-8000-000000000001',
+    workerId: 'action-rate-test',
+    directlyAddressed: false,
+    reserveAction: async (action) => {
+      reservedActions.push(action);
+      return false;
+    },
+  });
+
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.skipReason, 'action_rate_limit');
+  assert.equal(result.decision.action, 'full_forge');
+  assert.deepEqual(reservedActions, ['full_forge']);
+  assert.equal(requests.length, 1, 'only the local decision model may be called');
+  assert.equal(requests[0]?.role, 'decision');
+  assert.equal(frameCaptureCalls, 0, 'frame capture must happen after action admission');
 });
 
 test('a server-local decision call is followed by a separate paid generation call with separate usage', async () => {

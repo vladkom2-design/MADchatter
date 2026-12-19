@@ -4,6 +4,7 @@ import { enqueueAIChatSend } from '../chat/runtime/postgresTwitchChatSendDispatc
 import type { ChannelContext } from './channelContextAssembler.js';
 import {
   DEFAULT_RESPONSE_MINIMUM_CONFIDENCE,
+  type ChannelDecisionAction,
   type ChannelDecisionGenerationPipeline,
   type ChannelDecisionPipelineResult,
 } from './channelDecisionPipeline.js';
@@ -13,7 +14,7 @@ export type ResponsePolicyReason =
   | 'self_message' | 'manual_mode' | 'pipeline_skipped' | 'deliberate_silence'
   | 'low_confidence' | 'missing_candidate' | 'invalid_candidate' | 'candidate_too_long'
   | 'duplicate_recent_message' | 'session_not_active' | 'rate_limit'
-  | 'duplicate_content' | 'near_duplicate_bot_message'
+  | 'duplicate_content' | 'near_duplicate_bot_message' | 'action_rate_limit'
   | 'active_human_conversation' | 'quiet_window_active' | 'evaluation_interrupted' | 'lease_lost'
   | 'channel_ai_disabled' | 'provider_disabled' | 'decision_runtime_disabled'
   | 'vision_frame_unavailable' | 'evaluation_rate_limit' | 'shadow_mode'
@@ -27,8 +28,22 @@ export type ResponsePolicyEvaluation =
       message: string; contentHash: string; directlyAddressed: boolean;
     };
 
+export interface PerActionResponseRateLimit {
+  maxPerTenMinutes: number;
+  maxPerHour: number;
+  cooldownMs: number;
+}
+
+export const DEFAULT_PER_ACTION_RESPONSE_RATE_LIMITS: Partial<Record<ChannelDecisionAction, PerActionResponseRateLimit>> = {
+  full_forge: { maxPerTenMinutes: 3, maxPerHour: 10, cooldownMs: 30_000 },
+  short_reaction: { maxPerTenMinutes: 6, maxPerHour: 20, cooldownMs: 15_000 },
+  emote_only: { maxPerTenMinutes: 8, maxPerHour: 30, cooldownMs: 10_000 },
+  quick_followup: { maxPerTenMinutes: 4, maxPerHour: 15, cooldownMs: 20_000 },
+};
+
 export interface ResponsePolicyConfig {
   workerId: string;
+  perActionRateLimits?: Partial<Record<ChannelDecisionAction, PerActionResponseRateLimit>>;
   minimumConfidence?: number;
   minimumIntervalMs?: number;
   companionMinimumIntervalMs?: number;
@@ -102,6 +117,12 @@ interface RateRow {
   last_ten_minutes: number | string;
   last_hour: number | string;
   followups_since_latest_opener: number | string;
+  milliseconds_since_latest: number | string | null;
+}
+
+interface PerActionRateRow {
+  last_ten_minutes: number | string;
+  last_hour: number | string;
   milliseconds_since_latest: number | string | null;
 }
 
@@ -208,6 +229,7 @@ export function evaluateResponsePolicy(
   if (result.status === 'skipped' && result.skipReason === 'decision_runtime_disabled') return suppressed('decision_runtime_disabled', result);
   if (result.status === 'skipped' && result.skipReason === 'vision_frame_unavailable') return suppressed('vision_frame_unavailable', result);
   if (result.status === 'skipped' && result.skipReason === 'active_human_conversation') return suppressed('active_human_conversation', result);
+  if (result.status === 'skipped' && result.skipReason === 'action_rate_limit') return suppressed('action_rate_limit', result);
   if (result.status === 'skipped' && result.skipReason === 'quiet_window_active') return suppressed('quiet_window_active', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_not_configured') return suppressed('cost_budget_not_configured', result);
   if (result.status === 'skipped' && result.skipReason === 'cost_budget_exceeded') return suppressed('cost_budget_exceeded', result);
@@ -305,6 +327,7 @@ export class ResponseDecisionRepository {
   private readonly messagesPerHour: number;
   private readonly evaluationsPerTenMinutes: number;
   private readonly evaluationsPerHour: number;
+  private readonly perActionRateLimits: Partial<Record<ChannelDecisionAction, PerActionResponseRateLimit>>;
   private readonly deliveryMode: 'shadow' | 'active';
 
   constructor(private readonly pool: Pool, config: ResponsePolicyConfig) {
@@ -317,9 +340,21 @@ export class ResponseDecisionRepository {
     this.messagesPerHour = config.messagesPerHour ?? 30;
     this.evaluationsPerTenMinutes = config.evaluationsPerTenMinutes ?? 20;
     this.evaluationsPerHour = config.evaluationsPerHour ?? 60;
+    this.perActionRateLimits = {
+      ...DEFAULT_PER_ACTION_RESPONSE_RATE_LIMITS,
+      ...config.perActionRateLimits,
+    };
     this.deliveryMode = config.deliveryMode ?? 'active';
 
-    if ((this.deliveryMode !== 'shadow' && this.deliveryMode !== 'active') ||
+    const invalidPerActionLimit = Object.values(this.perActionRateLimits).some((limits) =>
+      limits !== undefined && (
+        !Number.isSafeInteger(limits.maxPerTenMinutes) || limits.maxPerTenMinutes < 1 ||
+        !Number.isSafeInteger(limits.maxPerHour) || limits.maxPerHour < limits.maxPerTenMinutes ||
+        !Number.isSafeInteger(limits.cooldownMs) || limits.cooldownMs < 0
+      ),
+    );
+    if (invalidPerActionLimit ||
+        (this.deliveryMode !== 'shadow' && this.deliveryMode !== 'active') ||
         !Number.isSafeInteger(this.evaluationLeaseMs) || this.evaluationLeaseMs < 30_000 ||
         this.evaluationLeaseMs > 900_000 ||
         !Number.isFinite(this.minimumConfidence) || this.minimumConfidence < 0 || this.minimumConfidence > 1 ||
@@ -331,6 +366,94 @@ export class ResponseDecisionRepository {
         !Number.isSafeInteger(this.evaluationsPerTenMinutes) || this.evaluationsPerTenMinutes < 1 ||
         !Number.isSafeInteger(this.evaluationsPerHour) || this.evaluationsPerHour < this.evaluationsPerTenMinutes) {
       throw new Error('Invalid response policy configuration');
+    }
+  }
+
+  async reserveAction(input: {
+    decisionId: string;
+    sessionId: string;
+    generation: number;
+    workerId: string;
+    action: ChannelDecisionAction;
+  }): Promise<boolean> {
+    const workerId = safeWorkerId(input.workerId);
+    if (!input.decisionId.trim() || !input.sessionId.trim() ||
+        !Number.isSafeInteger(input.generation) || input.generation < 1) {
+      throw new Error('Invalid per-action response reservation identity');
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Serialize all action reservations on this channel so overlapping local model calls
+      // cannot both pass the same per-action cooldown and rolling caps.
+      await client.query(
+        `SELECT channel.id
+           FROM channels AS channel
+           JOIN channel_sessions AS session ON session.channel_id = channel.id
+          WHERE session.id = $1 AND session.generation = $2
+          FOR UPDATE OF channel`,
+        [input.sessionId, input.generation],
+      );
+      const claimed = await client.query<{ id: string }>(
+        `UPDATE channel_decisions
+            SET action = $5, updated_at = NOW()
+          WHERE id = $1 AND channel_session_id = $2 AND session_generation = $3
+            AND status = 'evaluating' AND lease_owner = $4 AND lease_until > NOW()
+          RETURNING id`,
+        [input.decisionId, input.sessionId, input.generation, workerId, input.action],
+      );
+      if (!claimed.rows[0]) throw new Error('Per-action response reservation lost its evaluation lease');
+
+      const limits = this.perActionRateLimits[input.action];
+      if (!limits) {
+        await client.query('COMMIT');
+        return true;
+      }
+
+      const activity = await client.query<PerActionRateRow>(
+        `WITH action_activity AS (
+           SELECT intent.created_at
+             FROM response_send_intents AS intent
+             JOIN channel_decisions AS decision ON decision.id = intent.decision_id
+            WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
+              AND intent.status <> 'cancelled' AND decision.action = $3
+           UNION ALL
+           SELECT shadow_decision.created_at
+             FROM channel_decisions AS shadow_decision
+            WHERE shadow_decision.channel_session_id = $1
+              AND shadow_decision.session_generation = $2
+              AND shadow_decision.reason_code = 'shadow_mode'
+              AND shadow_decision.decision_payload->>'wouldSend' = 'true'
+              AND shadow_decision.action = $3
+           UNION ALL
+           SELECT GREATEST(pending_decision.created_at, pending_decision.updated_at) AS created_at
+             FROM channel_decisions AS pending_decision
+            WHERE pending_decision.channel_session_id = $1
+              AND pending_decision.session_generation = $2
+              AND pending_decision.status = 'evaluating'
+              AND pending_decision.lease_until > NOW()
+              AND pending_decision.action = $3
+              AND pending_decision.id <> $4
+         )
+         SELECT
+           COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+           COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
+           EXTRACT(EPOCH FROM (NOW() - MAX(activity.created_at))) * 1000 AS milliseconds_since_latest
+           FROM action_activity AS activity`,
+        [input.sessionId, input.generation, input.action, input.decisionId],
+      );
+      const counts = activity.rows[0];
+      const reached =
+        Number(counts?.last_ten_minutes ?? 0) >= limits.maxPerTenMinutes ||
+        Number(counts?.last_hour ?? 0) >= limits.maxPerHour ||
+        Number(counts?.milliseconds_since_latest ?? Number.POSITIVE_INFINITY) < limits.cooldownMs;
+      await client.query('COMMIT');
+      return !reached;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
     }
   }
 
@@ -702,6 +825,63 @@ export class ResponseDecisionRepository {
         return { status: 'suppressed', reasonCode: 'rate_limit', decisionId: decision.id };
       }
 
+      const actionLimits = this.perActionRateLimits[approved.action as ChannelDecisionAction];
+      if (actionLimits) {
+        const actionActivity = await client.query<PerActionRateRow>(
+          `WITH action_activity AS (
+             SELECT intent.created_at
+               FROM response_send_intents AS intent
+               JOIN channel_decisions AS action_decision ON action_decision.id = intent.decision_id
+              WHERE intent.channel_session_id = $1 AND intent.session_generation = $2
+                AND intent.status <> 'cancelled' AND action_decision.action = $3
+             UNION ALL
+             SELECT shadow_decision.created_at
+               FROM channel_decisions AS shadow_decision
+              WHERE shadow_decision.channel_session_id = $1
+                AND shadow_decision.session_generation = $2
+                AND shadow_decision.reason_code = 'shadow_mode'
+                AND shadow_decision.decision_payload->>'wouldSend' = 'true'
+                AND shadow_decision.action = $3
+             UNION ALL
+             SELECT GREATEST(pending_decision.created_at, pending_decision.updated_at) AS created_at
+               FROM channel_decisions AS pending_decision
+              WHERE pending_decision.channel_session_id = $1
+                AND pending_decision.session_generation = $2
+                AND pending_decision.status = 'evaluating'
+                AND pending_decision.lease_until > NOW()
+                AND pending_decision.action = $3
+                AND pending_decision.id <> $4
+           )
+           SELECT
+             COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '10 minutes') AS last_ten_minutes,
+             COUNT(*) FILTER (WHERE activity.created_at >= NOW() - INTERVAL '1 hour') AS last_hour,
+             EXTRACT(EPOCH FROM (NOW() - MAX(activity.created_at))) * 1000 AS milliseconds_since_latest
+             FROM action_activity AS activity`,
+          [context.session.id, context.session.generation, approved.action, decision.id],
+        );
+        const actionCounts = actionActivity.rows[0];
+        const actionRateReached =
+          Number(actionCounts?.last_ten_minutes ?? 0) >= actionLimits.maxPerTenMinutes ||
+          Number(actionCounts?.last_hour ?? 0) >= actionLimits.maxPerHour ||
+          Number(actionCounts?.milliseconds_since_latest ?? Number.POSITIVE_INFINITY) < actionLimits.cooldownMs;
+        if (actionRateReached) {
+          await client.query(
+            `UPDATE channel_decisions
+                SET status = 'suppressed', action = $3, confidence = $4,
+                    reason_code = 'action_rate_limit', decision_payload = $5::jsonb,
+                    lease_owner = NULL, lease_until = NULL, updated_at = NOW()
+              WHERE id = $1 AND lease_owner = $2`,
+            [decision.id, workerId, approved.action, approved.confidence,
+              decisionPayload(result, {
+                status: 'suppressed', reasonCode: 'action_rate_limit',
+                action: approved.action, confidence: approved.confidence,
+              })],
+          );
+          await client.query('COMMIT');
+          return { status: 'suppressed', reasonCode: 'action_rate_limit', decisionId: decision.id };
+        }
+      }
+
       const duplicate = await client.query(
         `SELECT 1 FROM response_send_intents
           WHERE channel_session_id = $1 AND session_generation = $2
@@ -838,6 +1018,13 @@ export class ResponsePolicyApplicationService {
         decisionId: claim.decisionId,
         workerId,
         directlyAddressed: directAddress(context),
+        reserveAction: (action) => this.decisions.reserveAction({
+          decisionId: claim.decisionId,
+          sessionId: context.session.id,
+          generation: context.session.generation,
+          workerId,
+          action,
+        }),
       });
       const persistence = await this.decisions.completeEvaluation({
         context, result: pipeline, workerId,

@@ -21,7 +21,7 @@ export type ChannelDecisionSkipReason =
   | 'cancelled' | 'global_stop'
   | 'bot_authorization_unavailable' | 'chat_not_connected'
   | 'self_message' | 'manual_quiet' | 'manual_direct_only'
-  | 'channel_ai_disabled' | 'active_human_conversation' | 'quiet_window_active'
+  | 'channel_ai_disabled' | 'active_human_conversation' | 'quiet_window_active' | 'action_rate_limit'
   | 'cost_budget_not_configured' | 'cost_budget_exceeded'
   | 'cost_rate_card_missing' | 'cost_budget_unavailable' | 'cost_budget_claim_unavailable';
 
@@ -298,6 +298,7 @@ export interface ChannelDecisionPipelineClaim {
   decisionId: string;
   workerId: string;
   directlyAddressed: boolean;
+  reserveAction?: (action: ChannelDecisionAction) => Promise<boolean>;
 }
 
 function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
@@ -472,6 +473,10 @@ export class ChannelDecisionGenerationPipeline {
         provider: null,
         usage: null,
       };
+    }
+
+    if (claim?.reserveAction && !(await claim.reserveAction(decision.action))) {
+      return generationPolicySkip(context, decision, 'action_rate_limit');
     }
 
     const visionExpected = context.streamMetadata.availability !== 'offline';
