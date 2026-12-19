@@ -22,7 +22,6 @@ import { generateId } from "../lib/ids";
 import {
   createServerAIOperation,
   getServerAIBudget,
-  getServerAIOperation,
   getServerApplicationState,
   getServerGenerationProvider,
   waitForServerAIOperation,
@@ -237,7 +236,8 @@ export function TheForge() {
         if (!setupStatus.complete) {
           throw new Error("Серверный Forge пока не готов. Проверьте Twitch-сессию, провайдера, бюджет и rate card в панели «Серверный контур».");
         }
-        const candidateCount = forceCount ?? (fmmState.hasForgedOnce ? 3 : 2);
+        const requestedCount = forceCount ?? (fmmState.hasForgedOnce ? 3 : 2);
+        const candidateCount = Math.min(3, Math.max(1, Math.trunc(requestedCount)));
         const operatorInstruction = [
           `Создай ровно ${candidateCount} разных вариантов короткого сообщения для Twitch-чата.`,
           "Используй текущую серверную историю чата, серверный профиль канала и серверную память. Не придумывай события или факты.",
