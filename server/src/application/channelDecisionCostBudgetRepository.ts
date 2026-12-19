@@ -301,6 +301,8 @@ export class PostgresChannelDecisionCostBudgetRepository {
               AND session.chat_status = 'connected' AND session.lease_until > clock_timestamp()
               AND account.auth_status = 'active' AND account.revoked_at IS NULL AND owner.status = 'active'
               AND config.provider = reservation.provider AND config.model = reservation.model
+              AND rate.input_microusd_per_million_tokens = reservation.input_microusd_per_million_tokens
+              AND rate.output_microusd_per_million_tokens = reservation.output_microusd_per_million_tokens
               AND COALESCE(settings.ai_config->>'enabled', 'false') = 'true'
               AND COALESCE(settings.participation_config->>'globalStop', 'false') <> 'true'
               AND COALESCE(settings.participation_config->>'botsGlobalStop', 'false') <> 'true'
