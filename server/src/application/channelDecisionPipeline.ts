@@ -296,7 +296,6 @@ export interface ChannelDecisionPipelineClaim {
   decisionId: string;
   workerId: string;
   directlyAddressed: boolean;
-  visionRequired: boolean;
 }
 
 function costBudgetSkipReason(error: unknown): ChannelDecisionSkipReason {
