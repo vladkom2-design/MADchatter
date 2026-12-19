@@ -94,7 +94,7 @@ function parseOperation(value: unknown, status: number): ServerAIOperation {
 
 async function requestJson(
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   body: Record<string, unknown> | undefined,
   options: ServerAIOperationRequestOptions,
   extraHeaders: Record<string, string> = {},
@@ -391,10 +391,10 @@ export async function updateServerAIBudget(
   }
   const { payload, status } = await requestJson(
     "/api/v1/ai/budget",
-    "POST" as "POST",
+    "PUT",
     { monthlyBudgetUsd },
     options,
-  ).catch((error) => { throw error; });
+  );
   const budget = isRecord(payload) ? payload.budget : null;
   if (!isRecord(payload) || payload.schemaVersion !== 1 || !isRecord(budget) ||
       typeof budget.monthStart !== "string") {
