@@ -19,6 +19,7 @@ CREATE TABLE channel_decision_cost_reservations (
   input_microusd_per_million_tokens BIGINT NOT NULL CHECK (input_microusd_per_million_tokens > 0),
   output_microusd_per_million_tokens BIGINT NOT NULL CHECK (output_microusd_per_million_tokens > 0),
   reserved_microusd BIGINT NOT NULL CHECK (reserved_microusd > 0),
+  provider_call_started_at TIMESTAMPTZ,
   actual_microusd BIGINT,
   input_tokens INTEGER,
   output_tokens INTEGER,
